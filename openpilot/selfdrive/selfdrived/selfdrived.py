@@ -119,6 +119,7 @@ class SelfdriveD:
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_active = self.params.get("ChestnutActive")
     openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
+    self.audio_unavailable = False  # HL-FIX(audio-retry): set by soundd, read in params_thread
 
     car_recognized = self.CP.brand != 'mock'
 
@@ -193,6 +194,10 @@ class SelfdriveD:
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
+
+    # HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's budget: alerts are silent
+    if self.audio_unavailable:
+      self.events_sp.add(custom.OnroadEventSP.EventName.audioUnavailable)
 
     loading = self.chestnut_loading
     if self.big_model_loading and not loading:
@@ -682,6 +687,7 @@ class SelfdriveD:
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
         self.personality = self._personality_param = personality
+      self.audio_unavailable = self.params.get_bool("AudioUnavailable")  # HL-FIX(audio-retry)
 
       self.mads.read_params()
       time.sleep(0.1)
