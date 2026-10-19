@@ -2,7 +2,7 @@ import math
 import numpy as np
 import raylib_nb as rl
 from opendbc.car.structs import car
-from openpilot.cereal import log, messaging
+from openpilot.cereal import log, messaging, custom
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.monitoring.policy import DRIVER_MONITOR_SETTINGS
@@ -23,6 +23,7 @@ AlertLevel = log.DriverMonitoringState.AlertLevel
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
 AudibleAlert = log.SelfdriveState.AudibleAlert
+AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert  # HL-FEAT(dm-voice)
 VisualAlert = car.CarControl.HUDControl.VisualAlert
 
 # mirrors the driverDistracted/driverUnresponsive events, keyed by (vision policy active, alert level)
@@ -282,7 +283,12 @@ class BaseCabinCameraDialog(Widget):
 
     msg = messaging.new_message('selfdriveState')
     if dm_state is not None:
-      msg.selfdriveState.alertSound = ALERT_SOUNDS.get(dm_state.alertLevel.raw, AudibleAlert.none)
+      sound = ALERT_SOUNDS.get(dm_state.alertLevel.raw, AudibleAlert.none)
+      # HL-FEAT(dm-voice): the preview plays what the car plays -- the vision-policy level-2 prompt
+      # ("Pay Attention", driverDistracted2) speaks; the wheel-touch one keeps the chime
+      if dm_state.alertLevel.raw == AlertLevel.two and dm_state.activePolicy == log.DriverMonitoringState.MonitoringPolicy.vision:
+        sound = AudibleAlertSP.promptDistractedVoice
+      msg.selfdriveState.alertSound = sound
     self._pm.send('selfdriveState', msg)
 
   def _draw_face_detection(self, rect: rl.Rectangle):
