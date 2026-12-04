@@ -10,8 +10,8 @@ See the LICENSE.md file in the root directory for more details.
 #  - our single hook line follows it immediately, then min() by accel and any() over every stop flag (no filter),
 #  - nothing else touches the list (comma's v0.11.2 appends the model only in Experimental mode: Stop Assist must then
 #    see no e2e candidate and stay out), and nothing after the any() reassigns the outputs,
-#  - the e2e candidate is the model's own action (through accel_boost), and long_mpc's LongitudinalPlanSource is the
-#    log enum SOURCE_E2E comes from,
+#  - the e2e candidate is the model's own action (plus upstream's braking-only curve offset, then accel_boost), and
+#    long_mpc's LongitudinalPlanSource is the log enum SOURCE_E2E comes from,
 #  - the sunnypilot planner clears events_sp only in update() (before the hook runs), never replaces it, and fills
 #    stopAssist before it sends.
 # unittest.TestCase, setUp only.
@@ -109,10 +109,14 @@ class TestStockPlannerContract(unittest.TestCase):
     def values(name):
       return [ast.unparse(n.value) for n in ast.walk(self.update)
               if isinstance(n, ast.Assign) and any(ast.unparse(t) == name for t in n.targets)]
+    # r71 (comma #39307 curve slowdown, #39248 per-personality boost): the action plus a curve offset that is 0 or
+    # negative (CurveSpeed clips its target to [-MAX_ACCEL_OFFSET, 0]), then the boost, which adds gas only on a clear
+    # road and nothing while the curve offset is active. Still the model's own action, never neutered.
     assert values("output_a_target_e2e") == [
-      "sm['modelV2'].action.desiredAcceleration",
-      "self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)",
+      "sm['modelV2'].action.desiredAcceleration + curve_offset",
+      "self.accel_boost.update(sm, output_a_target_e2e, curve_offset)",
     ], values("output_a_target_e2e")
+    assert values("curve_offset") == ["self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)"], values("curve_offset")
     assert values("output_should_stop_e2e") == ["sm['modelV2'].action.shouldStop"], values("output_should_stop_e2e")
     assert not [n for n in ast.walk(self.update) if isinstance(n, ast.AugAssign) and
                 ast.unparse(n.target) in ("output_a_target_e2e", "output_should_stop_e2e")]
