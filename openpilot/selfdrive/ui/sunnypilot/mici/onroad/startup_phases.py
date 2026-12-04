@@ -83,6 +83,12 @@ CRITICAL_PROCESSES: dict[str, str] = {
   "micd": "micd", "soundd": "soundd",
 }
 
+# r71: comma #39317 ("mici: move side panel to the left", in sunnypilot sync #2094) moved the confidence ball off its
+# right side panel ONTO the camera view's right edge (ConfidenceBall: 10 px margin + 32 px dot), the panel to the left.
+# The fork's right-hand overlays (eGPU badge + temps, the long indicator corner, the rail's right end) measure from
+# the left edge of that lane, which is where the old right side panel began, so they keep their place beside the ball.
+BALL_LANE_PX = 42
+
 # GPU badge look per ui_state.ChestnutState value, kept here (pure) so it is testable and never
 # touches pyray's colour constants, which are plain tuples in this raylib and have no .r/.g/.b
 # (that exact mistake would kill the UI process on the first onroad frame). (bg rgb, fg rgb, breathe)

@@ -184,7 +184,7 @@ class AugmentedRoadView(CameraView):
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
-    self._long_indicator = LongIndicatorSP() if gui_app.sunnypilot_ui() else LongIndicator()  # HL-FEAT(long-indicator-corner): bottom-right
+    self._long_indicator = LongIndicatorSP(lambda: self._content_rect) if gui_app.sunnypilot_ui() else LongIndicator()  # HL-FEAT(long-indicator-corner)
     self._alert_renderer = AlertRenderer()
     self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
@@ -299,7 +299,7 @@ class AugmentedRoadView(CameraView):
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
     elif self._startup_rail is not None:
-      self._startup_rail.render(self.rect)  # HL-FEAT(startup-rail): never over the nav panel
+      self._startup_rail.render(self._content_rect)  # HL-FEAT(startup-rail): top of the camera view; never over the nav panel
 
     self._bookmark_icon.render(self.rect)
 
