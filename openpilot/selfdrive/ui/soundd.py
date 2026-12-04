@@ -13,7 +13,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
 
-from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
+from openpilot.sunnypilot.selfdrive.ui.quiet_mode import ALERTS_ALWAYS_PLAY, QuietMode
 
 SAMPLE_RATE = 48000
 SAMPLE_BUFFER = 4096 # (approx 100ms)
@@ -44,6 +44,9 @@ sound_list_sp: dict[int, tuple[str, int | None, float]] = {
   # update_alert lets a loop finish before stopping, so the clip is kept to a ~2.3 s period (Navi's own cadence).
   AudibleAlertSP.promptDistractedVoice: ("hihy/pay_attention.wav", None, MAX_VOLUME),
 }
+# HL-FEAT(dm-voice): Quiet Mode always plays the driver-monitoring prompts it lists (promptDistracted among them).
+# The voice replaces promptDistracted on mici, so it must stay audible in Quiet Mode too.
+ALERTS_ALWAYS_PLAY.add(AudibleAlertSP.promptDistractedVoice)
 
 sound_list: dict[int, tuple[str, int | None, float]] = {
   # AudibleAlert, file name, play count (none for infinite)
