@@ -16,9 +16,9 @@ See the LICENSE.md file in the root directory for more details.
 # mici. Glyphs are drawn with raylib primitives, not font characters - crisp at any size and no
 # dependency on the bundled font covering the codepoints.
 
-import pyray as rl
+import raylib_nb as rl  # r71: upstream #39193 replaced pyray with the nanobind bindings (no raygui enums)
 
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.button import DEFAULT_BUTTON_FONT_SIZE, Button, ButtonStyle
 from openpilot.system.ui.widgets.label import gui_label
@@ -162,13 +162,13 @@ class PinScreen(Widget):
     y = rect.y + pad
     gui_label(rl.Rectangle(rect.x, y, rect.width, title_h), self.title(),
               font_size=int(title_h * 0.70), color=TITLE_COLOR, font_weight=FontWeight.BOLD,
-              alignment=rl.GuiTextAlignment.TEXT_ALIGN_CENTER)
+              alignment=TextAlignment.CENTER)
     y += title_h
 
     msg, color = (self._error, ERROR_COLOR) if self._error else self.subtitle()
     gui_label(rl.Rectangle(rect.x, y, rect.width, body_h), msg,
               font_size=int(body_h * 0.62), color=color,
-              alignment=rl.GuiTextAlignment.TEXT_ALIGN_CENTER)
+              alignment=TextAlignment.CENTER)
     y += body_h
 
     self._render_entry(rl.Rectangle(rect.x, y, rect.width, dots_h))
