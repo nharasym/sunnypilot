@@ -74,6 +74,15 @@ class TestDmVoicePrompt(unittest.TestCase):
     finally:
       importlib.reload(events_mod)
 
+  def test_quiet_mode_still_plays_the_voice(self):
+    # Quiet Mode keeps upstream's distracted prompt audible; the voice that replaces it must be audible too
+    from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
+    qm = QuietMode.__new__(QuietMode)   # skip Params: only the gate is under test
+    qm.enabled = True
+    assert qm.should_play_sound(int(AudibleAlert.promptDistracted))
+    assert qm.should_play_sound(int(VOICE))
+    assert not qm.should_play_sound(int(AudibleAlert.engage))   # Quiet Mode still silences the rest
+
 
 if __name__ == "__main__":
   unittest.main()
