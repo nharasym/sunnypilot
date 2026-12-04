@@ -9,23 +9,42 @@ HL-FEAT(long-indicator-corner): upstream's longitudinal policy indicator (lead c
 to the BOTTOM-RIGHT corner of the content area -- the spot upstream's transient chestnut icon used before
 our GPU badge moved it to the top -- so the driver-facing items (face, wheel) keep the left edge and the
 status cluster (badge, temps above; lead/gap below) keeps the right. Only the placement changes: the base
-widget's state, crossfades, personality flash and override blink are untouched; it still hides under
-alerts and the set-speed readout and only exists while engaged with longitudinal control.
-Geometry on the 536 x 240 mici view: column centred 46 px from the content area's right edge (mirrors
-upstream's 46 px from the left), stack shifted down 60 px so the car sits at y 160 and the bars at
-182 / 196 / 212, i.e. the stack ends ~22 px above the bottom edge.
+widget's state, crossfades and personality display are untouched.
+Geometry on the 536 x 240 mici view: column centred 46 px left of the confidence ball's lane (r71: the ball
+now rides the camera's right edge; before r71 the camera itself ended there), stack shifted down 60 px so the
+car sits at y 156 and the bars at 183 / 198 / 215, i.e. the stack ends ~20 px above the bottom edge.
+r71 (comma #39317 and its follow-ups): upstream now renders the indicator in its new black side panel on the
+left, between the DMoji and the wheel, with the panel's rect. This subclass draws against the camera view's
+rect instead (the view passes a getter for its content rect), and only while onroad: offroad there is no
+camera view and the view's content rect is the last drive's.
 """
-import pyray as rl
+from collections.abc import Callable
+
+import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BALL_LANE_PX
+from openpilot.selfdrive.ui.ui_state import ui_state
 
-_X_FROM_RIGHT = 46   # upstream centres on rect.x + 46; mirror it from the right edge
-_Y_SHIFT = 60        # car 100 -> 160, bars 122/136/152 -> 182/196/212
+_X_FROM_RIGHT = 46   # upstream centred on rect.x + 46 before r71; mirror it from the right edge
+_Y_SHIFT = 60        # r71 base: car 96 -> 156, bars 123/138/155 -> 183/198/215
 
 
 class LongIndicatorSP(LongIndicator):
+  def __init__(self, content_rect: Callable[[], rl.Rectangle] | None = None):
+    super().__init__()
+    self._content_rect = content_rect
+
+  def _render(self, rect: rl.Rectangle) -> None:
+    if self._content_rect is not None:
+      if not ui_state.started:
+        return
+      rect = self._content_rect()
+    super()._render(rect)
+
   def _draw_centered(self, texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:  # type: ignore[override]
-    # the base class calls self._draw_centered(texture, rect, y, alpha) for the car and every bar,
+    # the base class calls self._draw_centered(texture, rect, y, alpha) for the dial, the car and every bar,
     # so overriding the one placement helper moves the whole stack
-    pos = rl.Vector2(rect.x + rect.width - _X_FROM_RIGHT - texture.width / 2, rect.y + y + _Y_SHIFT - texture.height / 2)
+    pos = rl.Vector2(rect.x + rect.width - BALL_LANE_PX - _X_FROM_RIGHT - texture.width / 2,
+                     rect.y + y + _Y_SHIFT - texture.height / 2)
     rl.draw_texture_ex(texture, pos, 0.0, 1.0, rl.Color(255, 255, 255, round(255 * alpha)))

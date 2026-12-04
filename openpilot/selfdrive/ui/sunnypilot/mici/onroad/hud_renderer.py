@@ -9,7 +9,7 @@ import raylib_nb as rl
 
 from openpilot.cereal import log
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -74,12 +74,13 @@ class HudRendererSP(HudRenderer):
 
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
     # HL-FEAT(gpu-badge): full override; upstream's SP renderer has none and upstream's base
-    # draws the chestnut PNG bottom-right (mici/onroad/hud_renderer.py _draw_model_source) --
-    # re-check that mapping at each port. Alerts own the top band: the mici alert layer puts its
-    # turn-signal/blind-spot glyphs at top-right and renders BEFORE the HUD.
+    # draws the chestnut PNG bottom-left since r71 (mici/onroad/hud_renderer.py _draw_model_source,
+    # rect.x + 14; bottom-right before) -- re-check that mapping at each port. Alerts own the top
+    # band: the mici alert layer puts its turn-signal/blind-spot glyphs at top-right and renders
+    # BEFORE the HUD.
     if ui_state.sm['selfdriveState'].alertSize != 0:
       return
-    if ui_state.sm.recv_frame['selfdriveState'] < ui_state.started_frame:
+    if not ui_state.received_since_started('selfdriveState'):  # r71: start frame is private upstream (#39382)
       return
     style = BADGE_STYLE.get(ui_state.chestnut_state.value)
     if style is None:            # DISCONNECTED / READY: nothing to show, like the icon before
@@ -92,8 +93,9 @@ class HudRendererSP(HudRenderer):
     size = measure_text_cached(self._font_bold, text, _BADGE_FONT_SIZE)
     badge_w, badge_h = size.x + 2 * _BADGE_PAD_X, size.y + 2 * _BADGE_PAD_Y
     self._badge_h = badge_h
-    # vertically centred on the DMoji centreline (rect.y + 40), right edge at right - 10 like the icon was
-    x, y = rect.x + rect.width - 10 - badge_w, rect.y + 40 - badge_h / 2
+    # vertically centred on the DMoji centreline (rect.y + 40), right edge 10 px left of the confidence ball's lane
+    # (r71: the ball now rides the camera's right edge, BALL_LANE_PX; before, the camera ended where the lane begins)
+    x, y = rect.x + rect.width - BALL_LANE_PX - 10 - badge_w, rect.y + 40 - badge_h / 2
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, badge_w, badge_h), 0.45, 8, rl.Color(bg_r, bg_g, bg_b, a))
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(x + _BADGE_PAD_X, y + _BADGE_PAD_Y), _BADGE_FONT_SIZE, 0,
                     rl.Color(fg_r, fg_g, fg_b, a))
@@ -113,7 +115,7 @@ class HudRendererSP(HudRenderer):
     # badge bottom edge is its centerline (rect.y+40) plus half its height; both lines
     # right-aligned on the badge's right edge. "GPU" stays on the line even under the badge so the
     # number says what it is (road test 2026-10-05: a bare "56°" read as unlabelled).
-    right = rect.x + rect.width - 10
+    right = rect.x + rect.width - BALL_LANE_PX - 10  # r71: clear of the confidence ball's lane, like the badge
     y = rect.y + 40 + self._badge_h / 2 + 4
     gpu_color = self._temp_color(gpu_temp >= _GPU_AMBER_C, gpu_temp >= _GPU_RED_C)
     # r48: core on the left, memory on the right, "GPU 75° | 84°"; memory is 0 until its first SMU refresh
