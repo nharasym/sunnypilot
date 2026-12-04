@@ -23,6 +23,7 @@ except (ImportError, OSError):  # OSError: ctypes dlopen of libparams_c fails on
   params_stub.Params = type("Params", (), {"get": lambda *a, **k: None, "get_bool": lambda *a, **k: False})
   params_stub.UnknownKeyName = type("UnknownKeyName", (Exception,), {})
   _stub_native("msgq.ipc_pyx")
+  _stub_native("msgq._ipc")  # r71: msgq's compiled bindings moved to msgq._ipc (nanobind, comma #39200)
 
 from openpilot.sunnypilot.mads.mads import LATERAL_MISMATCH_MAX_COUNT, ModularAssistiveDrivingSystem
 from opendbc.car import structs
