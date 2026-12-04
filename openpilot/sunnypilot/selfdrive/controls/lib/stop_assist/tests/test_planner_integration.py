@@ -32,7 +32,8 @@ STOCK = "openpilot.selfdrive.controls.lib.longitudinal_planner"
 Source = log.LongitudinalPlan.LongitudinalPlanSource
 EVENT = int(custom.OnroadEventSP.EventName.stopAssist)
 SERVICES = ("carControl", "carState", "controlsState", "radarState", "modelV2", "selfdriveState", "liveMapDataSP",
-            "carStateSP", "selfdriveStateSP", "gpsLocationExternal", "gpsLocation")
+            "carStateSP", "selfdriveStateSP", "gpsLocationExternal", "gpsLocation",
+            "vehicleParameters")  # r71: the stock planner's curve slowdown reads vehicleParameters.roll (#39307)
 DT = 0.05
 
 
@@ -60,7 +61,7 @@ def _fake_long_mpc():
     def set_cur_state(self, v, a):
       self._v = float(v)
 
-    def update(self, radarstate, personality=None):
+    def update(self, model, radarstate, personality=None):  # r71: upstream passes modelV2 first (#39445; None without op long)
       self.source = Source.lead0
       self.a_solution[:] = self.MPC_ACCEL
       self.v_solution[:] = self._v + self.MPC_ACCEL * lm.T_IDXS
@@ -157,6 +158,7 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   sm['controlsState'] = ctl
   md = messaging.new_message('modelV2').modelV2
   md.position.x = [float(e) for e in plan[0]]
+  md.position.t = [float(e) for e in T_IDXS]  # r71: upstream's accel boost and curve slowdown read the plan's times
   md.velocity.x = [float(e) for e in plan[1]]
   md.orientationRate.z = [1e-4] * len(T_IDXS)
   md.action.desiredAcceleration = float(a_model)
