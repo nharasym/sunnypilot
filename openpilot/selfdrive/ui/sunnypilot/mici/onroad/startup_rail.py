@@ -11,18 +11,19 @@ horizontal text under the bars. Turns green with a bigger "ready" once the model
 open, then turns the drum through the loaded model names tagged "big"/"small", then fades. Amber for a failed
 big model or a dead process. Shown without the eGPU dock too, with the small model as the long step.
 State logic lives in startup_phases.py (pure, tested); this file only reads ui_state and draws.
-Geometry: the strip sits between the DMoji (top-left, ~52 px) and the GPU badge + temps column (top-right),
-inside the content area (left of the 60 px ball panel). It hides while an alert is up (alerts own the top
-band) and is only visible while DISENGAGED, so it never meets the set-speed readout or the long indicator.
+Geometry: the strip sits between the camera view's left edge and the GPU badge + temps column (top-right),
+inside the content area; the view hands over its content rect. r71: comma #39317 moved the DMoji into a black side
+panel on the LEFT (the strip used to start clear of it at x 90) and the confidence ball onto the camera's right edge
+(the badge now sits left of its lane, BALL_LANE_PX). It hides while an alert is up (alerts own the top band) and is
+only visible while DISENGAGED, so it never meets the set-speed readout or the long indicator.
 """
 import math
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import (
-  STEPS, STEPS_NO_DOCK, TIMED_STEPS, DeadProcessTracker, RailInputs, RailMode, RailState, StartupPhases,
+  BALL_LANE_PX, STEPS, STEPS_NO_DOCK, TIMED_STEPS, DeadProcessTracker, RailInputs, RailMode, RailState, StartupPhases,
   audio_streams_running,
 )
 from openpilot.selfdrive.ui.ui_state import ChestnutState, UIStatus, ui_state
@@ -36,11 +37,12 @@ _LABEL_SIZE = 26           # road test 2026-10-07: 18 px was unreadable from the
 _READY_SIZE = 30
 _LABEL_SLIDE_S = 0.3            # the drum: old label slides left and out, new one slides in from the right
 _LABEL_SLIDE_PX = 40
-# strip geometry (536 x 240 mici view): clear of the DMoji on the left and of the GPU badge + temps on the right
-# r49: centred in the band between the DMoji and the GPU badge. The face spans x 26..78 (renderer at 16/10 plus
-# its own inset); the badge's left edge is at right - 10 - ~58. The temps sit BELOW the badge, not beside the
-# strip, so only the badge needs clearing: 90..(content - 80) is symmetric about that band's centre.
-_STRIP_X0 = 90             # 12 px right of the DMoji's edge
+# strip geometry (536 x 240 mici view, measured from the content rect): clear of the GPU badge + temps on the right
+# r49: centred in the band between the DMoji and the GPU badge. r71: the DMoji left the camera view (left side
+# panel), so the band starts at the camera's left edge; the badge's left edge is at right - BALL_LANE_PX - 10 - ~72.
+# The temps sit BELOW the badge, not beside the strip, so only the badge needs clearing: the same 14 px gap on both
+# sides keeps the strip centred in that band.
+_STRIP_X0 = 14             # gap after the camera view's left edge (r49-r70: x 90, 12 px right of the DMoji)
 _BADGE_RESERVE = 96        # 'eGPU' badge (~72 px) + its 10 px right margin + ~14 px gap
 _BAR_Y = 8                 # segment row: top edge, height, gap between segments
 _BAR_H = 10
@@ -73,7 +75,7 @@ class StartupRail(Widget):
     self._label = ""
     self._prev_label = ""
     self._label_t = 0.0
-    self._started_frame_seen = -1
+    self._started_time_seen = -1.0
     self._audio = (False, False)
     self._audio_poll_t = 0.0
 
@@ -113,10 +115,10 @@ class StartupRail(Widget):
 
   def _inputs(self, t: float) -> RailInputs:
     sm = ui_state.sm
-    sf = ui_state.started_frame
-    rf = sm.recv_frame
+    # r71: upstream made the session's start frame private (#39382); its helper is the same '> start frame' test
+    since = ui_state.received_since_started
     if sm.updated['managerState']:           # 2 Hz message; only rescan the process list when it changes
-      if sm.alive['managerState'] and rf.get('managerState', 0) > sf:
+      if sm.alive['managerState'] and since('managerState'):
         procs = sm['managerState'].processes
         missing = {p.name for p in procs if p.shouldBeRunning and not p.running}
         # a process listed as neither running nor expected was not scheduled this session (the manager
@@ -125,12 +127,12 @@ class StartupRail(Widget):
       else:
         missing, self._procs_ok = set(), frozenset()
       self._dead_name = self._dead.update(missing, t)
-    camera_seen = any(rf.get(s, 0) > sf for s in ("narrowRoadCameraState", "wideRoadCameraState"))
+    camera_seen = any(since(s) for s in ("narrowRoadCameraState", "wideRoadCameraState"))
     # sm[...] keeps the last list ever received, so gate on this session like every other signal: a
     # stale bigModelLoading from an ignition cut mid-load would otherwise narrate the whole next boot wrong
-    loading = ui_state.chestnut_loading or (rf.get('onroadEvents', 0) > sf and
+    loading = ui_state.chestnut_loading or (since('onroadEvents') and
                                             any(e.name == EventName.bigModelLoading for e in sm['onroadEvents']))
-    model_seen = rf.get('modelV2', 0) > sf
+    model_seen = since('modelV2')
     big = bool(sm['modelV2'].big)
     if model_seen and (big or not ui_state.chestnut_present) and self._model_names is None:
       # a big frame proves the big model runs even if the dock enumerated after the onroad edge
@@ -144,7 +146,7 @@ class StartupRail(Widget):
       started=ui_state.started,
       chestnut_present=ui_state.chestnut_present,
       camera_seen=camera_seen,
-      selfdrive_seen=rf.get('selfdriveState', 0) > sf,
+      selfdrive_seen=since('selfdriveState'),
       big_model_loading=loading,
       chestnut_active=ui_state.chestnut_active,
       chestnut_failed=ui_state.chestnut_state == ChestnutState.FAILED,
@@ -178,9 +180,10 @@ class StartupRail(Widget):
     if self._demo:
       self._state = self._demo_state(t)
     else:
-      if ui_state.started_frame != self._started_frame_seen:
+      # r71: ui_state.started_time is stamped on the same onroad edge the (now private) start frame was
+      if ui_state.started_time != self._started_time_seen:
         self._new_session()               # a new onroad session: forget the last boot
-        self._started_frame_seen = ui_state.started_frame
+        self._started_time_seen = ui_state.started_time
       self._state = self._phases.update(self._inputs(t))
 
     label = self._state.label
@@ -203,9 +206,8 @@ class StartupRail(Widget):
       return
 
     t = rl.get_time()
-    content_w = rect.width - SIDE_PANEL_WIDTH
     x0 = rect.x + _STRIP_X0
-    strip_w = max(80.0, content_w - _STRIP_X0 - _BADGE_RESERVE)
+    strip_w = max(80.0, rect.width - _STRIP_X0 - BALL_LANE_PX - _BADGE_RESERVE)
     mode = self._state.mode
     lit_color = {RailMode.READY: _COLOR_READY, RailMode.FAULT: _COLOR_FAULT, RailMode.FAILED: _COLOR_FAULT}.get(mode, _COLOR_LIT)
 
