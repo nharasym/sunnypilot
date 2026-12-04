@@ -40,6 +40,12 @@ class LongIndicatorSP(LongIndicator):
       if not ui_state.started:
         return
       rect = self._content_rect()
+      # r71: upstream draws the indicator from its side panel AFTER the alerts, the HUD and the blind-spot glyphs,
+      # outside the camera view's scissor, so in this corner it would sit on top of them. Before r71 they covered it.
+      # Fade it out through the base alpha filter while an alert is up or the right blind-spot glyph is showing.
+      sm = ui_state.sm
+      if sm['selfdriveState'].alertSize != 0 or (ui_state.blindspot and sm['carState'].rightBlindspot):
+        self._should_draw = False
     super()._render(rect)
 
   def _draw_centered(self, texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:  # type: ignore[override]
