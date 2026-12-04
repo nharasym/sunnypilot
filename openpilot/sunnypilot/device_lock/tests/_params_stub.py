@@ -47,25 +47,26 @@ class StubParams:
 def ensure_msgq_stub() -> None:
   """Stub the compiled msgq/cereal messaging layer.
 
-  lock_setup imports ui_state, which imports cereal.messaging -> msgq.ipc_pyx (a compiled
-  extension absent off-device). Only import-time resolution is needed; the tests never send
-  or receive messages.
+  lock_setup imports ui_state, which imports cereal.messaging -> msgq's compiled bindings
+  (msgq._ipc since the r71 msgq bump, msgq.ipc_pyx before; absent off-device). Only
+  import-time resolution is needed; the tests never send or receive messages.
   """
   try:
-    import msgq.ipc_pyx  # noqa: F401
+    import msgq  # noqa: F401
     return
   except Exception:
     pass
-  if "msgq.ipc_pyx" in sys.modules:
+  if "msgq._ipc" in sys.modules:
     return
 
-  ipc = types.ModuleType("msgq.ipc_pyx")
+  ipc = types.ModuleType("msgq._ipc")
   for name in ("Context", "Poller", "SubSocket", "PubSocket", "MultiplePublishersError",
                "IpcError", "SocketEventHandle", "toggle_fake_events", "set_fake_prefix",
                "get_fake_prefix", "delete_fake_prefix", "wait_for_one_event"):
     # Classes, not lambdas: cereal.messaging evaluates annotations like `Poller | None` at
     # import time, and `|` needs a type on the left-hand side.
     setattr(ipc, name, type(name, (Exception,), {}) if "Error" in name else type(name, (), {}))
+  sys.modules["msgq._ipc"] = ipc
   sys.modules["msgq.ipc_pyx"] = ipc
 
 
