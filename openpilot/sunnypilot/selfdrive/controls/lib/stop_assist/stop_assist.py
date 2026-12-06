@@ -491,12 +491,14 @@ class StopAssist:
   def _ramp_out(self, f: _Frame, stock_min: float) -> list:
     if f.standstill and model_go(f.model_stop, f.a_model, f.v):
       return self._end(State.IDLE, self._reason)  # stopped and the model asks to go: nothing left to ease
-    a = min(self._a_cmd + self._ramp_rate * self._dt(f), C.A_MAX)
+    dt = self._dt(f)
+    a = min(self._a_cmd + self._ramp_rate * dt, C.A_MAX)
     # the plan has lost the stop (a ramp that began in a dropout, or no planned stop at a speed where that test means
-    # something): never harsher than the model's action - DROP_CLAMP. Below LOW_V_GO the plan is degenerate: no clamp.
+    # something): never harsher than the model's action - DROP_CLAMP, reached at up to RAMP_FAST_MAX (no one-frame
+    # jump). Below LOW_V_GO the plan is degenerate: no clamp.
     lost = self._ramp_clamp or (f.s_raw is None and f.v >= C.LOW_V_GO)
-    if lost and f.a_model - C.DROP_CLAMP > a:
-      a = f.a_model - C.DROP_CLAMP
+    if lost:
+      a = max(a, min(f.a_model - C.DROP_CLAMP, self._a_cmd + max(C.RAMP_FAST_MAX, self._ramp_rate) * dt))
     a = _clip(a, -C.A_CAP, C.A_MAX)
     self._a_cmd = a
     # ends once the entry no longer sets the planner's output, so ending it is no step (A_MAX: it can rise no more)
@@ -534,8 +536,10 @@ class StopAssist:
         a = max(a_law, a - C.JERK_IN * dt)
     else:
       a = min(a_law, a + C.JERK_OUT * dt)
-    if clamp and f.a_model - C.DROP_CLAMP > a:
-      a = f.a_model - C.DROP_CLAMP  # the plan has lost the stop: never harsher than the model's action - DROP_CLAMP
+    if clamp:
+      # the plan has lost the stop: never harsher than the model's action - DROP_CLAMP, reached at up to RAMP_FAST_MAX
+      # (r70 jumped there in one frame: steps p90 0.45-0.60, up to ~1 m/s^2)
+      a = max(a, min(f.a_model - C.DROP_CLAMP, self._a_cmd + C.RAMP_FAST_MAX * dt))
     a = _clip(a, -C.A_CAP, C.A_MAX)
     self._a_cmd = a
     self._a_need = need

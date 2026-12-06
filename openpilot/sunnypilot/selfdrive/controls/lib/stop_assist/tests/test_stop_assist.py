@@ -19,7 +19,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State, Reason
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop, required_decel
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
-  DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, make_sm, plan_cruise, plan_standstill_go, plan_stop, stock_candidates,
+  DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, assert_clamped, clamp_floor, make_sm, plan_cruise, plan_standstill_go,
+  plan_stop, stock_candidates,
 )
 
 EVENT = int(custom.OnroadEventSP.EventName.stopAssist)  # the number itself is pinned in test_telemetry_and_events
@@ -201,7 +202,7 @@ class TestGreenDuringApproach(_Base):
     for _ in range(20):
       self.step()
     a = self.sim.records[-1]['a_model']
-    start = len(self.sim.records)
+    start = self._start = len(self.sim.records)
     self.sim.plan_override = plan_cruise(self.sim.v)
     for _ in range(80):
       a = min(a + rise_rate * 0.05, 0.5)
@@ -216,10 +217,8 @@ class TestGreenDuringApproach(_Base):
     recs = self._dropout(rise_rate=1.5)
     assert any(r['state'] == State.RAMP_OUT and r['reason'] == Reason.GREEN for r in recs)
     assert recs[-1]['state'] == State.IDLE
-    for r in recs:
-      for a, _, stop in r['entries']:
-        assert a >= r['a_model'] - C.DROP_CLAMP - EPS, (a, r['a_model'])
-        assert not stop
+    assert_clamped(self.sim.records, self._start)
+    assert not any(stop for r in recs for _, _, stop in r['entries'])
 
   def test_dropout_while_the_model_still_brakes_is_kept_then_lost(self):
     recs = self._dropout(rise_rate=0.0)
@@ -227,9 +226,7 @@ class TestGreenDuringApproach(_Base):
     assert ramp and ramp[0]['reason'] == Reason.STOP_LOST
     kept = [r for r in recs if r['state'] in (State.APPROACH, State.FINAL)]
     assert (len(kept) + 1) * 0.05 > C.DROP_MAX_S - EPS  # kept for the whole 2.5 s
-    for r in recs:
-      for a, _, _ in r['entries']:
-        assert a >= r['a_model'] - C.DROP_CLAMP - EPS
+    assert_clamped(self.sim.records, self._start)
 
   def test_short_dropout_keeps_the_target(self):
     self.until_state(State.APPROACH)
@@ -628,6 +625,7 @@ class TestDropoutNearTheStop(_Base):
       self.setUp()
       self._drive_to(State.FINAL)
       a = self.sim.records[-1]['a_model']
+      prev = self.sim.records[-1]['entries'][0][0]
       assert a < C.DROP_GREEN_ACCEL - 0.1, a
       for _ in range(6):  # 0.3 s without a planned stop; the action rises 0.07-0.19 m/s^2 but still brakes
         a += rate * 0.05
@@ -635,7 +633,8 @@ class TestDropoutNearTheStop(_Base):
         self.sim.a_model_override = a
         rec = self.step()
         assert rec['state'] == State.FINAL and rec['entries'], (rate, rec['state'], a)
-        assert rec['entries'][0][0] >= a - C.DROP_CLAMP - EPS  # the dropout clamp still applies
+        assert rec['entries'][0][0] >= clamp_floor(prev, a) - EPS  # the dropout clamp still applies
+        prev = rec['entries'][0][0]
       self.sim.plan_override = self.sim.a_model_override = None
       rec = self.run_until(lambda r: r['state'] != State.FINAL, 400)
       assert rec['state'] == State.HOLD, (rate, rec['state'])
@@ -647,15 +646,67 @@ class TestDropoutNearTheStop(_Base):
       self.setUp()
       self._drive_to(where)
       a = self.sim.records[-1]['a_model']
+      prev = self.sim.records[-1]['entries'][0][0]
       for k in range(1, 30):
         a = SMOOTH * 0.8 + (1.0 - SMOOTH) * a  # the raw action jumps to +0.8
         self.sim.plan_override = no_stop_plan(self.sim.v)
         self.sim.a_model_override = a
         rec = self.step()
-        assert rec['entries'] == [] or rec['entries'][0][0] >= a - C.DROP_CLAMP - EPS, (where, k)
+        assert rec['entries'] == [] or rec['entries'][0][0] >= clamp_floor(prev, a) - EPS, (where, k)
+        prev = rec['entries'][0][0] if rec['entries'] else None
         if rec['state'] == State.RAMP_OUT:
           break
       assert rec['state'] == State.RAMP_OUT and rec['reason'] == Reason.GREEN and k <= 4, (where, k, rec['state'])
+
+
+class TestClampSlew(_Base):
+  """r70 lifted the entry to the dropout clamp (the model's action - DROP_CLAMP) in one frame: replay steps p90
+  0.45-0.60 m/s^2, up to ~1. It now rises at most RAMP_FAST_MAX, i.e. 0.2 m/s^2 per 50 ms frame, in the law
+  (dropout while the model still brakes) and in the ramp-out (green)."""
+  STEP = C.RAMP_FAST_MAX * 0.05
+
+  def _deep(self):
+    self.sim = Sim(self.sa, v0=12.0, stop_at=48.0)  # a late light: the entry brakes well beyond the model
+    rec = self.run_until(lambda r: r['state'] == State.APPROACH and bool(r['entries']) and r['entries'][0][0] < -1.4)
+    return rec['entries'][0][0]
+
+  def _jump(self, a_model, frames):
+    """The plan drops the stop and the model's action jumps (raw, unsmoothed: the worst case) to a_model."""
+    recs = []
+    for _ in range(frames):
+      self.sim.plan_override = no_stop_plan(self.sim.v)
+      self.sim.a_model_override = a_model
+      recs.append(self.step())
+    return recs
+
+  def _steps(self, a0, recs):
+    seq = [a0] + [r['entries'][0][0] for r in recs if r['entries']]
+    return [b - a for a, b in zip(seq[:-1], seq[1:], strict=True)]
+
+  def test_green_jump_rises_at_most_0_2_per_frame(self):
+    a0 = self._deep()
+    assert 0.8 - C.DROP_CLAMP - a0 > 2 * self.STEP  # r70 would have jumped more than 0.4 in one frame
+    recs = self._jump(0.8, 40)
+    steps = self._steps(a0, recs)
+    assert max(steps) <= self.STEP + EPS, max(steps)
+    assert any(r['reason'] == Reason.GREEN for r in recs)
+    # and it still lets go: the entry reaches the clamp line in the frames the slew needs, then ends
+    n = math.ceil((0.8 - C.DROP_CLAMP - a0) / self.STEP)
+    braking = [r for r in recs if r['entries'] and r['entries'][0][0] < 0.8 - C.DROP_CLAMP - EPS]
+    assert len(braking) <= n, (len(braking), n)
+    assert recs[-1]['state'] == State.IDLE and recs[-1]['entries'] == []
+
+  def test_dropout_while_braking_rises_at_most_0_2_per_frame(self):
+    a0 = self._deep()
+    a_model = -0.5  # the model still brakes: no green, the stop is kept (law + clamp)
+    assert a_model - C.DROP_CLAMP - a0 > 2 * self.STEP
+    recs = self._jump(a_model, 15)
+    assert all(r['state'] in (State.APPROACH, State.FINAL) and r['entries'] for r in recs), [r['state'] for r in recs]
+    steps = self._steps(a0, recs)
+    assert max(steps) <= self.STEP + EPS, max(steps)
+    n = math.ceil((a_model - C.DROP_CLAMP - a0) / self.STEP)
+    assert abs(recs[n]['entries'][0][0] - (a_model - C.DROP_CLAMP)) < 1e-6  # on the clamp line once the slew caught up
+    assert_clamped(self.sim.records, len(self.sim.records) - len(recs))
 
 
 class TestLowSpeedGreen(_Base):
@@ -810,6 +861,7 @@ class TestInterleavedPlans(_Base):
     self.sim = Sim(self.sa, v0=11.0, stop_at=60.0)
     self.run_until(lambda r: r['state'] == State.APPROACH and r['v'] < 9.0)
     a = self.sim.records[-1]['a_model']
+    prev = self.sim.records[-1]['entries'][0][0]
     recs = []
     for k in range(1, frames + 1):
       a = SMOOTH * a_toward + (1.0 - SMOOTH) * a
@@ -822,7 +874,8 @@ class TestInterleavedPlans(_Base):
       rec = self.step()
       recs.append(rec)
       for e, _, _ in rec['entries']:
-        assert e >= a - C.DROP_CLAMP - EPS, (k, e, a)  # never harsher than the model once our stop is missing
+        assert e >= clamp_floor(prev, a) - EPS, (k, e, a)  # never harsher than the model once our stop is missing
+      prev = rec['entries'][0][0] if rec['entries'] else None
       if rec['state'] not in (State.APPROACH, State.FINAL):
         return k, recs
     return None, recs
