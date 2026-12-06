@@ -12,8 +12,8 @@ import numpy as np
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, comfort_offset, median, model_go, offset_m_from_ft, planned_stop, points_agree,
-  required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, planned_stop,
+  points_agree, required_decel,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop,
@@ -121,6 +121,19 @@ class TestBlockingLead(unittest.TestCase):
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model), offset_m
       # r70 passed the distance to its target instead: the same car stopped blocking once the offset passed 5 m
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model - offset_m) == (offset_m < 5.0), offset_m
+
+
+class TestHoldGo(unittest.TestCase):
+  def test_needs_the_models_go_and_a_plan_past_its_own_point(self):
+    off = 20 * C.FT_TO_M
+    thr = off + C.CREEP_GUARD_M
+    assert hold_go(False, 0.5, 0.0, thr, off)
+    assert hold_go(False, 0.5, 0.0, 60.0, off)
+    assert not hold_go(False, 0.5, 0.0, thr - 0.01, off)   # rolls up to its own point: no go
+    assert not hold_go(True, 0.5, 0.0, 60.0, off)          # the model says stop
+    assert not hold_go(False, 0.05, 0.5, 60.0, off)        # moving: the action must ask for GO_ACCEL
+    assert not hold_go(False, 0.5, 0.0, float('nan'), off)
+    assert hold_go(False, 0.5, 0.0, C.CREEP_GUARD_M, 0.0)
 
 
 class TestComfortOffset(unittest.TestCase):
