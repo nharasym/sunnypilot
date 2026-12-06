@@ -15,9 +15,9 @@ car at camera time, and plannerd runs about 55 ms later.
 import math
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.constants import (
-  COMFORT_DECEL, CONFIRM_SPREAD, CREEP_GUARD_M, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, LAT_S, LEAD_AWAY_VREL, LEAD_MARGIN_M,
-  LIGHTS_STOP_V, MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT, OFFSET_MAX_FT,
-  OFFSET_MIN_FT, RESERVE_M, STOP_V,
+  COMFORT_DECEL, CONFIRM_SPREAD, CREEP_GUARD_M, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, JERK_IN, LAT_S, LEAD_AWAY_VREL,
+  LEAD_MARGIN_M, LIGHTS_STOP_V, MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT,
+  OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M, STOP_V,
 )
 
 
@@ -70,11 +70,31 @@ def required_decel(v_ego: float, remaining: float) -> float:
   return v_ego * v_ego / (2.0 * max(eff, MIN_EFF_M))
 
 
-def comfort_offset(setting_m: float, d_model: float, v_ego: float) -> float:
-  """The offset a stop uses: the setting if the stop that far before the model's own point (d_model metres ahead) needs
-  at most COMFORT_DECEL (required_decel's lag and reserve included), else the largest offset that does, down to 0. A
-  late light then still gets Stop Assist, with a smaller pull-back, instead of a hard stop or a refusal."""
-  room = d_model - LAT_S * v_ego - RESERVE_M - v_ego * v_ego / (2.0 * COMFORT_DECEL)
+def onset_stop_distance(v_ego: float, decel_now: float, peak: float = COMFORT_DECEL, jerk: float = JERK_IN) -> float:
+  """Distance (m) to stop from v_ego when the braking builds from decel_now (positive m/s^2, clipped to [0, peak]) to
+  peak at `jerk` m/s^3 and then holds peak: the slowest profile that never brakes harder than peak, which is how the
+  law's command starts (from the planner's own output, slewed JERK_IN). If the car stops during the build-up, the
+  distance is where it stops."""
+  a0 = min(max(decel_now, 0.0), peak)
+  t1 = (peak - a0) / jerk
+  dv = a0 * t1 + 0.5 * jerk * t1 * t1
+  if dv >= v_ego:  # stops while the braking still builds: v - a0 t - jerk t^2 / 2 = 0
+    t = (math.sqrt(a0 * a0 + 2.0 * jerk * v_ego) - a0) / jerk
+    return v_ego * t - 0.5 * a0 * t * t - jerk * t ** 3 / 6.0
+  v1 = v_ego - dv
+  return v_ego * t1 - 0.5 * a0 * t1 * t1 - jerk * t1 ** 3 / 6.0 + v1 * v1 / (2.0 * peak)
+
+
+def comfort_offset(setting_m: float, d_model: float, v_ego: float, a_model: float = 0.0) -> float:
+  """The offset a stop uses: the setting if a stop that far before the model's own point (d_model metres ahead) can be
+  made braking at most COMFORT_DECEL, else the largest offset that can, down to 0. A late light then still gets Stop
+  Assist, with a smaller pull-back, instead of a hard stop or a refusal.
+  The room counts the command lag and reserve (as required_decel does) AND the build-up: the command starts from the
+  model's own action (a_model, about what the planner outputs at confirmation) and deepens at JERK_IN, so a stop sized
+  for an instant COMFORT_DECEL ran out of room while the braking built and peaked well above it (r72 review: 2.44 at
+  20 ft vs 1.34 at 0 ft, 7 m/s). A non-finite a_model counts as no braking yet (the smaller, safer offset)."""
+  decel_now = -a_model if math.isfinite(a_model) else 0.0
+  room = d_model - LAT_S * v_ego - RESERVE_M - onset_stop_distance(v_ego, decel_now)
   if not math.isfinite(room):
     return 0.0
   return min(float(setting_m), max(0.0, room))

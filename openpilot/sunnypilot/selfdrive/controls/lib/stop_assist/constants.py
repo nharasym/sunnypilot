@@ -26,6 +26,8 @@ MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped nee
 COMFORT_DECEL = 1.6         # the offset is used in full only if the stop it makes needs at most this; else it shrinks toward 0 (see comfort_offset).
                             # planted_steering's LIGHT_COMFORT_DECEL; his eGPU stops armed before his brake: 10 ft over 1.6 in 0/35, 20 ft in 3/35.
                             # closed-loop sim (2026-12-04, 11 m/s, 45 m): 10-20 ft peak 2.49 -> 2.09, short-of-room ends 2.35 -> 0.97
+                            # r72 review: the room counts the build-up from the model's action at JERK_IN (onset_stop_distance);
+                            # short slow stops at 10-20 ft peaked 1.84-2.44, now within ~0.2 of this (600-case sweep: none > 1.8 added)
 MIN_EFF_M = 0.2             # floor of the effective distance in the need formula: keeps it finite at or past the target
 
 # --- CONFIRM ---

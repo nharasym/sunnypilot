@@ -363,7 +363,7 @@ class StopAssist:
     if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw):  # from the model's own point, not our target
       return False, Reason.LEAD
     # too late only if even the comfort-limited offset (down to 0) needs more than MAX_ARM_NEED
-    offset = comfort_offset(self._offset_setting_m, f.d_raw, f.v)
+    offset = comfort_offset(self._offset_setting_m, f.d_raw, f.v, f.a_model)
     if not required_decel(f.v, f.d_raw - offset) <= C.MAX_ARM_NEED:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
@@ -378,7 +378,7 @@ class StopAssist:
     self._reason = Reason.NONE
     self._confirm_t0 = f.t
     self._window = [f.s_raw]
-    self._offset_m = comfort_offset(self._offset_setting_m, f.d_raw, f.v)  # provisional (telemetry); fixed at confirmation
+    self._offset_m = comfort_offset(self._offset_setting_m, f.d_raw, f.v, f.a_model)  # provisional (telemetry); fixed at confirmation
     return []
 
   def _confirm(self, f: _Frame, stock_min: float) -> list:
@@ -393,7 +393,7 @@ class StopAssist:
     d_model = f.d_raw if f.d_raw is not None else median(points) - f.s
     if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model):
       return self._end(State.IDLE, Reason.LEAD)
-    self._offset_m = comfort_offset(self._offset_setting_m, d_model, f.v)
+    self._offset_m = comfort_offset(self._offset_setting_m, d_model, f.v, f.a_model)
     if f.d_raw is not None and not required_decel(f.v, d_model - self._offset_m) <= C.MAX_ARM_NEED:
       return self._end(State.IDLE, Reason.TOO_LATE)
 
@@ -404,7 +404,7 @@ class StopAssist:
 
     # confirmed. The offset is decided here, from the confirmed point and the car's speed now, and held for the whole
     # episode (approach, final, hold, ramp-out): the full setting if reachable at COMFORT_DECEL, else less, down to 0.
-    self._offset_m = comfort_offset(self._offset_setting_m, median(points) - f.s, f.v)
+    self._offset_m = comfort_offset(self._offset_setting_m, median(points) - f.s, f.v, f.a_model)
     self._tracker.start(points, self._offset_m, f.s)
     # start from the planner's current output so the first entry is no step
     self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)

@@ -121,11 +121,11 @@ class TestFullStop(_Base):
     rests = {}
     for ft in (0, 10):
       sa, ev, _ = new_sa(offset_ft=ft)
-      sim = Sim(sa, v0=12.0, stop_at=55.0)
+      sim = Sim(sa, v0=12.0, stop_at=70.0)  # room for the full 10 ft within COMFORT_DECEL, braking build-up included
       sim.run_until(lambda r: r['state'] == State.HOLD)
       rests[ft] = sim.x
     assert math.isclose(rests[0] - rests[10], 10 * C.FT_TO_M, abs_tol=0.3), rests
-    assert rests[0] < 55.0
+    assert rests[0] < 70.0
 
 
 class TestHoldRelease(_Base):
@@ -612,6 +612,26 @@ class TestComfortOffset(unittest.TestCase):
     # the stop it made needed about COMFORT_DECEL, not the full 20 ft's harder stop (slew and lag add a little)
     entries = [r['entries'][0][0] for r in sim.records if r['entries'] and r['state'] in (State.APPROACH, State.FINAL)]
     assert min(entries) >= -C.COMFORT_DECEL - 0.2, min(entries)
+
+  def test_regression_short_slow_stops_stay_near_the_comfort_decel(self):
+    # r72 review F2: the offset was sized for COMFORT_DECEL from the first frame, but the command starts from the model's
+    # weak action and deepens at JERK_IN, so short, slow stops at 10-20 ft peaked at 1.84-2.23 (0 ft: 1.15-1.27).
+    # Sized with the build-up, they stay within 0.1 of COMFORT_DECEL (measured 1.61-1.64) and still pull back.
+    for v0, stop_at, scale in ((6.0, 18.0, 0.8), (7.1, 26.2, 0.5), (7.0, 27.0, 0.56)):
+      for ft in (10, 20):
+        sa, _, _ = new_sa(offset_ft=ft)
+        sim = Sim(sa, v0=v0, stop_at=stop_at, model_scale=scale, lag_s=0.2)
+        sim.eof_age_s = 0.055
+        peak, offset = 0.0, None
+        for _ in range(3000):
+          rec = sim.step()
+          if rec['state'] in (State.APPROACH, State.FINAL):
+            peak, offset = min(peak, rec['out_a']), sa._offset_m
+          if rec['state'] == State.HOLD:
+            break
+        assert rec['state'] == State.HOLD, (v0, stop_at, ft, rec['state'])
+        assert peak >= -C.COMFORT_DECEL - 0.1, (v0, stop_at, ft, peak, offset)
+        assert offset > 1.0, (v0, stop_at, ft, offset)  # still a real pull-back, not a refusal
 
   def test_a_light_r70_refused_at_20_ft_now_gets_stop_assist(self):
     # 12 m/s, model's point 40 m ahead: r70's gate with the full 20 ft needed more than MAX_ARM_NEED and refused
