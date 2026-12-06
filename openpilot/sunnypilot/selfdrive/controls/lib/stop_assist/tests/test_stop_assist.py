@@ -17,7 +17,7 @@ from openpilot.cereal import custom
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E, StopAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State, Reason
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop, required_decel
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, make_sm, plan_cruise, plan_standstill_go, plan_stop, stock_candidates,
 )
@@ -467,6 +467,82 @@ class TestArming(_Base):
     assert rec['state'] == State.OFF and rec['reason'] == Reason.SETTING_OFF
 
 
+class TestComfortOffset(unittest.TestCase):
+  """The offset is decided at confirmation and held for the episode: the full setting if that stop needs at most
+  COMFORT_DECEL, else less, down to 0. Refused (TOO_LATE) only if even 0 needs more than MAX_ARM_NEED."""
+
+  def _drive(self, ft, v0, stop_at):
+    sa, _, _ = new_sa(offset_ft=ft)
+    sim = Sim(sa, v0=v0, stop_at=stop_at)
+    offsets, telemetry = [], []
+    for _ in range(2000):
+      rec = sim.step()
+      if rec['state'] in (State.APPROACH, State.FINAL, State.HOLD):
+        offsets.append(sa._offset_m)
+        msg = custom.LongitudinalPlanSP.new_message()
+        sa.fill(msg.stopAssist)
+        telemetry.append(msg.stopAssist.offsetM)
+      if rec['state'] == State.HOLD and len(offsets) > 1 and sim.records[-2]['state'] == State.HOLD:
+        break
+    return sa, sim, offsets, telemetry
+
+  def test_full_offset_when_there_is_room(self):
+    for ft in (3, 10, 20):
+      sa, sim, offsets, telemetry = self._drive(ft, 12.0, 80.0)
+      assert sim.records[-1]['state'] == State.HOLD, ft
+      assert all(o == ft * C.FT_TO_M for o in offsets), (ft, set(offsets))
+      assert all(abs(o - ft * C.FT_TO_M) < 1e-6 for o in telemetry), ft  # offsetM logs the offset in use
+      target = 80.0 - ft * C.FT_TO_M
+      assert target - 1.0 <= sim.x <= target + 0.3, (ft, sim.x, target)
+
+  def test_late_light_shrinks_the_offset_and_holds_it(self):
+    # 12 m/s with the model's point 55 m ahead: 20 ft is not reachable at COMFORT_DECEL by the time it confirms
+    sa, sim, offsets, telemetry = self._drive(20, 12.0, 55.0)
+    assert sim.records[-1]['state'] == State.HOLD
+    off = offsets[0]
+    assert 0.5 < off < 20 * C.FT_TO_M - 0.5, off
+    assert all(o == off for o in offsets)  # decided once, held through approach, final and hold
+    assert all(abs(o - off) < 1e-6 for o in telemetry)
+    assert 55.0 - off - 1.0 <= sim.x <= 55.0 - off + 0.3, (sim.x, off)
+    # the stop it made needed about COMFORT_DECEL, not the full 20 ft's harder stop (slew and lag add a little)
+    entries = [r['entries'][0][0] for r in sim.records if r['entries'] and r['state'] in (State.APPROACH, State.FINAL)]
+    assert min(entries) >= -C.COMFORT_DECEL - 0.2, min(entries)
+
+  def test_a_light_r70_refused_at_20_ft_now_gets_stop_assist(self):
+    # 12 m/s, model's point 40 m ahead: r70's gate with the full 20 ft needed more than MAX_ARM_NEED and refused
+    sa, _, _ = new_sa(offset_ft=20)
+    sim = Sim(sa, v0=12.0, stop_at=40.0)
+    rec0 = sim.step()
+    d = 40.0 - (0.0 - 12.0 * sim.eof_age_s)
+    assert required_decel(12.0, d - 20 * C.FT_TO_M) > C.MAX_ARM_NEED  # the r70 refusal
+    assert required_decel(12.0, d) <= C.MAX_ARM_NEED                  # but the model's own point is reachable
+    assert rec0['state'] == State.CONFIRM, rec0['state']
+    sim.run_until(lambda r: r['state'] == State.HOLD, 2000)
+    assert sa._offset_m < 20 * C.FT_TO_M
+    assert sim.x <= 40.0 + 0.1, sim.x  # never beyond the model's point
+    assert not any(r['reason'] == Reason.TOO_LATE for r in sim.records)
+
+  def test_refused_only_if_even_zero_is_too_late(self):
+    for ft in (0, 10, 20):
+      sa, _, _ = new_sa(offset_ft=ft)
+      sim = Sim(sa, v0=12.0, stop_at=33.0)
+      d = 33.0 + 12.0 * sim.eof_age_s
+      assert required_decel(12.0, d) > C.MAX_ARM_NEED
+      for _ in range(3):
+        rec = sim.step()
+        assert rec['state'] == State.IDLE and rec['entries'] == [] and rec['reason'] == Reason.TOO_LATE, (ft, rec['state'])
+
+  def test_idle_logs_the_setting_again_after_the_episode(self):
+    sa, sim, offsets, _ = self._drive(20, 12.0, 55.0)
+    assert offsets[0] < 20 * C.FT_TO_M
+    sim.green = True
+    sim.run_until(lambda r: r['state'] == State.IDLE, 600)
+    sim.step()
+    msg = custom.LongitudinalPlanSP.new_message()
+    sa.fill(msg.stopAssist)
+    assert abs(msg.stopAssist.offsetM - 20 * C.FT_TO_M) < 1e-6
+
+
 class TestInert(unittest.TestCase):
   def test_no_openpilot_longitudinal_is_always_nothing(self):
     class Raising:
@@ -564,9 +640,11 @@ class TestLowSpeedGreen(_Base):
     raise AssertionError("still restraining 10 s after the go")
 
   def test_deep_braking_at_a_crawl_lets_go_quickly(self):
-    # a slow car (lag 0.44 s) and a weak, late model: FINAL is at the -2.5 cap at 1.4 m/s when the light turns green
-    sa, _, _ = new_sa(offset_ft=2)
-    sim = Sim(sa, v0=13.75, stop_at=56.64, model_scale=0.41, lag_s=0.44)
+    # a slow car (lag 0.44 s) and a weak, late model: FINAL is at the -2.5 cap at 1.4 m/s when the light turns green.
+    # (r70: 2 ft with the model's point at 56.64 m. The comfort limit now spends those 2 ft on this late stop, so the
+    # same target is set with 0 ft and the point at 56.64 - 2 ft.)
+    sa, _, _ = new_sa(offset_ft=0)
+    sim = Sim(sa, v0=13.75, stop_at=56.03, model_scale=0.41, lag_s=0.44)
     sim.eof_age_s = 0.12
     rec = sim.run_until(lambda r: r['state'] == State.FINAL and 0.3 < r['v'] < 1.4 and bool(r['entries']) and
                         r['entries'][0][0] <= -2.0, 3000)

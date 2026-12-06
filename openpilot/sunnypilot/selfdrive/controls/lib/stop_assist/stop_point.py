@@ -14,8 +14,9 @@ car at camera time, and plannerd runs about 55 ms later.
 import math
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.constants import (
-  CONFIRM_SPREAD, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, LAT_S, LEAD_AWAY_VREL, LEAD_MARGIN_M, LIGHTS_STOP_V, MAX_STOP_DIST,
-  MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT, OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M, STOP_V,
+  COMFORT_DECEL, CONFIRM_SPREAD, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, LAT_S, LEAD_AWAY_VREL, LEAD_MARGIN_M, LIGHTS_STOP_V,
+  MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT, OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M,
+  STOP_V,
 )
 
 
@@ -59,6 +60,16 @@ def required_decel(v_ego: float, remaining: float) -> float:
   (LAT_S) and the stopping-state reserve (RESERVE_M). The effective distance is floored at MIN_EFF_M."""
   eff = remaining - LAT_S * v_ego - RESERVE_M
   return v_ego * v_ego / (2.0 * max(eff, MIN_EFF_M))
+
+
+def comfort_offset(setting_m: float, d_model: float, v_ego: float) -> float:
+  """The offset a stop uses: the setting if the stop that far before the model's own point (d_model metres ahead) needs
+  at most COMFORT_DECEL (required_decel's lag and reserve included), else the largest offset that does, down to 0. A
+  late light then still gets Stop Assist, with a smaller pull-back, instead of a hard stop or a refusal."""
+  room = d_model - LAT_S * v_ego - RESERVE_M - v_ego * v_ego / (2.0 * COMFORT_DECEL)
+  if not math.isfinite(room):
+    return 0.0
+  return min(float(setting_m), max(0.0, room))
 
 
 def blocking_lead(present: bool, d_rel: float, v_rel: float, d_model: float) -> bool:
