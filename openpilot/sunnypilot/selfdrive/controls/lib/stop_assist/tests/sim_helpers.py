@@ -227,7 +227,9 @@ class Sim:
     self.x += 0.5 * (v_in + self.v) * dt
 
     rec = {'t': self.t, 'state': self.sa.state, 'reason': self.sa.reason, 'entries': list(entries), 'stock_min': stock_min,
-           'out_a': out_a, 'out_stop': out_stop, 'a_model': float(a_model), 'v': v_in, 'x': self.x, 'dt': dt}
+           'out_a': out_a, 'out_stop': out_stop, 'a_model': float(a_model), 'v': v_in, 'x': self.x, 'dt': dt,
+           # a frame of APPROACH/FINAL without our stop (_dropout_end ran, so _drop_a0 is set): the law ran with the clamp
+           'dropout': self.sa.state in (State.APPROACH, State.FINAL) and self.sa._drop_a0 is not None}
     self.records.append(rec)
     self.checker.check(rec)
     return rec
@@ -272,8 +274,9 @@ class EntryChecker:
     elif not hold and not self.prev['hold']:
       da = a - self.prev['a']
       assert da >= -C.JERK_IN * rec['dt'] - EPS, ("braking built faster than JERK_IN", da)
-      # the clamp can be what lifts the entry only while the entry is at or below the clamp line
-      clamp_lift = a <= rec['a_model'] - C.DROP_CLAMP + 1e-4
+      # the clamp can be what lifts the entry only on a dropout frame (the law ran with the clamp) and only while the entry
+      # is at or below the clamp line; anywhere else in APPROACH/FINAL the easing limit is JERK_OUT (r72 review T1)
+      clamp_lift = rec.get('dropout', False) and a <= rec['a_model'] - C.DROP_CLAMP + 1e-4
       limit = C.RAMP_FAST_MAX if rec['state'] == State.RAMP_OUT or clamp_lift else C.JERK_OUT
       assert da <= limit * rec['dt'] + EPS, ("braking released too fast", rec['state'], da)
     self.prev = {'a': a, 'hold': hold}
