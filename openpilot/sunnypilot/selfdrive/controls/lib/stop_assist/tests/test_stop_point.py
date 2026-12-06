@@ -12,7 +12,8 @@ import numpy as np
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, median, model_go, offset_m_from_ft, planned_stop, points_agree, required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, median, model_go, offset_m_from_ft, planned_stop, points_agree,
+  required_decel,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop,
@@ -120,6 +121,29 @@ class TestBlockingLead(unittest.TestCase):
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model), offset_m
       # r70 passed the distance to its target instead: the same car stopped blocking once the offset passed 5 m
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model - offset_m) == (offset_m < 5.0), offset_m
+
+
+class TestComfortOffset(unittest.TestCase):
+  def test_full_setting_when_reachable_gently(self):
+    setting = 20 * C.FT_TO_M
+    assert comfort_offset(setting, 80.0, 12.0) == setting
+    assert required_decel(12.0, 80.0 - setting) <= C.COMFORT_DECEL
+
+  def test_shrinks_to_exactly_the_comfort_decel(self):
+    setting = 20 * C.FT_TO_M
+    for v, d in ((12.0, 50.0), (14.0, 70.0), (8.0, 26.0)):
+      off = comfort_offset(setting, d, v)
+      assert 0.0 < off < setting, (v, d, off)
+      assert math.isclose(required_decel(v, d - off), C.COMFORT_DECEL, rel_tol=1e-9), (v, d)
+
+  def test_zero_when_even_the_models_point_needs_more(self):
+    for setting_ft in (0, 3, 10, 20):
+      assert comfort_offset(setting_ft * C.FT_TO_M, 40.0, 12.0) == 0.0
+    assert comfort_offset(0.0, 80.0, 12.0) == 0.0  # 0 stays 0
+
+  def test_non_finite_is_zero(self):
+    assert comfort_offset(3.0, float('nan'), 10.0) == 0.0
+    assert comfort_offset(3.0, 50.0, float('inf')) == 0.0
 
 
 class TestOffset(unittest.TestCase):

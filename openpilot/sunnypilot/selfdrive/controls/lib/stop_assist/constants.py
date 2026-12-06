@@ -22,7 +22,10 @@ GO_ACCEL = 0.1              # a model action at or above this is the model askin
 ARM_V_MIN = 3.0             # the arm rule's speed band (3-20 m/s); below it the plan minimum is mostly the car's own speed
 ARM_V_MAX = 20.0
 ARM_MODEL_ACCEL = -0.15     # arm only while the model is already braking (arm rule: 207 arms, 90 % then below 2 m/s within 20 s)
-MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped need above this): the model and the driver handle those
+MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped need above this) even at offset 0: the model and the driver handle those
+COMFORT_DECEL = 1.6         # the offset is used in full only if the stop it makes needs at most this; else it shrinks toward 0 (see comfort_offset).
+                            # planted_steering's LIGHT_COMFORT_DECEL; his eGPU stops armed before his brake: 10 ft over 1.6 in 0/35, 20 ft in 3/35.
+                            # closed-loop sim (2026-12-04, 11 m/s, 45 m): 10-20 ft peak 2.49 -> 2.09, short-of-room ends 2.35 -> 0.97
 MIN_EFF_M = 0.2             # floor of the effective distance in the need formula: keeps it finite at or past the target
 
 # --- CONFIRM ---

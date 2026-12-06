@@ -9,7 +9,8 @@ HL-FEAT(stop-assist): Stop Assist phase 1, "lights and crosswalks".
 With openpilot longitudinal and no car ahead, the model's action is the only thing that brakes for a red light, and
 on the owner's logs the car came to rest beyond the model's own planned stop point. When the model plans a stop and
 is already braking, Stop Assist locks that point (where the planned speed is lowest), brakes steadily to stop there
-minus the user offset, and holds the stop until the model asks to go. It does not make braking start earlier.
+minus the user offset, and holds the stop until the model asks to go. It does not make braking start earlier. The
+offset is decided once per stop: the full setting if that stop needs at most COMFORT_DECEL, else less, down to 0.
 
 It is one extra candidate for the stock planner (openpilot/selfdrive/controls/lib/longitudinal_planner.py), which
 takes the minimum accel over its candidates and ORs their stop flags, so an entry can only add braking or hold a
@@ -34,7 +35,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, median, model_go, offset_m_from_ft, planned_stop, points_agree, required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, median, model_go, offset_m_from_ft, planned_stop, points_agree,
+  required_decel,
 )
 
 # The stock planner's e2e source as a plain int. The package never touches long_mpc's enum object: in the sunnypilot
@@ -353,8 +355,9 @@ class StopAssist:
       return False, Reason.NONE
     if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw):  # from the model's own point, not our target
       return False, Reason.LEAD
-    remaining = f.d_raw - self._offset_m
-    if not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
+    # too late only if even the comfort-limited offset (down to 0) needs more than MAX_ARM_NEED
+    offset = comfort_offset(self._offset_setting_m, f.d_raw, f.v)
+    if not required_decel(f.v, f.d_raw - offset) <= C.MAX_ARM_NEED:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
 
@@ -368,6 +371,7 @@ class StopAssist:
     self._reason = Reason.NONE
     self._confirm_t0 = f.t
     self._window = [f.s_raw]
+    self._offset_m = comfort_offset(self._offset_setting_m, f.d_raw, f.v)  # provisional (telemetry); fixed at confirmation
     return []
 
   def _confirm(self, f: _Frame, stock_min: float) -> list:
@@ -382,8 +386,8 @@ class StopAssist:
     d_model = f.d_raw if f.d_raw is not None else median(points) - f.s
     if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model):
       return self._end(State.IDLE, Reason.LEAD)
-    remaining = d_model - self._offset_m
-    if f.d_raw is not None and not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
+    self._offset_m = comfort_offset(self._offset_setting_m, d_model, f.v)
+    if f.d_raw is not None and not required_decel(f.v, d_model - self._offset_m) <= C.MAX_ARM_NEED:
       return self._end(State.IDLE, Reason.TOO_LATE)
 
     if f.t - self._confirm_t0 < _ns(C.CONFIRM_S) or len(points) < C.CONFIRM_MIN or not points_agree(points):
@@ -391,8 +395,11 @@ class StopAssist:
     if not self._arm_check(f)[0]:
       return []
 
-    # confirmed: start from the planner's current output so the first entry is no step
+    # confirmed. The offset is decided here, from the confirmed point and the car's speed now, and held for the whole
+    # episode (approach, final, hold, ramp-out): the full setting if reachable at COMFORT_DECEL, else less, down to 0.
+    self._offset_m = comfort_offset(self._offset_setting_m, median(points) - f.s, f.v)
     self._tracker.start(points, self._offset_m, f.s)
+    # start from the planner's current output so the first entry is no step
     self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)
     self._t_our_stop = self._t_last_stop if self._t_last_stop is not None else f.t
     self._state = State.APPROACH
