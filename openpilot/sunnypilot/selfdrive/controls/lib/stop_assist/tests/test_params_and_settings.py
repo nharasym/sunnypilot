@@ -15,13 +15,15 @@ import unittest
 
 import openpilot
 
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
+
 OPENPILOT = os.path.dirname(os.path.abspath(openpilot.__file__))
 PARAMS_KEYS_H = os.path.join(OPENPILOT, "common", "params_keys.h")
 VEHICLE_YAML = os.path.join(OPENPILOT, "sunnypilot", "sunnylink", "settings_ui_src", "pages", "vehicle.yaml")
 SETTINGS_JSON = os.path.join(OPENPILOT, "sunnypilot", "sunnylink", "settings_ui.json")
 PACKAGE = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "controls", "lib", "stop_assist")
 
-KEYS = {"StopAssistLights": ("BOOL", "0"), "StopAssistLightsOffsetFt": ("INT", "3")}
+KEYS = {"StopAssistLights": ("BOOL", "0"), "StopAssistLightsOffsetFt": ("INT", "10")}
 FORBIDDEN_RULES = {"offroad_only", "not_engaged"}
 
 
@@ -83,6 +85,15 @@ class TestParamsKeys(unittest.TestCase):
       assert '{"' + key + '",' in self.text, key
 
 
+class TestOneSourceOfTruth(unittest.TestCase):
+  def test_the_package_range_and_default_match_the_settings(self):
+    # the package clamps to [OFFSET_MIN_FT, OFFSET_MAX_FT] and falls back to OFFSET_DEFAULT_FT: the same numbers as the
+    # params_keys.h default and the sunnylink option, or the slider and the car disagree
+    assert KEYS["StopAssistLightsOffsetFt"][1] == str(C.OFFSET_DEFAULT_FT)
+    item = {i["key"]: i for i in json.loads(_read(SETTINGS_JSON))["vehicle_settings"]["toyota"]["items"]}["StopAssistLightsOffsetFt"]
+    assert (item["min"], item["max"]) == (C.OFFSET_MIN_FT, C.OFFSET_MAX_FT)
+
+
 class TestVehicleYaml(unittest.TestCase):
   def setUp(self):
     self.text = _read(VEHICLE_YAML)
@@ -104,9 +115,10 @@ class TestVehicleYaml(unittest.TestCase):
   def test_offset_option(self):
     block = _yaml_item_block(self.text, "StopAssistLightsOffsetFt")
     fields = dict(line.strip().split(": ", 1) for line in block[1:] if re.match(r"^\s+(widget|min|max|step|unit): ", line))
-    assert fields == {"widget": "option", "min": "0", "max": "10", "step": "1", "unit": "ft"}, fields
+    assert fields == {"widget": "option", "min": "0", "max": "20", "step": "1", "unit": "ft"}, fields
     text = "\n".join(block)
     assert "key: StopAssistLights\n" in text and "equals: true" in text
+    assert "Default 10 ft." in text
     assert "offroad" not in text and "not_engaged" not in text
 
 
@@ -131,6 +143,7 @@ class TestCompiledSettings(unittest.TestCase):
 
   def test_offset_option(self):
     item = self.items["StopAssistLightsOffsetFt"]
-    assert (item["widget"], item["min"], item["max"], item["step"], item["unit"]) == ("option", 0, 10, 1, "ft")
+    assert (item["widget"], item["min"], item["max"], item["step"], item["unit"]) == ("option", 0, 20, 1, "ft")
+    assert item["description"].endswith("Default 10 ft.")
     assert item["enablement"] == [{"type": "param", "key": "StopAssistLights", "equals": True}]
     assert not (_rule_types(item["enablement"]) & FORBIDDEN_RULES)

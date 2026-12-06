@@ -15,7 +15,7 @@ ensure_params_stub()
 import unittest
 
 from openpilot.sunnypilot.device_lock.constants import (
-  PARAM_IS_ONROAD, PARAM_LOCKED, PARAM_OFFROAD_MODE, PARAM_PIN_FORMAT, PARAM_PIN_HASH,
+  PARAM_IS_OFFROAD, PARAM_LOCKED, PARAM_OFFROAD_MODE, PARAM_PIN_FORMAT, PARAM_PIN_HASH,
   PARAM_PREV_OFFROAD, PIN_FORMAT_CURRENT,
   RATE_LIMIT_AFTER_ATTEMPTS, RATE_LIMIT_BASE_SECONDS,
 )
@@ -38,7 +38,8 @@ class FakeParams:
   """
 
   def __init__(self, initial=None):
-    self._d = dict(initial or {})
+    # parked by default: manager writes IsOffroad=1 at every start (the lock reads 'not IsOffroad' as onroad)
+    self._d = {"IsOffroad": True, **dict(initial or {})}
 
   def get(self, key, block=False, return_default=False):
     return self._d.get(key)
@@ -253,7 +254,7 @@ class TestOnroadSafety(unittest.TestCase):
     """Locking forces OffroadMode, which drops openpilot - it must never happen while driving."""
     lock = make_lock()
     lock.set_pin("0123")
-    lock._params.put_bool(PARAM_IS_ONROAD, True)
+    lock._params.put_bool(PARAM_IS_OFFROAD, False)
     with self.assertRaises(LockError):
       lock.lock()
     assert not lock.is_locked()
@@ -262,7 +263,7 @@ class TestOnroadSafety(unittest.TestCase):
   def test_lock_allowed_when_offroad(self):
     lock = make_lock()
     lock.set_pin("0123")
-    lock._params.put_bool(PARAM_IS_ONROAD, False)
+    lock._params.put_bool(PARAM_IS_OFFROAD, True)
     lock.lock()
     assert lock.is_locked()
 
@@ -270,7 +271,7 @@ class TestOnroadSafety(unittest.TestCase):
     """The race the UI alone can't cover: dialog opened offroad, car onroad before submit."""
     lock = make_lock()
     lock.set_pin("0123")           # dialog opened while offroad
-    lock._params.put_bool(PARAM_IS_ONROAD, True)   # ignition on / starts moving
+    lock._params.put_bool(PARAM_IS_OFFROAD, False)   # ignition on / starts moving
     with self.assertRaises(LockError):
       lock.lock()                  # submit
     assert not lock.is_locked()
@@ -281,7 +282,7 @@ class TestOnroadSafety(unittest.TestCase):
     enforce() must not force OffroadMode while onroad or it would drop control mid-drive.
     """
     lock = make_lock()
-    lock._params.put_bool(PARAM_IS_ONROAD, True)
+    lock._params.put_bool(PARAM_IS_OFFROAD, False)
     lock._params.put_bool(PARAM_LOCKED, True)  # remote write, bypasses lock()
     lock.enforce()
     assert not lock._params.get_bool(PARAM_OFFROAD_MODE), "must not force offroad while driving"
@@ -290,12 +291,12 @@ class TestOnroadSafety(unittest.TestCase):
   def test_enforce_applies_once_parked(self):
     """The deferred remote lock takes effect as soon as the car is offroad."""
     lock = make_lock()
-    lock._params.put_bool(PARAM_IS_ONROAD, True)
+    lock._params.put_bool(PARAM_IS_OFFROAD, False)
     lock._params.put_bool(PARAM_LOCKED, True)
     lock.enforce()
     assert not lock._params.get_bool(PARAM_OFFROAD_MODE)
 
-    lock._params.put_bool(PARAM_IS_ONROAD, False)  # parked
+    lock._params.put_bool(PARAM_IS_OFFROAD, True)  # parked
     lock.enforce()
     assert lock._params.get_bool(PARAM_OFFROAD_MODE)
 
@@ -304,7 +305,7 @@ class TestOnroadSafety(unittest.TestCase):
     lock = make_lock()
     lock.set_pin("0123")
     lock.lock()
-    lock._params.put_bool(PARAM_IS_ONROAD, True)
+    lock._params.put_bool(PARAM_IS_OFFROAD, False)
     assert lock.try_unlock("0123")
     assert not lock.is_locked()
 
@@ -435,6 +436,31 @@ class TestRemoteUnlockPath(unittest.TestCase):
     assert blocked, "could not parse BLOCKED_PARAMS from sunnylinkd.py"
     assert PARAM_LOCKED not in blocked, f"{PARAM_LOCKED} must stay remotely writable (remote unlock)"
     assert PARAM_PIN_HASH not in blocked, f"{PARAM_PIN_HASH} must stay remotely writable (PIN reset)"
+
+
+
+class TestParamKeysExist(unittest.TestCase):
+  """Every param the lock reads or writes must exist in params_keys.h. The params stub accepts any name, so a key that
+  upstream removes (comma #38205 dropped IsOnroad, which r46-r71 still read) only fails on the device, as UnknownKeyName."""
+
+  def test_unset_offroad_param_reads_as_onroad(self):
+    # fail safe: with IsOffroad never written the lock must refuse, not assume parked
+    from openpilot.sunnypilot.device_lock.lock import DeviceLock
+    params = FakeParams()
+    del params._d["IsOffroad"]
+    self.assertTrue(DeviceLock(params=params).is_onroad())
+
+  def test_every_lock_param_is_declared(self):
+    import re
+    from pathlib import Path
+    from openpilot.common.basedir import BASEDIR
+    from openpilot.sunnypilot.device_lock import constants
+    header = Path(BASEDIR, "openpilot/common/params_keys.h").read_text()
+    declared = set(re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', header))
+    used = {v for k, v in vars(constants).items() if k.startswith("PARAM_") and isinstance(v, str)}
+    assert used, "no PARAM_ constants found"
+    missing = sorted(used - declared)
+    assert not missing, f"device lock params missing from params_keys.h: {missing}"
 
 
 if __name__ == "__main__":

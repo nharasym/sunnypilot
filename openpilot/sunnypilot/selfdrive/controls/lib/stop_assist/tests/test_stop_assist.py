@@ -17,9 +17,10 @@ from openpilot.cereal import custom
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E, StopAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State, Reason
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop, required_decel
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
-  DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, make_sm, plan_cruise, plan_standstill_go, plan_stop, stock_candidates,
+  DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, assert_clamped, clamp_floor, make_sm, plan_cruise, plan_standstill_go,
+  plan_stop, stock_candidates,
 )
 
 EVENT = int(custom.OnroadEventSP.EventName.stopAssist)  # the number itself is pinned in test_telemetry_and_events
@@ -120,11 +121,11 @@ class TestFullStop(_Base):
     rests = {}
     for ft in (0, 10):
       sa, ev, _ = new_sa(offset_ft=ft)
-      sim = Sim(sa, v0=12.0, stop_at=55.0)
+      sim = Sim(sa, v0=12.0, stop_at=70.0)  # room for the full 10 ft within COMFORT_DECEL, braking build-up included
       sim.run_until(lambda r: r['state'] == State.HOLD)
       rests[ft] = sim.x
     assert math.isclose(rests[0] - rests[10], 10 * C.FT_TO_M, abs_tol=0.3), rests
-    assert rests[0] < 55.0
+    assert rests[0] < 70.0
 
 
 class TestHoldRelease(_Base):
@@ -195,13 +196,80 @@ class TestHoldRelease(_Base):
     assert not any(r['state'] == State.HOLD for r in self.sim.records)
 
 
+class TestCreepGuard(unittest.TestCase):
+  """Stopped up to 20 ft short of the model's own stop point, the model may ask to roll up to that point: no go. HOLD
+  releases only once the model's go and a plan ending at least CREEP_GUARD_M beyond the model's own point
+  (position.x[-1] >= offset + CREEP_GUARD_M) have held together for GO_CONFIRM_S."""
+
+  def _hold(self, ft, stop_at=80.0):
+    sa, _, _ = new_sa(offset_ft=ft)
+    sim = Sim(sa, v0=12.0, stop_at=stop_at)
+    sim.run_until(lambda r: r['state'] == State.HOLD)
+    for _ in range(int(C.HOLD_MIN_S / 0.05) + 2):  # past the dwell, the model still says stop
+      assert sim.step()['entries'] == [HOLD_ENTRY]
+    return sa, sim
+
+  @staticmethod
+  def _go(sim, x_end):
+    """The model says go (action +0.5, shouldStop false) with a plan that ends x_end ahead."""
+    sim.plan_override = plan_standstill_go(x_end)
+    sim.model_stop_override = False
+    sim.a_model_override = 0.5
+
+  @staticmethod
+  def _frames_to_release(sim, limit=40):
+    for n in range(limit):
+      rec = sim.step()
+      if rec['state'] != State.HOLD:
+        assert rec['state'] == State.RELEASED and rec['reason'] == Reason.GREEN and rec['entries'] == [], rec['state']
+        return n
+      assert rec['entries'] == [HOLD_ENTRY]
+    return None
+
+  def test_a_go_to_roll_up_to_the_models_point_keeps_the_hold_then_a_real_go_releases(self):
+    for ft in (3, 10, 20):
+      sa, sim = self._hold(ft)
+      assert sa._offset_m == ft * C.FT_TO_M
+      self._go(sim, sa._offset_m + 1.0)  # up to its own point and a little beyond
+      assert self._frames_to_release(sim, 60) is None, ft  # 3 s of 'go': still held
+      self._go(sim, 30.0)  # the real green: the plan drives on
+      n = self._frames_to_release(sim)
+      assert n is not None and abs(n * 0.05 - C.GO_CONFIRM_S) <= 0.05 + EPS, (ft, n)
+
+  def test_the_threshold_is_offset_plus_the_guard(self):
+    for ft in (0, 10, 20):
+      for margin, releases in ((-0.5, False), (0.5, True)):
+        sa, sim = self._hold(ft)
+        self._go(sim, sa._offset_m + C.CREEP_GUARD_M + margin)
+        n = self._frames_to_release(sim, 40)
+        assert (n is not None) == releases, (ft, margin, n)
+
+  def test_the_threshold_follows_the_comfort_limited_offset(self):
+    sa, sim = self._hold(20, stop_at=55.0)  # a late light: the episode uses less than 20 ft
+    off = sa._offset_m
+    assert off < 20 * C.FT_TO_M - 1.0, off
+    self._go(sim, off + C.CREEP_GUARD_M + 0.5)  # still short of 20 ft + the guard
+    assert off + C.CREEP_GUARD_M + 0.5 < 20 * C.FT_TO_M + C.CREEP_GUARD_M
+    assert self._frames_to_release(sim) is not None
+
+  def test_a_one_frame_long_plan_does_not_release(self):
+    sa, sim = self._hold(10)
+    self._go(sim, sa._offset_m + 1.0)
+    for _ in range(15):
+      assert sim.step()['state'] == State.HOLD
+    self._go(sim, 40.0)  # one frame of a long plan (the plan end is noisy at reds: p99 18.6 m, max 72 m)
+    assert sim.step()['state'] == State.HOLD
+    self._go(sim, sa._offset_m + 1.0)
+    assert self._frames_to_release(sim, 60) is None
+
+
 class TestGreenDuringApproach(_Base):
   def _dropout(self, rise_rate):
     self.until_state(State.APPROACH)
     for _ in range(20):
       self.step()
     a = self.sim.records[-1]['a_model']
-    start = len(self.sim.records)
+    start = self._start = len(self.sim.records)
     self.sim.plan_override = plan_cruise(self.sim.v)
     for _ in range(80):
       a = min(a + rise_rate * 0.05, 0.5)
@@ -216,10 +284,8 @@ class TestGreenDuringApproach(_Base):
     recs = self._dropout(rise_rate=1.5)
     assert any(r['state'] == State.RAMP_OUT and r['reason'] == Reason.GREEN for r in recs)
     assert recs[-1]['state'] == State.IDLE
-    for r in recs:
-      for a, _, stop in r['entries']:
-        assert a >= r['a_model'] - C.DROP_CLAMP - EPS, (a, r['a_model'])
-        assert not stop
+    assert_clamped(self.sim.records, self._start)
+    assert not any(stop for r in recs for _, _, stop in r['entries'])
 
   def test_dropout_while_the_model_still_brakes_is_kept_then_lost(self):
     recs = self._dropout(rise_rate=0.0)
@@ -227,9 +293,7 @@ class TestGreenDuringApproach(_Base):
     assert ramp and ramp[0]['reason'] == Reason.STOP_LOST
     kept = [r for r in recs if r['state'] in (State.APPROACH, State.FINAL)]
     assert (len(kept) + 1) * 0.05 > C.DROP_MAX_S - EPS  # kept for the whole 2.5 s
-    for r in recs:
-      for a, _, _ in r['entries']:
-        assert a >= r['a_model'] - C.DROP_CLAMP - EPS
+    assert_clamped(self.sim.records, self._start)
 
   def test_short_dropout_keeps_the_target(self):
     self.until_state(State.APPROACH)
@@ -279,6 +343,47 @@ class TestExits(_Base):
     self.sim.green = False
     self.sim.stop_at = self.sim.x + 5 * self.sim.v
     self.until_state(State.CONFIRM, 200)
+
+  def test_gas_tap_before_stop_assist_acts_does_not_lock_out_the_light(self):
+    # a tap while IDLE (the model not braking yet) or CONFIRM (no entry yet) ends at IDLE, not RELEASED: once the foot
+    # is off, the same light still arms (r70 lost 7 of 68 eGPU red-light stops to this in the open-loop replay)
+    for where in (State.IDLE, State.CONFIRM):
+      self.setUp()
+      self.sim = Sim(self.sa, v0=12.0, stop_at=60.0)
+      if where == State.IDLE:
+        self.sim.a_model_override = 0.0  # the model is not braking yet: no arm
+        for _ in range(5):
+          assert self.step()['state'] == State.IDLE
+      else:
+        self.until_state(State.CONFIRM, 5)
+      self.sim.gas = True
+      for _ in range(3):
+        rec = self.step()
+        assert rec['state'] == State.IDLE and rec['reason'] == Reason.GAS and rec['entries'] == [], (where, rec['state'])
+      self.sim.gas = False
+      self.sim.a_model_override = None
+      rec = self.until_state(State.APPROACH, 60)
+      assert rec['entries'], where
+      self.until_state(State.HOLD)  # and it makes the stop
+
+  def test_gas_once_stop_assist_acts_still_releases(self):
+    for where in (State.APPROACH, State.FINAL, State.HOLD, State.RAMP_OUT, State.RELEASED):
+      self.setUp()
+      if where == State.RAMP_OUT:
+        self.until_state(State.APPROACH)
+        self.sim.big = True  # a model switch ramps out
+        assert self.step()['state'] == State.RAMP_OUT
+      elif where == State.RELEASED:
+        self.to_hold()
+        self.sim.green = True
+        self.until_state(State.RELEASED, 40)
+      else:
+        self.until_state(where)
+      self.sim.gas = True
+      rec = self.step()
+      assert rec['state'] == State.RELEASED and rec['entries'] == [], (where, rec['state'])
+      if where != State.RELEASED:
+        assert rec['reason'] == Reason.GAS, where
 
   def test_override_lag_after_the_accelerator_keeps_released(self):
     self.until_state(State.APPROACH)
@@ -418,6 +523,29 @@ class TestArming(_Base):
     rec = self._never(each=queued)
     assert rec['reason'] == Reason.NONE
 
+  def test_queued_lead_blocks_at_every_offset(self):
+    # a car waiting at the light, stopped 5 m beyond the model's own stop point: the lead planner owns this stop at any
+    # offset. (Measured from our target, 20 ft let Stop Assist arm and stop ~35 ft behind the waiting car.)
+    for ft in (0, 3, 10, 20):
+      sa, _, _ = new_sa(offset_ft=ft)
+      sim = Sim(sa, v0=12.0, stop_at=55.0)
+      for _ in range(80):
+        sim.lead = (sim.stop_at + 5.0 - sim.x, -sim.v)
+        rec = sim.step()
+        assert rec['state'] == State.IDLE and rec['entries'] == [], (ft, rec['state'])
+      sa, _, _ = new_sa(offset_ft=ft)  # the same stop without the lead arms: the lead was the reason
+      Sim(sa, v0=12.0, stop_at=55.0).run_until(lambda r: r['state'] == State.CONFIRM, 40)
+
+  def test_queued_lead_appearing_mid_approach_ramps_out_at_20_ft(self):
+    sa, _, _ = new_sa(offset_ft=20)
+    sim = Sim(sa, v0=12.0, stop_at=55.0)
+    sim.run_until(lambda r: r['state'] == State.APPROACH)
+    for _ in range(5):
+      sim.step()
+    sim.lead = (sim.stop_at + 5.0 - sim.x, -sim.v)
+    rec = sim.step()
+    assert rec['state'] == State.RAMP_OUT and rec['reason'] == Reason.LEAD and rec['entries'], rec['state']
+
   def test_lead_beyond_the_stop_point_plus_margin_does_not_block(self):
     self.sim.lead = (55.0 + C.LEAD_MARGIN_M + 5.0, 0.0)
     self.until_state(State.APPROACH, 40)
@@ -442,6 +570,102 @@ class TestArming(_Base):
     self.params.d["StopAssistLights"] = False
     rec = self._never(300)
     assert rec['state'] == State.OFF and rec['reason'] == Reason.SETTING_OFF
+
+
+class TestComfortOffset(unittest.TestCase):
+  """The offset is decided at confirmation and held for the episode: the full setting if that stop needs at most
+  COMFORT_DECEL, else less, down to 0. Refused (TOO_LATE) only if even 0 needs more than MAX_ARM_NEED."""
+
+  def _drive(self, ft, v0, stop_at):
+    sa, _, _ = new_sa(offset_ft=ft)
+    sim = Sim(sa, v0=v0, stop_at=stop_at)
+    offsets, telemetry = [], []
+    for _ in range(2000):
+      rec = sim.step()
+      if rec['state'] in (State.APPROACH, State.FINAL, State.HOLD):
+        offsets.append(sa._offset_m)
+        msg = custom.LongitudinalPlanSP.new_message()
+        sa.fill(msg.stopAssist)
+        telemetry.append(msg.stopAssist.offsetM)
+      if rec['state'] == State.HOLD and len(offsets) > 1 and sim.records[-2]['state'] == State.HOLD:
+        break
+    return sa, sim, offsets, telemetry
+
+  def test_full_offset_when_there_is_room(self):
+    for ft in (3, 10, 20):
+      sa, sim, offsets, telemetry = self._drive(ft, 12.0, 80.0)
+      assert sim.records[-1]['state'] == State.HOLD, ft
+      assert all(o == ft * C.FT_TO_M for o in offsets), (ft, set(offsets))
+      assert all(abs(o - ft * C.FT_TO_M) < 1e-6 for o in telemetry), ft  # offsetM logs the offset in use
+      target = 80.0 - ft * C.FT_TO_M
+      assert target - 1.0 <= sim.x <= target + 0.3, (ft, sim.x, target)
+
+  def test_late_light_shrinks_the_offset_and_holds_it(self):
+    # 12 m/s with the model's point 55 m ahead: 20 ft is not reachable at COMFORT_DECEL by the time it confirms
+    sa, sim, offsets, telemetry = self._drive(20, 12.0, 55.0)
+    assert sim.records[-1]['state'] == State.HOLD
+    off = offsets[0]
+    assert 0.5 < off < 20 * C.FT_TO_M - 0.5, off
+    assert all(o == off for o in offsets)  # decided once, held through approach, final and hold
+    assert all(abs(o - off) < 1e-6 for o in telemetry)
+    assert 55.0 - off - 1.0 <= sim.x <= 55.0 - off + 0.3, (sim.x, off)
+    # the stop it made needed about COMFORT_DECEL, not the full 20 ft's harder stop (slew and lag add a little)
+    entries = [r['entries'][0][0] for r in sim.records if r['entries'] and r['state'] in (State.APPROACH, State.FINAL)]
+    assert min(entries) >= -C.COMFORT_DECEL - 0.2, min(entries)
+
+  def test_regression_short_slow_stops_stay_near_the_comfort_decel(self):
+    # r72 review F2: the offset was sized for COMFORT_DECEL from the first frame, but the command starts from the model's
+    # weak action and deepens at JERK_IN, so short, slow stops at 10-20 ft peaked at 1.84-2.23 (0 ft: 1.15-1.27).
+    # Sized with the build-up, they stay within 0.1 of COMFORT_DECEL (measured 1.61-1.64) and still pull back.
+    for v0, stop_at, scale in ((6.0, 18.0, 0.8), (7.1, 26.2, 0.5), (7.0, 27.0, 0.56)):
+      for ft in (10, 20):
+        sa, _, _ = new_sa(offset_ft=ft)
+        sim = Sim(sa, v0=v0, stop_at=stop_at, model_scale=scale, lag_s=0.2)
+        sim.eof_age_s = 0.055
+        peak, offset = 0.0, None
+        for _ in range(3000):
+          rec = sim.step()
+          if rec['state'] in (State.APPROACH, State.FINAL):
+            peak, offset = min(peak, rec['out_a']), sa._offset_m
+          if rec['state'] == State.HOLD:
+            break
+        assert rec['state'] == State.HOLD, (v0, stop_at, ft, rec['state'])
+        assert peak >= -C.COMFORT_DECEL - 0.1, (v0, stop_at, ft, peak, offset)
+        assert offset > 1.0, (v0, stop_at, ft, offset)  # still a real pull-back, not a refusal
+
+  def test_a_light_r70_refused_at_20_ft_now_gets_stop_assist(self):
+    # 12 m/s, model's point 40 m ahead: r70's gate with the full 20 ft needed more than MAX_ARM_NEED and refused
+    sa, _, _ = new_sa(offset_ft=20)
+    sim = Sim(sa, v0=12.0, stop_at=40.0)
+    rec0 = sim.step()
+    d = 40.0 - (0.0 - 12.0 * sim.eof_age_s)
+    assert required_decel(12.0, d - 20 * C.FT_TO_M) > C.MAX_ARM_NEED  # the r70 refusal
+    assert required_decel(12.0, d) <= C.MAX_ARM_NEED                  # but the model's own point is reachable
+    assert rec0['state'] == State.CONFIRM, rec0['state']
+    sim.run_until(lambda r: r['state'] == State.HOLD, 2000)
+    assert sa._offset_m < 20 * C.FT_TO_M
+    assert sim.x <= 40.0 + 0.1, sim.x  # never beyond the model's point
+    assert not any(r['reason'] == Reason.TOO_LATE for r in sim.records)
+
+  def test_refused_only_if_even_zero_is_too_late(self):
+    for ft in (0, 10, 20):
+      sa, _, _ = new_sa(offset_ft=ft)
+      sim = Sim(sa, v0=12.0, stop_at=33.0)
+      d = 33.0 + 12.0 * sim.eof_age_s
+      assert required_decel(12.0, d) > C.MAX_ARM_NEED
+      for _ in range(3):
+        rec = sim.step()
+        assert rec['state'] == State.IDLE and rec['entries'] == [] and rec['reason'] == Reason.TOO_LATE, (ft, rec['state'])
+
+  def test_idle_logs_the_setting_again_after_the_episode(self):
+    sa, sim, offsets, _ = self._drive(20, 12.0, 55.0)
+    assert offsets[0] < 20 * C.FT_TO_M
+    sim.green = True
+    sim.run_until(lambda r: r['state'] == State.IDLE, 600)
+    sim.step()
+    msg = custom.LongitudinalPlanSP.new_message()
+    sa.fill(msg.stopAssist)
+    assert abs(msg.stopAssist.offsetM - 20 * C.FT_TO_M) < 1e-6
 
 
 class TestInert(unittest.TestCase):
@@ -488,6 +712,7 @@ class TestDropoutNearTheStop(_Base):
       self.setUp()
       self._drive_to(State.FINAL)
       a = self.sim.records[-1]['a_model']
+      prev = self.sim.records[-1]['entries'][0][0]
       assert a < C.DROP_GREEN_ACCEL - 0.1, a
       for _ in range(6):  # 0.3 s without a planned stop; the action rises 0.07-0.19 m/s^2 but still brakes
         a += rate * 0.05
@@ -495,7 +720,8 @@ class TestDropoutNearTheStop(_Base):
         self.sim.a_model_override = a
         rec = self.step()
         assert rec['state'] == State.FINAL and rec['entries'], (rate, rec['state'], a)
-        assert rec['entries'][0][0] >= a - C.DROP_CLAMP - EPS  # the dropout clamp still applies
+        assert rec['entries'][0][0] >= clamp_floor(prev, a) - EPS  # the dropout clamp still applies
+        prev = rec['entries'][0][0]
       self.sim.plan_override = self.sim.a_model_override = None
       rec = self.run_until(lambda r: r['state'] != State.FINAL, 400)
       assert rec['state'] == State.HOLD, (rate, rec['state'])
@@ -507,15 +733,67 @@ class TestDropoutNearTheStop(_Base):
       self.setUp()
       self._drive_to(where)
       a = self.sim.records[-1]['a_model']
+      prev = self.sim.records[-1]['entries'][0][0]
       for k in range(1, 30):
         a = SMOOTH * 0.8 + (1.0 - SMOOTH) * a  # the raw action jumps to +0.8
         self.sim.plan_override = no_stop_plan(self.sim.v)
         self.sim.a_model_override = a
         rec = self.step()
-        assert rec['entries'] == [] or rec['entries'][0][0] >= a - C.DROP_CLAMP - EPS, (where, k)
+        assert rec['entries'] == [] or rec['entries'][0][0] >= clamp_floor(prev, a) - EPS, (where, k)
+        prev = rec['entries'][0][0] if rec['entries'] else None
         if rec['state'] == State.RAMP_OUT:
           break
       assert rec['state'] == State.RAMP_OUT and rec['reason'] == Reason.GREEN and k <= 4, (where, k, rec['state'])
+
+
+class TestClampSlew(_Base):
+  """r70 lifted the entry to the dropout clamp (the model's action - DROP_CLAMP) in one frame: replay steps p90
+  0.45-0.60 m/s^2, up to ~1. It now rises at most RAMP_FAST_MAX, i.e. 0.2 m/s^2 per 50 ms frame, in the law
+  (dropout while the model still brakes) and in the ramp-out (green)."""
+  STEP = C.RAMP_FAST_MAX * 0.05
+
+  def _deep(self):
+    self.sim = Sim(self.sa, v0=12.0, stop_at=48.0)  # a late light: the entry brakes well beyond the model
+    rec = self.run_until(lambda r: r['state'] == State.APPROACH and bool(r['entries']) and r['entries'][0][0] < -1.4)
+    return rec['entries'][0][0]
+
+  def _jump(self, a_model, frames):
+    """The plan drops the stop and the model's action jumps (raw, unsmoothed: the worst case) to a_model."""
+    recs = []
+    for _ in range(frames):
+      self.sim.plan_override = no_stop_plan(self.sim.v)
+      self.sim.a_model_override = a_model
+      recs.append(self.step())
+    return recs
+
+  def _steps(self, a0, recs):
+    seq = [a0] + [r['entries'][0][0] for r in recs if r['entries']]
+    return [b - a for a, b in zip(seq[:-1], seq[1:], strict=True)]
+
+  def test_green_jump_rises_at_most_0_2_per_frame(self):
+    a0 = self._deep()
+    assert 0.8 - C.DROP_CLAMP - a0 > 2 * self.STEP  # r70 would have jumped more than 0.4 in one frame
+    recs = self._jump(0.8, 40)
+    steps = self._steps(a0, recs)
+    assert max(steps) <= self.STEP + EPS, max(steps)
+    assert any(r['reason'] == Reason.GREEN for r in recs)
+    # and it still lets go: the entry reaches the clamp line in the frames the slew needs, then ends
+    n = math.ceil((0.8 - C.DROP_CLAMP - a0) / self.STEP)
+    braking = [r for r in recs if r['entries'] and r['entries'][0][0] < 0.8 - C.DROP_CLAMP - EPS]
+    assert len(braking) <= n, (len(braking), n)
+    assert recs[-1]['state'] == State.IDLE and recs[-1]['entries'] == []
+
+  def test_dropout_while_braking_rises_at_most_0_2_per_frame(self):
+    a0 = self._deep()
+    a_model = -0.5  # the model still brakes: no green, the stop is kept (law + clamp)
+    assert a_model - C.DROP_CLAMP - a0 > 2 * self.STEP
+    recs = self._jump(a_model, 15)
+    assert all(r['state'] in (State.APPROACH, State.FINAL) and r['entries'] for r in recs), [r['state'] for r in recs]
+    steps = self._steps(a0, recs)
+    assert max(steps) <= self.STEP + EPS, max(steps)
+    n = math.ceil((a_model - C.DROP_CLAMP - a0) / self.STEP)
+    assert abs(recs[n]['entries'][0][0] - (a_model - C.DROP_CLAMP)) < 1e-6  # on the clamp line once the slew caught up
+    assert_clamped(self.sim.records, len(self.sim.records) - len(recs))
 
 
 class TestLowSpeedGreen(_Base):
@@ -541,9 +819,11 @@ class TestLowSpeedGreen(_Base):
     raise AssertionError("still restraining 10 s after the go")
 
   def test_deep_braking_at_a_crawl_lets_go_quickly(self):
-    # a slow car (lag 0.44 s) and a weak, late model: FINAL is at the -2.5 cap at 1.4 m/s when the light turns green
-    sa, _, _ = new_sa(offset_ft=2)
-    sim = Sim(sa, v0=13.75, stop_at=56.64, model_scale=0.41, lag_s=0.44)
+    # a slow car (lag 0.44 s) and a weak, late model: FINAL is at the -2.5 cap at 1.4 m/s when the light turns green.
+    # (r70: 2 ft with the model's point at 56.64 m. The comfort limit now spends those 2 ft on this late stop, so the
+    # same target is set with 0 ft and the point at 56.64 - 2 ft.)
+    sa, _, _ = new_sa(offset_ft=0)
+    sim = Sim(sa, v0=13.75, stop_at=56.03, model_scale=0.41, lag_s=0.44)
     sim.eof_age_s = 0.12
     rec = sim.run_until(lambda r: r['state'] == State.FINAL and 0.3 < r['v'] < 1.4 and bool(r['entries']) and
                         r['entries'][0][0] <= -2.0, 3000)
@@ -579,7 +859,7 @@ class TestLowSpeedGreen(_Base):
     rng = random.Random(1127)
     n, worst = 0, 0.0
     for _ in range(150):
-      sa, _, _ = new_sa(offset_ft=rng.randint(0, 10))
+      sa, _, _ = new_sa(offset_ft=rng.randint(C.OFFSET_MIN_FT, C.OFFSET_MAX_FT))
       sim = Sim(sa, v0=rng.uniform(4.0, 18.0), stop_at=rng.uniform(25.0, 100.0), model_scale=rng.uniform(0.5, 1.1),
                 lag_s=rng.uniform(0.15, 0.4))
       sim.eof_age_s = rng.uniform(0.03, 0.12)
@@ -668,6 +948,7 @@ class TestInterleavedPlans(_Base):
     self.sim = Sim(self.sa, v0=11.0, stop_at=60.0)
     self.run_until(lambda r: r['state'] == State.APPROACH and r['v'] < 9.0)
     a = self.sim.records[-1]['a_model']
+    prev = self.sim.records[-1]['entries'][0][0]
     recs = []
     for k in range(1, frames + 1):
       a = SMOOTH * a_toward + (1.0 - SMOOTH) * a
@@ -680,7 +961,8 @@ class TestInterleavedPlans(_Base):
       rec = self.step()
       recs.append(rec)
       for e, _, _ in rec['entries']:
-        assert e >= a - C.DROP_CLAMP - EPS, (k, e, a)  # never harsher than the model once our stop is missing
+        assert e >= clamp_floor(prev, a) - EPS, (k, e, a)  # never harsher than the model once our stop is missing
+      prev = rec['entries'][0][0] if rec['entries'] else None
       if rec['state'] not in (State.APPROACH, State.FINAL):
         return k, recs
     return None, recs
@@ -744,7 +1026,7 @@ class TestInvariantsRandom(unittest.TestCase):
   def test_random_frames_never_raise_and_entries_are_valid(self):
     rng = random.Random(1126)
     for _episode in range(30):
-      sa, ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10]))
+      sa, ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10, 20]))
       t = 10 ** 9
       v = rng.uniform(0.0, 22.0)
       for _ in range(200):
