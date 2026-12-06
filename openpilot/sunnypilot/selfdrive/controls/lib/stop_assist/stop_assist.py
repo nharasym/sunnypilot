@@ -297,8 +297,12 @@ class StopAssist:
       return self._cut(Reason.NO_MODEL_CANDIDATE)
     stock_min = min(float(c[0]) for c in candidates)  # the planner's output without us
 
-    # 2. the accelerator overrides; no re-arm until RELEASED clears
+    # 2. the accelerator overrides. Before Stop Assist acts (IDLE, CONFIRM: no entry yet) a tap only ends the
+    # confirmation, so the same light can still be armed once the foot is off; once it has acted, no re-arm until
+    # RELEASED clears (the driver took this light).
     if f.gas:
+      if self._state in (State.IDLE, State.CONFIRM):
+        return self._end(State.IDLE, Reason.GAS)
       return self._release(f, Reason.GAS) if self._state != State.OFF else []
 
     # 3. the brake or a disengage: the stock planner takes over at once
