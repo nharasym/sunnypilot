@@ -24,6 +24,7 @@ from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import set_navigation_layout  # HL-FEAT(full-width-camera)
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_rail import StartupRail  # HL-FEAT(startup-rail)
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.long_indicator import LongIndicatorSP  # HL-FEAT(long-indicator-corner)
@@ -248,6 +249,8 @@ class AugmentedRoadView(CameraView):
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
+    if gui_app.sunnypilot_ui():
+      set_navigation_layout(show_navigation)  # HL-FEAT(full-width-camera): the right-edge widgets follow this frame's layout
 
     # Create inner content area with border padding. Without navigation, the black side panel is on the left
     side_panel = 0 if (show_navigation or FULL_WIDTH_CAMERA) else SIDE_PANEL_WIDTH  # HL-FEAT(full-width-camera)
@@ -274,7 +277,7 @@ class AugmentedRoadView(CameraView):
     self._model_renderer.render(self._content_rect)
 
     # Fade out bottom of overlays for looks
-    if FULL_WIDTH_CAMERA:  # HL-FEAT(full-width-camera): the 476 px fade image is narrower than the camera now: stretch it
+    if FULL_WIDTH_CAMERA and not show_navigation:  # HL-FEAT(full-width-camera): the 476 px fade is narrower than the camera now
       fade = self._fade_texture
       rl.draw_texture_pro(fade, rl.Rectangle(0, 0, fade.width, fade.height),
                           rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, fade.height),

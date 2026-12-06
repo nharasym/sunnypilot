@@ -59,10 +59,21 @@ _BADGE_PAD_X = 9
 _BADGE_PAD_Y = 2
 
 
+_navigation_layout = False  # augmented_road_view's own show_navigation for the frame being drawn
+
+
+def set_navigation_layout(show_navigation: bool) -> None:
+  """augmented_road_view hands over its show_navigation every frame, before anything below calls ball_lane_px(). Its
+  rule also needs no alert on screen, so recomputing it from ui_state here would disagree while an alert shows or fades
+  (r72 review U2: the badge, temps and long indicator then overlapped the ball)."""
+  global _navigation_layout
+  _navigation_layout = bool(show_navigation)
+
+
 def ball_lane_px() -> float:
   """Room the confidence ball takes on the camera's right edge; none while the navigation panel replaces the ball
   (augmented_road_view only draws the ball without navigation)."""
-  return 0.0 if (ui_state.navigation_enabled and ui_state.nav_destination_set) else float(BALL_LANE_PX)
+  return 0.0 if _navigation_layout else float(BALL_LANE_PX)
 
 
 class TurnIntentSP(Widget):
