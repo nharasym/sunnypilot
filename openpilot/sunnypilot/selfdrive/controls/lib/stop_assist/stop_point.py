@@ -5,7 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(stop-assist): pure helpers for Stop Assist (no cereal, no Params): where the model plans to stop, whether
-it asks to go, the deceleration a stop needs, the blocking-lead test and the stop point tracker.
+it asks to go (and, for a held stop, to go past its own stop point), the deceleration a stop needs, the offset a stop
+uses, the blocking-lead test and the stop point tracker.
 
 Road frame: s is an odometer (vEgo integrated between model frames, m). A stop the model plans d metres ahead is
 registered at s - vEgo * age + d, where age is how old the camera frame is: modelV2 positions are relative to the
@@ -14,9 +15,9 @@ car at camera time, and plannerd runs about 55 ms later.
 import math
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.constants import (
-  COMFORT_DECEL, CONFIRM_SPREAD, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, LAT_S, LEAD_AWAY_VREL, LEAD_MARGIN_M, LIGHTS_STOP_V,
-  MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT, OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M,
-  STOP_V,
+  COMFORT_DECEL, CONFIRM_SPREAD, CREEP_GUARD_M, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, LAT_S, LEAD_AWAY_VREL, LEAD_MARGIN_M,
+  LIGHTS_STOP_V, MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT, OFFSET_MAX_FT,
+  OFFSET_MIN_FT, RESERVE_M, STOP_V,
 )
 
 
@@ -53,6 +54,13 @@ def model_go(should_stop: bool, a_model: float, v_ego: float) -> bool:
   if should_stop:
     return False
   return v_ego < STOP_V or a_model >= GO_ACCEL
+
+
+def hold_go(should_stop: bool, a_model: float, v_ego: float, x_end: float, offset_m: float) -> bool:
+  """HOLD's go: the model asks to go (model_go) AND its plan ends at least CREEP_GUARD_M beyond the model's own stop
+  point (x_end = position.x[-1], from the car, which rests about offset_m short of that point). A request only to roll
+  up to the model's own line ends about offset_m ahead, so it keeps the hold; a real green plans tens of metres."""
+  return model_go(should_stop, a_model, v_ego) and math.isfinite(x_end) and x_end >= offset_m + CREEP_GUARD_M
 
 
 def required_decel(v_ego: float, remaining: float) -> float:

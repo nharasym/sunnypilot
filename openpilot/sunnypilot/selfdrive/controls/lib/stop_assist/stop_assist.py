@@ -9,8 +9,9 @@ HL-FEAT(stop-assist): Stop Assist phase 1, "lights and crosswalks".
 With openpilot longitudinal and no car ahead, the model's action is the only thing that brakes for a red light, and
 on the owner's logs the car came to rest beyond the model's own planned stop point. When the model plans a stop and
 is already braking, Stop Assist locks that point (where the planned speed is lowest), brakes steadily to stop there
-minus the user offset, and holds the stop until the model asks to go. It does not make braking start earlier. The
-offset is decided once per stop: the full setting if that stop needs at most COMFORT_DECEL, else less, down to 0.
+minus the user offset, and holds the stop until the model asks to go with a plan that drives well past its own stop
+point (not just up to it). It does not make braking start earlier. The offset is decided once per stop: the full
+setting if that stop needs at most COMFORT_DECEL, else less, down to 0.
 
 It is one extra candidate for the stock planner (openpilot/selfdrive/controls/lib/longitudinal_planner.py), which
 takes the minimum accel over its candidates and ORs their stop flags, so an entry can only add braking or hold a
@@ -35,8 +36,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, comfort_offset, median, model_go, offset_m_from_ft, planned_stop, points_agree,
-  required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, planned_stop,
+  points_agree, required_decel,
 )
 
 # The stock planner's e2e source as a plain int. The package never touches long_mpc's enum object: in the sunnypilot
@@ -89,7 +90,7 @@ class Reason:
 class _Frame:
   """One model frame's inputs as plain Python values."""
   __slots__ = ('t', 'dt', 'gap', 'v', 's', 'standstill', 'gas', 'brake', 'long_active', 'enabled', 'force_decel',
-               'a_model', 'model_stop', 'big', 'switched', 'lead_present', 'lead_drel', 'lead_vrel', 'd_raw', 's_raw')
+               'a_model', 'model_stop', 'big', 'switched', 'lead_present', 'lead_drel', 'lead_vrel', 'd_raw', 's_raw', 'x_end')
 
 
 class StopAssist:
@@ -268,8 +269,10 @@ class StopAssist:
     self._t_prev, self._v_prev = f.t, f.v
     f.s = self._s
 
-    # this frame's planned stop, registered in road coordinates at the camera time
-    f.d_raw = planned_stop(md.position.x, md.velocity.x)
+    # where the plan ends (10 s ahead) and this frame's planned stop, registered in road coordinates at the camera time
+    xs = md.position.x
+    f.x_end = float(xs[len(xs) - 1]) if len(xs) else math.nan
+    f.d_raw = planned_stop(xs, md.velocity.x)
     f.s_raw = None
     if f.d_raw is not None:
       age = _clip((f.t - int(md.timestampEof)) / 1e9, 0.0, C.EOF_AGE_MAX_S)
@@ -472,7 +475,9 @@ class StopAssist:
     return self._law(f, clamp=not ours)
 
   def _hold(self, f: _Frame) -> list:
-    if model_go(f.model_stop, f.a_model, f.v):
+    # the go counts only while the plan also drives well past the model's own stop point: the car rests up to the
+    # offset short of it, and a request to roll up to that point is no go (the creep-up guard)
+    if hold_go(f.model_stop, f.a_model, f.v, f.x_end, self._offset_m):
       if self._go_t0 is None:
         self._go_t0 = f.t
     else:

@@ -196,6 +196,73 @@ class TestHoldRelease(_Base):
     assert not any(r['state'] == State.HOLD for r in self.sim.records)
 
 
+class TestCreepGuard(unittest.TestCase):
+  """Stopped up to 20 ft short of the model's own stop point, the model may ask to roll up to that point: no go. HOLD
+  releases only once the model's go and a plan ending at least CREEP_GUARD_M beyond the model's own point
+  (position.x[-1] >= offset + CREEP_GUARD_M) have held together for GO_CONFIRM_S."""
+
+  def _hold(self, ft, stop_at=80.0):
+    sa, _, _ = new_sa(offset_ft=ft)
+    sim = Sim(sa, v0=12.0, stop_at=stop_at)
+    sim.run_until(lambda r: r['state'] == State.HOLD)
+    for _ in range(int(C.HOLD_MIN_S / 0.05) + 2):  # past the dwell, the model still says stop
+      assert sim.step()['entries'] == [HOLD_ENTRY]
+    return sa, sim
+
+  @staticmethod
+  def _go(sim, x_end):
+    """The model says go (action +0.5, shouldStop false) with a plan that ends x_end ahead."""
+    sim.plan_override = plan_standstill_go(x_end)
+    sim.model_stop_override = False
+    sim.a_model_override = 0.5
+
+  @staticmethod
+  def _frames_to_release(sim, limit=40):
+    for n in range(limit):
+      rec = sim.step()
+      if rec['state'] != State.HOLD:
+        assert rec['state'] == State.RELEASED and rec['reason'] == Reason.GREEN and rec['entries'] == [], rec['state']
+        return n
+      assert rec['entries'] == [HOLD_ENTRY]
+    return None
+
+  def test_a_go_to_roll_up_to_the_models_point_keeps_the_hold_then_a_real_go_releases(self):
+    for ft in (3, 10, 20):
+      sa, sim = self._hold(ft)
+      assert sa._offset_m == ft * C.FT_TO_M
+      self._go(sim, sa._offset_m + 1.0)  # up to its own point and a little beyond
+      assert self._frames_to_release(sim, 60) is None, ft  # 3 s of 'go': still held
+      self._go(sim, 30.0)  # the real green: the plan drives on
+      n = self._frames_to_release(sim)
+      assert n is not None and abs(n * 0.05 - C.GO_CONFIRM_S) <= 0.05 + EPS, (ft, n)
+
+  def test_the_threshold_is_offset_plus_the_guard(self):
+    for ft in (0, 10, 20):
+      for margin, releases in ((-0.5, False), (0.5, True)):
+        sa, sim = self._hold(ft)
+        self._go(sim, sa._offset_m + C.CREEP_GUARD_M + margin)
+        n = self._frames_to_release(sim, 40)
+        assert (n is not None) == releases, (ft, margin, n)
+
+  def test_the_threshold_follows_the_comfort_limited_offset(self):
+    sa, sim = self._hold(20, stop_at=55.0)  # a late light: the episode uses less than 20 ft
+    off = sa._offset_m
+    assert off < 20 * C.FT_TO_M - 1.0, off
+    self._go(sim, off + C.CREEP_GUARD_M + 0.5)  # still short of 20 ft + the guard
+    assert off + C.CREEP_GUARD_M + 0.5 < 20 * C.FT_TO_M + C.CREEP_GUARD_M
+    assert self._frames_to_release(sim) is not None
+
+  def test_a_one_frame_long_plan_does_not_release(self):
+    sa, sim = self._hold(10)
+    self._go(sim, sa._offset_m + 1.0)
+    for _ in range(15):
+      assert sim.step()['state'] == State.HOLD
+    self._go(sim, 40.0)  # one frame of a long plan (the plan end is noisy at reds: p99 18.6 m, max 72 m)
+    assert sim.step()['state'] == State.HOLD
+    self._go(sim, sa._offset_m + 1.0)
+    assert self._frames_to_release(sim, 60) is None
+
+
 class TestGreenDuringApproach(_Base):
   def _dropout(self, rise_rate):
     self.until_state(State.APPROACH)
