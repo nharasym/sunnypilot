@@ -63,5 +63,24 @@ class TestLaneChangeArrow(unittest.TestCase):
     self.assertEqual(self.arrow._direction, 0)
 
 
+class TestRightEdgeLane(unittest.TestCase):
+  """r72 review U2: the badge, temps and long indicator keep clear of the confidence ball by ball_lane_px(), which must
+  follow the layout augmented_road_view actually draws this frame (set_navigation_layout), not the navigation params."""
+  def tearDown(self):
+    hud.set_navigation_layout(False)
+
+  def test_follows_the_views_layout(self):
+    hud.set_navigation_layout(False)
+    self.assertEqual(hud.ball_lane_px(), float(hud.BALL_LANE_PX))
+    hud.set_navigation_layout(True)
+    self.assertEqual(hud.ball_lane_px(), 0.0)
+
+  def test_navigation_set_up_but_an_alert_showing_keeps_the_ball_lane(self):
+    # navigation on with a destination, but an alert has the screen: the view draws the full-width camera and the ball
+    with patch.object(ui_state, 'navigation_enabled', True), patch.object(ui_state, 'nav_destination_set', True):
+      hud.set_navigation_layout(False)
+      self.assertEqual(hud.ball_lane_px(), float(hud.BALL_LANE_PX))
+
+
 if __name__ == "__main__":
   unittest.main()
