@@ -351,9 +351,9 @@ class StopAssist:
       return False, Reason.NONE
     if f.d_raw is None or not f.a_model <= C.ARM_MODEL_ACCEL:
       return False, Reason.NONE
-    remaining = f.d_raw - self._offset_m
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, remaining):
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw):  # from the model's own point, not our target
       return False, Reason.LEAD
+    remaining = f.d_raw - self._offset_m
     if not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
@@ -379,9 +379,10 @@ class StopAssist:
     # any frame where the speed, lead, forceDecel or need gates fail ends the confirmation
     if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel:
       return self._end(State.IDLE, Reason.NONE)
-    remaining = (f.d_raw if f.d_raw is not None else median(points) - f.s) - self._offset_m
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, remaining):
+    d_model = f.d_raw if f.d_raw is not None else median(points) - f.s
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model):
       return self._end(State.IDLE, Reason.LEAD)
+    remaining = d_model - self._offset_m
     if f.d_raw is not None and not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
       return self._end(State.IDLE, Reason.TOO_LATE)
 
@@ -399,7 +400,7 @@ class StopAssist:
 
   def _approach(self, f: _Frame, stock_min: float, seeded: bool = False) -> list:
     tr = self._tracker
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target - f.s):
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target + self._offset_m - f.s):  # the model's point
       return self._ramp(Reason.LEAD, f, stock_min)
 
     ours = self._ours(f)

@@ -113,6 +113,14 @@ class TestBlockingLead(unittest.TestCase):
     assert blocking_lead(True, 15.0, 1.9, 20.0)
     assert not blocking_lead(False, 5.0, -3.0, 20.0)
 
+  def test_measured_from_the_models_point_not_the_target(self):
+    # the caller passes the distance to the model's own point: a car stopped 5 m beyond it blocks at any offset
+    d_model = 40.0
+    for offset_m in (0.0, 10 * C.FT_TO_M, 20 * C.FT_TO_M):
+      assert blocking_lead(True, d_model + 5.0, -8.0, d_model), offset_m
+      # r70 passed the distance to its target instead: the same car stopped blocking once the offset passed 5 m
+      assert blocking_lead(True, d_model + 5.0, -8.0, d_model - offset_m) == (offset_m < 5.0), offset_m
+
 
 class TestOffset(unittest.TestCase):
   def test_conversion_and_clamp(self):
