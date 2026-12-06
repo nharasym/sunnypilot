@@ -12,8 +12,8 @@ import numpy as np
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, planned_stop,
-  points_agree, required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, onset_stop_distance,
+  planned_stop, points_agree, required_decel,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop,
@@ -142,12 +142,46 @@ class TestComfortOffset(unittest.TestCase):
     assert comfort_offset(setting, 80.0, 12.0) == setting
     assert required_decel(12.0, 80.0 - setting) <= C.COMFORT_DECEL
 
-  def test_shrinks_to_exactly_the_comfort_decel(self):
+  def test_shrinks_to_exactly_the_room_a_comfortable_stop_needs(self):
+    # the room: command lag + reserve + the stop whose braking builds from the model's action to COMFORT_DECEL at JERK_IN
     setting = 20 * C.FT_TO_M
-    for v, d in ((12.0, 50.0), (14.0, 70.0), (8.0, 26.0)):
-      off = comfort_offset(setting, d, v)
-      assert 0.0 < off < setting, (v, d, off)
-      assert math.isclose(required_decel(v, d - off), C.COMFORT_DECEL, rel_tol=1e-9), (v, d)
+    for v, d, a_model in ((12.0, 56.0, -0.5), (14.0, 72.0, -0.8), (8.0, 30.0, -0.3), (12.0, 58.0, 0.0)):
+      off = comfort_offset(setting, d, v, a_model)
+      assert 0.0 < off < setting, (v, d, a_model, off)
+      need_room = C.LAT_S * v + C.RESERVE_M + onset_stop_distance(v, -a_model)
+      assert math.isclose(d - off, need_room, rel_tol=1e-9), (v, d, a_model)
+      assert required_decel(v, d - off) < C.COMFORT_DECEL  # an instant-decel sizing would have allowed more offset
+
+  def test_more_model_braking_allows_more_offset(self):
+    setting = 20 * C.FT_TO_M
+    offs = [comfort_offset(setting, 56.0, 12.0, a) for a in (0.0, -0.3, -0.8, -1.6, -2.5)]
+    assert offs == sorted(offs), offs
+    assert comfort_offset(setting, 56.0, 12.0, float('nan')) == comfort_offset(setting, 56.0, 12.0, 0.0)
+    assert comfort_offset(setting, 56.0, 12.0, 0.5) == comfort_offset(setting, 56.0, 12.0, 0.0)  # accelerating = no braking yet
+
+
+class TestOnsetStopDistance(unittest.TestCase):
+  @staticmethod
+  def _integrate(v, a0, peak=C.COMFORT_DECEL, jerk=C.JERK_IN, dt=1e-4):
+    s, a = 0.0, min(max(a0, 0.0), peak)
+    while v > 0.0:
+      s += v * dt - 0.5 * a * dt * dt
+      v -= a * dt
+      a = min(peak, a + jerk * dt)
+    return s
+
+  def test_matches_the_kinematics(self):
+    for v, a0 in ((12.0, 0.0), (12.0, 0.5), (6.0, 0.2), (15.0, 1.0), (1.0, 0.0), (0.5, 0.3), (8.0, 1.6), (8.0, 2.4)):
+      assert math.isclose(onset_stop_distance(v, a0), self._integrate(v, a0), rel_tol=2e-3, abs_tol=1e-3), (v, a0)
+
+  def test_no_build_up_is_the_constant_decel_distance(self):
+    for v in (3.0, 9.0, 18.0):
+      assert math.isclose(onset_stop_distance(v, C.COMFORT_DECEL), v * v / (2 * C.COMFORT_DECEL), rel_tol=1e-12)
+      assert math.isclose(onset_stop_distance(v, 2.5), v * v / (2 * C.COMFORT_DECEL), rel_tol=1e-12)  # clipped to peak
+
+  def test_less_braking_now_needs_more_room(self):
+    ds = [onset_stop_distance(12.0, a0) for a0 in (0.0, 0.4, 0.8, 1.2, 1.6)]
+    assert ds == sorted(ds, reverse=True) and ds[0] > ds[-1], ds
 
   def test_zero_when_even_the_models_point_needs_more(self):
     for setting_ft in (0, 3, 10, 20):
