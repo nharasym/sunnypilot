@@ -54,10 +54,11 @@ JERK_IN = 1.0               # slew toward more braking: gentler than his own 1.4
 JERK_OUT = 2.0              # slew toward less braking
 RAMP_OUT_JERK = 1.5         # RAMP_OUT rises at this rate instead of deleting a braking entry in one frame
 RAMP_END_MARGIN = 0.05      # RAMP_OUT ends once the entry is this far above the stock minimum: it no longer sets the output, so no step
-RAMP_FAST_MAX = 4.0         # a green in low-speed FINAL ramps out within GO_CONFIRM_S, at most this fast (Toyota's own accel rate limit)
+RAMP_FAST_MAX = 4.0         # a green in low-speed FINAL ramps out within GO_CONFIRM_S, at most this fast (Toyota's own accel rate limit);
+                            # the dropout clamp also lifts the entry at most this fast (sim: 0.01 m/s lost after greens; 2.0 kept braking)
 
 # --- plan dropout (no planned stop in a frame, or only one more than NEW_STOP_M beyond the target) during APPROACH/FINAL ---
-DROP_CLAMP = 0.2            # once the plan has lost the stop, never brake harder than the model's action minus this
+DROP_CLAMP = 0.2            # once the plan has lost the stop, never brake harder than the model's action minus this (reached at RAMP_FAST_MAX)
 DROP_GREEN_ACCEL = -0.2     # green needs the model no longer braking (action at or above this) ...
 DROP_GREEN_S = 0.5          # ... and our stop missing this long ...
 DROP_RISE = 0.1             # ... or the action risen this much since it went missing (alone not a green: the action eases ~0.5 m/s^3 at every stop's end)

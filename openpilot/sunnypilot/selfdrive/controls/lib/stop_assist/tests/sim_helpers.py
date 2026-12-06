@@ -247,9 +247,10 @@ class EntryChecker:
   """Invariants on every returned entry, checked frame by frame (no tearDown: the device shim never calls it):
   at most one entry; exact types (float, int, bool); source SOURCE_E2E; accel within [-A_CAP, A_MAX]. Between
   consecutive braking entries: never more than JERK_IN toward more braking, and at most JERK_OUT toward less braking
-  unless the dropout clamp (never harsher than the model's action - DROP_CLAMP) lifted it or a ramp-out runs at up to
-  RAMP_FAST_MAX (a green in low-speed FINAL). The first entry after none is no step below the stock output. Hold
-  entries (0.0, stop) at a standstill are a stop request, not a slew."""
+  unless a ramp-out runs (a green in low-speed FINAL) or the dropout clamp (never harsher than the model's action -
+  DROP_CLAMP) lifts it, both at up to RAMP_FAST_MAX: no entry ever rises more than RAMP_FAST_MAX * dt in one frame
+  (r70's clamp jumped in one frame). The first entry after none is no step below the stock output. Hold entries
+  (0.0, stop) at a standstill are a stop request, not a slew."""
 
   def __init__(self):
     self.prev = None
@@ -271,10 +272,30 @@ class EntryChecker:
     elif not hold and not self.prev['hold']:
       da = a - self.prev['a']
       assert da >= -C.JERK_IN * rec['dt'] - EPS, ("braking built faster than JERK_IN", da)
-      clamped = abs(a - (rec['a_model'] - C.DROP_CLAMP)) <= 1e-4
-      limit = C.RAMP_FAST_MAX if rec['state'] == State.RAMP_OUT else C.JERK_OUT
-      assert da <= limit * rec['dt'] + EPS or clamped, ("braking released too fast", rec['state'], da)
+      # the clamp can be what lifts the entry only while the entry is at or below the clamp line
+      clamp_lift = a <= rec['a_model'] - C.DROP_CLAMP + 1e-4
+      limit = C.RAMP_FAST_MAX if rec['state'] == State.RAMP_OUT or clamp_lift else C.JERK_OUT
+      assert da <= limit * rec['dt'] + EPS, ("braking released too fast", rec['state'], da)
     self.prev = {'a': a, 'hold': hold}
+
+
+def clamp_floor(prev_a, a_model: float, dt: float = DT_S) -> float:
+  """The dropout clamp this frame: never harsher than the model's action - DROP_CLAMP, reached from the previous entry
+  (prev_a; None = no entry last frame) at up to RAMP_FAST_MAX. r70 jumped to it in one frame."""
+  floor = a_model - C.DROP_CLAMP
+  return floor if prev_a is None else min(floor, prev_a + C.RAMP_FAST_MAX * dt)
+
+
+def assert_clamped(records, i0: int) -> None:
+  """Every entry in records[i0:] (frames without our stop) is at or above the slewed dropout clamp."""
+  prev = records[i0 - 1]['entries'][0][0] if i0 > 0 and records[i0 - 1]['entries'] else None
+  for r in records[i0:]:
+    if r['entries']:
+      a = r['entries'][0][0]
+      assert a >= clamp_floor(prev, r['a_model'], r['dt']) - EPS, (a, prev, r['a_model'])
+      prev = a
+    else:
+      prev = None
 
 
 def check_entries(records) -> None:
