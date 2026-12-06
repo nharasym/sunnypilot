@@ -8,11 +8,14 @@ import math
 import raylib_nb as rl
 
 from openpilot.cereal import log
-from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_SIZE
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.widgets import Widget
 
 ThermalStatus = log.DeviceState.ThermalStatus
 
@@ -56,12 +59,67 @@ _BADGE_PAD_X = 9
 _BADGE_PAD_Y = 2
 
 
+def ball_lane_px() -> float:
+  """Room the confidence ball takes on the camera's right edge; none while the navigation panel replaces the ball
+  (augmented_road_view only draws the ball without navigation)."""
+  return 0.0 if (ui_state.navigation_enabled and ui_state.nav_destination_set) else float(BALL_LANE_PX)
+
+
+class TurnIntentSP(Widget):
+  """HL-FEAT(lane-change-arrow): r70's lane-change arrow over the wheel, which comma #39317 removed. It swings in above the
+  wheel while a lane change waits (preLaneChangeLeft/Right), then fades and swings away while the car moves over
+  (laneChange). Blocked lane changes raise laneChangeBlocked / laneChangeRoadEdge instead, so it stays hidden then."""
+  FADE_IN_ANGLE = 30  # degrees
+
+  def __init__(self):
+    super().__init__()
+    self._pre = False
+    self._direction = 0
+    self._alpha_filter = FirstOrderFilter(0, 0.05, 1 / gui_app.target_fps)
+    self._rotation_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
+    self._txt_left = gui_app.texture('icons_mici/turn_intent_left.png', 50, 20)
+    self._txt_right = gui_app.texture('icons_mici/turn_intent_left.png', 50, 20, flip_x=True)
+
+  def _update_state(self) -> None:
+    names = [e.name for e in ui_state.sm['onroadEvents']]  # a list: capnp enums compare equal to ints but may not hash alike
+    left = log.OnroadEvent.EventName.preLaneChangeLeft in names
+    right = log.OnroadEvent.EventName.preLaneChangeRight in names
+    if left or right:
+      if not self._pre:
+        self._rotation_filter.x = self.FADE_IN_ANGLE if left else -self.FADE_IN_ANGLE
+      self._pre = True
+      self._direction = -1 if left else 1
+      self._alpha_filter.update(1)
+      self._rotation_filter.update(0)
+    elif log.OnroadEvent.EventName.laneChange in names:
+      # moving over: fade out and swing away
+      self._pre = False
+      self._alpha_filter.update(0)
+      self._rotation_filter.update(self._direction * self.FADE_IN_ANGLE)
+    else:
+      # cancelled or done: just hide
+      self._pre = False
+      self._direction = 0
+      self._alpha_filter.update(0)
+      self._rotation_filter.update(0)
+
+  def _render(self, _) -> None:
+    if self._alpha_filter.x <= 1e-2:
+      return
+    txt = self._txt_right if self._direction == 1 else self._txt_left
+    dest = rl.Rectangle(self._rect.x + self._rect.width / 2, self._rect.y + self._rect.height / 2, txt.width, txt.height)
+    # pivots on the wheel's centre: the arrow sits half the rect above it
+    rl.draw_texture_pro(txt, rl.Rectangle(0, 0, txt.width, txt.height), dest, rl.Vector2(txt.width / 2, self._rect.height / 2),
+                        self._rotation_filter.x, rl.Color(255, 255, 255, int(255 * self._alpha_filter.x)))
+
+
 class HudRendererSP(HudRenderer):
   def __init__(self):
     super().__init__()
     self.blind_spot_indicators = BlindSpotIndicators()
     self._sp_engaged: bool = False
     self._badge_h = 0.0  # HL-FEAT(gpu-badge): set when drawn; the temps hang off its bottom edge
+    self._turn_intent = TurnIntentSP()  # HL-FEAT(lane-change-arrow)
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -71,6 +129,14 @@ class HudRendererSP(HudRenderer):
     if sp_engaged != self._sp_engaged:
       self._chestnut_fade_time = rl.get_time() if sp_engaged else 0
     self._sp_engaged = sp_engaged
+
+  def render_steering_wheel(self, rect: rl.Rectangle) -> None:
+    super().render_steering_wheel(rect)
+    # HL-FEAT(lane-change-arrow): r70's geometry, a square around the wheel with a 25 px margin. The wheel is centred at the
+    # bottom of rect, 10 px up (upstream _draw_steering_wheel).
+    margin, cx, cy = 25, rect.x + rect.width / 2, rect.y + rect.height - 10 - WHEEL_SIZE / 2
+    self._turn_intent.render(rl.Rectangle(cx - WHEEL_SIZE / 2 - margin, cy - WHEEL_SIZE / 2 - margin,
+                                          WHEEL_SIZE + 2 * margin, WHEEL_SIZE + 2 * margin))
 
   def _draw_model_source(self, rect: rl.Rectangle) -> None:
     # HL-FEAT(gpu-badge): full override; upstream's SP renderer has none and upstream's base
@@ -95,7 +161,7 @@ class HudRendererSP(HudRenderer):
     self._badge_h = badge_h
     # vertically centred on the DMoji centreline (rect.y + 40), right edge 10 px left of the confidence ball's lane
     # (r71: the ball now rides the camera's right edge, BALL_LANE_PX; before, the camera ended where the lane begins)
-    x, y = rect.x + rect.width - BALL_LANE_PX - 10 - badge_w, rect.y + 40 - badge_h / 2
+    x, y = rect.x + rect.width - ball_lane_px() - 10 - badge_w, rect.y + 40 - badge_h / 2
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, badge_w, badge_h), 0.45, 8, rl.Color(bg_r, bg_g, bg_b, a))
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(x + _BADGE_PAD_X, y + _BADGE_PAD_Y), _BADGE_FONT_SIZE, 0,
                     rl.Color(fg_r, fg_g, fg_b, a))
@@ -115,7 +181,7 @@ class HudRendererSP(HudRenderer):
     # badge bottom edge is its centerline (rect.y+40) plus half its height; both lines
     # right-aligned on the badge's right edge. "GPU" stays on the line even under the badge so the
     # number says what it is (road test 2026-10-05: a bare "56°" read as unlabelled).
-    right = rect.x + rect.width - BALL_LANE_PX - 10  # r71: clear of the confidence ball's lane, like the badge
+    right = rect.x + rect.width - ball_lane_px() - 10  # r71: clear of the confidence ball's lane, like the badge
     y = rect.y + 40 + self._badge_h / 2 + 4
     gpu_color = self._temp_color(gpu_temp >= _GPU_AMBER_C, gpu_temp >= _GPU_RED_C)
     # r48: core on the left, memory on the right, "GPU 75° | 84°"; memory is 0 until its first SMU refresh

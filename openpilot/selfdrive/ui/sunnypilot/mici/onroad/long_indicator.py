@@ -23,7 +23,7 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BALL_LANE_PX
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane_px
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 _X_FROM_RIGHT = 46   # upstream centred on rect.x + 46 before r71; mirror it from the right edge
@@ -34,6 +34,11 @@ class LongIndicatorSP(LongIndicator):
   def __init__(self, content_rect: Callable[[], rl.Rectangle] | None = None):
     super().__init__()
     self._content_rect = content_rect
+
+  def set_should_draw(self, should_draw: bool):
+    # the corner never meets the set speed or the DMoji at the top left, so the view's top-icon gating does not apply;
+    # alerts and the right blind-spot glyph still hide it (below)
+    super().set_should_draw(True if self._content_rect is not None else should_draw)
 
   def _render(self, rect: rl.Rectangle) -> None:
     if self._content_rect is not None:
@@ -51,6 +56,6 @@ class LongIndicatorSP(LongIndicator):
   def _draw_centered(self, texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:  # type: ignore[override]
     # the base class calls self._draw_centered(texture, rect, y, alpha) for the dial, the car and every bar,
     # so overriding the one placement helper moves the whole stack
-    pos = rl.Vector2(rect.x + rect.width - BALL_LANE_PX - _X_FROM_RIGHT - texture.width / 2,
+    pos = rl.Vector2(rect.x + rect.width - ball_lane_px() - _X_FROM_RIGHT - texture.width / 2,
                      rect.y + y + _Y_SHIFT - texture.height / 2)
     rl.draw_texture_ex(texture, pos, 0.0, 1.0, rl.Color(255, 255, 255, round(255 * alpha)))
