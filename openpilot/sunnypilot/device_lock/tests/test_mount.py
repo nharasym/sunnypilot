@@ -22,7 +22,7 @@ import types
 import unittest
 from unittest import mock
 
-from openpilot.sunnypilot.device_lock.constants import PARAM_IS_ONROAD, PARAM_LOCKED, PARAM_OFFROAD_MODE
+from openpilot.sunnypilot.device_lock.constants import PARAM_IS_OFFROAD, PARAM_LOCKED, PARAM_OFFROAD_MODE
 from openpilot.sunnypilot.device_lock.lock import DeviceLock
 from openpilot.sunnypilot.device_lock.tests.test_device_lock import FakeParams
 
@@ -133,7 +133,7 @@ class TestMountLifecycle(MountTestCase):
   def test_tick_does_not_force_offroad_while_onroad(self):
     """Deferred remote lock: must not drop control mid-drive."""
     env = self.make_env()
-    env.params.put_bool(PARAM_IS_ONROAD, True)
+    env.params.put_bool(PARAM_IS_OFFROAD, False)
     env.params.put_bool(PARAM_LOCKED, True)
     env.tick()
     assert not env.params.get_bool(PARAM_OFFROAD_MODE)

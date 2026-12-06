@@ -22,7 +22,12 @@ GO_ACCEL = 0.1              # a model action at or above this is the model askin
 ARM_V_MIN = 3.0             # the arm rule's speed band (3-20 m/s); below it the plan minimum is mostly the car's own speed
 ARM_V_MAX = 20.0
 ARM_MODEL_ACCEL = -0.15     # arm only while the model is already braking (arm rule: 207 arms, 90 % then below 2 m/s within 20 s)
-MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped need above this): the model and the driver handle those
+MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped need above this) even at offset 0: the model and the driver handle those
+COMFORT_DECEL = 1.6         # the offset is used in full only if the stop it makes needs at most this; else it shrinks toward 0 (see comfort_offset).
+                            # planted_steering's LIGHT_COMFORT_DECEL; his eGPU stops armed before his brake: 10 ft over 1.6 in 0/35, 20 ft in 3/35.
+                            # closed-loop sim (2026-12-04, 11 m/s, 45 m): 10-20 ft peak 2.49 -> 2.09, short-of-room ends 2.35 -> 0.97
+                            # r72 review: the room counts the build-up from the model's action at JERK_IN (onset_stop_distance);
+                            # short slow stops at 10-20 ft peaked 1.84-2.44, now within ~0.2 of this (600-case sweep: none > 1.8 added)
 MIN_EFF_M = 0.2             # floor of the effective distance in the need formula: keeps it finite at or past the target
 
 # --- CONFIRM ---
@@ -51,10 +56,11 @@ JERK_IN = 1.0               # slew toward more braking: gentler than his own 1.4
 JERK_OUT = 2.0              # slew toward less braking
 RAMP_OUT_JERK = 1.5         # RAMP_OUT rises at this rate instead of deleting a braking entry in one frame
 RAMP_END_MARGIN = 0.05      # RAMP_OUT ends once the entry is this far above the stock minimum: it no longer sets the output, so no step
-RAMP_FAST_MAX = 4.0         # a green in low-speed FINAL ramps out within GO_CONFIRM_S, at most this fast (Toyota's own accel rate limit)
+RAMP_FAST_MAX = 4.0         # a green in low-speed FINAL ramps out within GO_CONFIRM_S, at most this fast (Toyota's own accel rate limit);
+                            # the dropout clamp also lifts the entry at most this fast (sim: 0.01 m/s lost after greens; 2.0 kept braking)
 
 # --- plan dropout (no planned stop in a frame, or only one more than NEW_STOP_M beyond the target) during APPROACH/FINAL ---
-DROP_CLAMP = 0.2            # once the plan has lost the stop, never brake harder than the model's action minus this
+DROP_CLAMP = 0.2            # once the plan has lost the stop, never brake harder than the model's action minus this (reached at RAMP_FAST_MAX)
 DROP_GREEN_ACCEL = -0.2     # green needs the model no longer braking (action at or above this) ...
 DROP_GREEN_S = 0.5          # ... and our stop missing this long ...
 DROP_RISE = 0.1             # ... or the action risen this much since it went missing (alone not a green: the action eases ~0.5 m/s^3 at every stop's end)
@@ -64,20 +70,24 @@ DROP_MAX_S = 2.5            # stop lost: keep at most this long while the model 
 LOW_V_GO = 1.5              # below this the plan minimum is degenerate (accelerating model: 'no stop' 0.0 % at 0-0.3 m/s, 1.1 % at 0.3-1) ...
 LOW_V_GO_S = 0.3            # ... so FINAL's green is the model's go held this long
 HOLD_MIN_S = 1.0            # a hold lasts at least this long (it bridges the measured 50-100 ms stop-flag dropouts) ...
-GO_CONFIRM_S = 0.5          # ... and releases once the model's go has held continuously this long
+GO_CONFIRM_S = 0.5          # ... and releases once the model's go has held continuously this long ...
+CREEP_GUARD_M = 10.0        # ... together with a plan that ends this far beyond the model's own stop point (position.x[-1] >= offset + 10 m):
+                            # stopped up to 20 ft short of that point, a request to roll up to it is no go. Owner's logs (2026-12-06,
+                            # k_measure2): 148 real gos, plan end at the go p10 24.6 / median 48 m; K 10 adds median 0 / p90 0 s, max
+                            # 0.75 s (20 ft); K 12.5-15 delays more at 20 ft. At reds the car-at-the-line plan end is p95 12.8 / p99 18.6 m
 RELEASED_TRAVEL_M = 10.0    # after a release or the accelerator, re-arm only after this much travel ...
 RELEASED_V_MIN = 3.0        # ... at or above this speed ...
 RELEASED_CLEAR_S = 0.5      # ... with no planned stop for this long (one stop per light)
 
 # --- lead, model, faults ---
-LEAD_MARGIN_M = 10.0        # a lead nearer than the stop point + 10 m blocks: the lead planner owns that stop
+LEAD_MARGIN_M = 10.0        # a lead nearer than the model's own stop point + 10 m blocks: the lead planner owns that stop
 LEAD_AWAY_VREL = 2.0        # ... unless it is pulling away by 2 m/s or more
 MODEL_GAP_S = 0.25          # model frames are 50 ms apart (max 68 ms seen, none over 75 ms): a longer gap drops to IDLE
 MODEL_SWITCH_BLOCK_S = 2.0  # after modelV2.big changes, no arming for this long (the other model's plan is not yet trusted)
 FAULT_ALERT_S = 3.0         # the "Stop Assist Off" alert shows this long after a fault
 
 # --- settings (params_keys.h: StopAssistLights, StopAssistLightsOffsetFt) ---
-OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft ...
-OFFSET_MAX_FT = 10
-OFFSET_DEFAULT_FT = 3       # ... and start at 3 ft
+OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft
+OFFSET_MAX_FT = 20          # owner, 2026-11-29: pull back up to 20 ft (r70: 10)
+OFFSET_DEFAULT_FT = 10      # owner, 2026-11-29: "start at 10 ft" (r70: 3; never deployed)
 FT_TO_M = 0.3048

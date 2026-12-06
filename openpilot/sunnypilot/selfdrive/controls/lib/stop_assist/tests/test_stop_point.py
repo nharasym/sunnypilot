@@ -12,7 +12,8 @@ import numpy as np
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, median, model_go, offset_m_from_ft, planned_stop, points_agree, required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, onset_stop_distance,
+  planned_stop, points_agree, required_decel,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop,
@@ -113,19 +114,102 @@ class TestBlockingLead(unittest.TestCase):
     assert blocking_lead(True, 15.0, 1.9, 20.0)
     assert not blocking_lead(False, 5.0, -3.0, 20.0)
 
+  def test_measured_from_the_models_point_not_the_target(self):
+    # the caller passes the distance to the model's own point: a car stopped 5 m beyond it blocks at any offset
+    d_model = 40.0
+    for offset_m in (0.0, 10 * C.FT_TO_M, 20 * C.FT_TO_M):
+      assert blocking_lead(True, d_model + 5.0, -8.0, d_model), offset_m
+      # r70 passed the distance to its target instead: the same car stopped blocking once the offset passed 5 m
+      assert blocking_lead(True, d_model + 5.0, -8.0, d_model - offset_m) == (offset_m < 5.0), offset_m
+
+
+class TestHoldGo(unittest.TestCase):
+  def test_needs_the_models_go_and_a_plan_past_its_own_point(self):
+    off = 20 * C.FT_TO_M
+    thr = off + C.CREEP_GUARD_M
+    assert hold_go(False, 0.5, 0.0, thr, off)
+    assert hold_go(False, 0.5, 0.0, 60.0, off)
+    assert not hold_go(False, 0.5, 0.0, thr - 0.01, off)   # rolls up to its own point: no go
+    assert not hold_go(True, 0.5, 0.0, 60.0, off)          # the model says stop
+    assert not hold_go(False, 0.05, 0.5, 60.0, off)        # moving: the action must ask for GO_ACCEL
+    assert not hold_go(False, 0.5, 0.0, float('nan'), off)
+    assert hold_go(False, 0.5, 0.0, C.CREEP_GUARD_M, 0.0)
+
+
+class TestComfortOffset(unittest.TestCase):
+  def test_full_setting_when_reachable_gently(self):
+    setting = 20 * C.FT_TO_M
+    assert comfort_offset(setting, 80.0, 12.0) == setting
+    assert required_decel(12.0, 80.0 - setting) <= C.COMFORT_DECEL
+
+  def test_shrinks_to_exactly_the_room_a_comfortable_stop_needs(self):
+    # the room: command lag + reserve + the stop whose braking builds from the model's action to COMFORT_DECEL at JERK_IN
+    setting = 20 * C.FT_TO_M
+    for v, d, a_model in ((12.0, 56.0, -0.5), (14.0, 72.0, -0.8), (8.0, 30.0, -0.3), (12.0, 58.0, 0.0)):
+      off = comfort_offset(setting, d, v, a_model)
+      assert 0.0 < off < setting, (v, d, a_model, off)
+      need_room = C.LAT_S * v + C.RESERVE_M + onset_stop_distance(v, -a_model)
+      assert math.isclose(d - off, need_room, rel_tol=1e-9), (v, d, a_model)
+      assert required_decel(v, d - off) < C.COMFORT_DECEL  # an instant-decel sizing would have allowed more offset
+
+  def test_more_model_braking_allows_more_offset(self):
+    setting = 20 * C.FT_TO_M
+    offs = [comfort_offset(setting, 56.0, 12.0, a) for a in (0.0, -0.3, -0.8, -1.6, -2.5)]
+    assert offs == sorted(offs), offs
+    assert comfort_offset(setting, 56.0, 12.0, float('nan')) == comfort_offset(setting, 56.0, 12.0, 0.0)
+    assert comfort_offset(setting, 56.0, 12.0, 0.5) == comfort_offset(setting, 56.0, 12.0, 0.0)  # accelerating = no braking yet
+
+
+class TestOnsetStopDistance(unittest.TestCase):
+  @staticmethod
+  def _integrate(v, a0, peak=C.COMFORT_DECEL, jerk=C.JERK_IN, dt=1e-4):
+    s, a = 0.0, min(max(a0, 0.0), peak)
+    while v > 0.0:
+      s += v * dt - 0.5 * a * dt * dt
+      v -= a * dt
+      a = min(peak, a + jerk * dt)
+    return s
+
+  def test_matches_the_kinematics(self):
+    for v, a0 in ((12.0, 0.0), (12.0, 0.5), (6.0, 0.2), (15.0, 1.0), (1.0, 0.0), (0.5, 0.3), (8.0, 1.6), (8.0, 2.4)):
+      assert math.isclose(onset_stop_distance(v, a0), self._integrate(v, a0), rel_tol=2e-3, abs_tol=1e-3), (v, a0)
+
+  def test_no_build_up_is_the_constant_decel_distance(self):
+    for v in (3.0, 9.0, 18.0):
+      assert math.isclose(onset_stop_distance(v, C.COMFORT_DECEL), v * v / (2 * C.COMFORT_DECEL), rel_tol=1e-12)
+      assert math.isclose(onset_stop_distance(v, 2.5), v * v / (2 * C.COMFORT_DECEL), rel_tol=1e-12)  # clipped to peak
+
+  def test_less_braking_now_needs_more_room(self):
+    ds = [onset_stop_distance(12.0, a0) for a0 in (0.0, 0.4, 0.8, 1.2, 1.6)]
+    assert ds == sorted(ds, reverse=True) and ds[0] > ds[-1], ds
+
+  def test_zero_when_even_the_models_point_needs_more(self):
+    for setting_ft in (0, 3, 10, 20):
+      assert comfort_offset(setting_ft * C.FT_TO_M, 40.0, 12.0) == 0.0
+    assert comfort_offset(0.0, 80.0, 12.0) == 0.0  # 0 stays 0
+
+  def test_non_finite_is_zero(self):
+    assert comfort_offset(3.0, float('nan'), 10.0) == 0.0
+    assert comfort_offset(3.0, 50.0, float('inf')) == 0.0
+
 
 class TestOffset(unittest.TestCase):
   def test_conversion_and_clamp(self):
     assert offset_m_from_ft(0) == 0.0
     assert math.isclose(offset_m_from_ft(3), 3 * 0.3048)
     assert math.isclose(offset_m_from_ft(10), 10 * 0.3048)
-    assert math.isclose(offset_m_from_ft(25), 10 * 0.3048)
+    assert math.isclose(offset_m_from_ft(20), 20 * 0.3048)
+    assert math.isclose(offset_m_from_ft(25), 20 * 0.3048)
     assert offset_m_from_ft(-4) == 0.0
     assert math.isclose(offset_m_from_ft(b"7"), 7 * 0.3048)
 
   def test_unreadable_is_the_default(self):
     for raw in (None, "x", float('nan'), float('inf')):
       assert math.isclose(offset_m_from_ft(raw), C.OFFSET_DEFAULT_FT * 0.3048), raw
+
+  def test_range_and_default(self):
+    # owner, 2026-11-29: up to 20 ft, start at 10 ft (r70: 0-10, default 3)
+    assert (C.OFFSET_MIN_FT, C.OFFSET_MAX_FT, C.OFFSET_DEFAULT_FT) == (0, 20, 10)
 
 
 class TestAgreement(unittest.TestCase):

@@ -13,8 +13,9 @@ big model or a dead process. Shown without the eGPU dock too, with the small mod
 State logic lives in startup_phases.py (pure, tested); this file only reads ui_state and draws.
 Geometry: the strip sits between the camera view's left edge and the GPU badge + temps column (top-right),
 inside the content area; the view hands over its content rect. r71: comma #39317 moved the DMoji into a black side
-panel on the LEFT (the strip used to start clear of it at x 90) and the confidence ball onto the camera's right edge
-(the badge now sits left of its lane, BALL_LANE_PX). It hides while an alert is up (alerts own the top band) and is
+panel on the LEFT and the confidence ball onto the camera's right edge (the badge now sits left of its lane,
+BALL_LANE_PX). r72: HL-FEAT(full-width-camera) puts the camera back under the DMoji, so the strip starts clear of it
+again at x 90. It hides while an alert is up (alerts own the top band) and is
 only visible while DISENGAGED, so it never meets the set-speed readout or the long indicator.
 """
 import math
@@ -39,10 +40,11 @@ _LABEL_SLIDE_S = 0.3            # the drum: old label slides left and out, new o
 _LABEL_SLIDE_PX = 40
 # strip geometry (536 x 240 mici view, measured from the content rect): clear of the GPU badge + temps on the right
 # r49: centred in the band between the DMoji and the GPU badge. r71: the DMoji left the camera view (left side
-# panel), so the band starts at the camera's left edge; the badge's left edge is at right - BALL_LANE_PX - 10 - ~72.
-# The temps sit BELOW the badge, not beside the strip, so only the badge needs clearing: the same 14 px gap on both
-# sides keeps the strip centred in that band.
-_STRIP_X0 = 14             # gap after the camera view's left edge (r49-r70: x 90, 12 px right of the DMoji)
+# panel) and the strip started at the camera's left edge + 14. r72 (full-width camera): the DMoji is back over the
+# camera's top-left corner (its column is 92 px wide), so the strip starts 12 px right of it again, as in r49-r70.
+# The badge's left edge is at right - BALL_LANE_PX - 10 - ~72; the temps sit BELOW the badge, so only the badge needs
+# clearing.
+_STRIP_X0 = 90             # clear of the DMoji over the camera's top-left corner (r49-r70: 90; r71: 14)
 _BADGE_RESERVE = 96        # 'eGPU' badge (~72 px) + its 10 px right margin + ~14 px gap
 _BAR_Y = 8                 # segment row: top edge, height, gap between segments
 _BAR_H = 10

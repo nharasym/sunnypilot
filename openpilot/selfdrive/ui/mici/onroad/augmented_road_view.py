@@ -24,6 +24,7 @@ from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import set_navigation_layout  # HL-FEAT(full-width-camera)
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_rail import StartupRail  # HL-FEAT(startup-rail)
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.long_indicator import LongIndicatorSP  # HL-FEAT(long-indicator-corner)
@@ -36,6 +37,10 @@ VisualAlert = car.CarControl.HUDControl.VisualAlert
 DM_ALERTS = ('driverDistracted2', 'driverDistracted3')
 UNCOLORED_ALERTS = ('brakeHold', 'resumeRequired', 'laneChangeBlocked', 'driverUnresponsive1', 'driverUnresponsive2', 'driverUnresponsive3',
                     'bsmApproaching')  # HL-FEAT(bsm-approaching): like laneChangeBlocked, no orange wheel
+# HL-FEAT(full-width-camera): the camera fills the whole screen and the DMoji, wheel and lane-change arrow draw over it
+# (upstream's own over-the-camera column for navigation, used all the time), as before comma #39317 put them in a black
+# side panel on the left. The DMoji gets its dark circle back for contrast over the video.
+FULL_WIDTH_CAMERA = True
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
 
 
@@ -187,7 +192,7 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer = HudRenderer()
     self._long_indicator = LongIndicatorSP(lambda: self._content_rect) if gui_app.sunnypilot_ui() else LongIndicator()  # HL-FEAT(long-indicator-corner)
     self._alert_renderer = AlertRenderer()
-    self._driver_state_renderer = DriverStateRenderer(background=False)
+    self._driver_state_renderer = DriverStateRenderer(background=FULL_WIDTH_CAMERA)  # HL-FEAT(full-width-camera)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
     self._startup_rail = StartupRail() if gui_app.sunnypilot_ui() else None  # HL-FEAT(startup-rail)
@@ -244,13 +249,15 @@ class AugmentedRoadView(CameraView):
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
+    if gui_app.sunnypilot_ui():
+      set_navigation_layout(show_navigation)  # HL-FEAT(full-width-camera): the right-edge widgets follow this frame's layout
 
     # Create inner content area with border padding. Without navigation, the black side panel is on the left
-    side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
+    side_panel = 0 if (show_navigation or FULL_WIDTH_CAMERA) else SIDE_PANEL_WIDTH  # HL-FEAT(full-width-camera)
     self._content_rect = rl.Rectangle(
       self.rect.x + side_panel,
       self.rect.y,
-      self.rect.width - (PANEL_WIDTH if show_navigation else SIDE_PANEL_WIDTH),
+      self.rect.width - (PANEL_WIDTH if show_navigation else side_panel),
       self.rect.height,
     )
 
@@ -270,7 +277,13 @@ class AugmentedRoadView(CameraView):
     self._model_renderer.render(self._content_rect)
 
     # Fade out bottom of overlays for looks
-    rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+    if FULL_WIDTH_CAMERA and not show_navigation:  # HL-FEAT(full-width-camera): the 476 px fade is narrower than the camera now
+      fade = self._fade_texture
+      rl.draw_texture_pro(fade, rl.Rectangle(0, 0, fade.width, fade.height),
+                          rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, fade.height),
+                          rl.Vector2(0, 0), 0.0, rl.WHITE)
+    else:
+      rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
 
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     # critical alerts show a warning icon where the torque bar is
@@ -294,7 +307,7 @@ class AugmentedRoadView(CameraView):
     # End clipping region
     rl.end_scissor_mode()
 
-    self._render_left_panel(show_navigation)
+    self._render_left_panel(show_navigation or FULL_WIDTH_CAMERA)  # HL-FEAT(full-width-camera): column over the camera
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
