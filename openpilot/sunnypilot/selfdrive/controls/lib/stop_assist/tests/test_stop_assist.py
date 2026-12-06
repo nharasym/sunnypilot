@@ -280,6 +280,47 @@ class TestExits(_Base):
     self.sim.stop_at = self.sim.x + 5 * self.sim.v
     self.until_state(State.CONFIRM, 200)
 
+  def test_gas_tap_before_stop_assist_acts_does_not_lock_out_the_light(self):
+    # a tap while IDLE (the model not braking yet) or CONFIRM (no entry yet) ends at IDLE, not RELEASED: once the foot
+    # is off, the same light still arms (r70 lost 7 of 68 eGPU red-light stops to this in the open-loop replay)
+    for where in (State.IDLE, State.CONFIRM):
+      self.setUp()
+      self.sim = Sim(self.sa, v0=12.0, stop_at=60.0)
+      if where == State.IDLE:
+        self.sim.a_model_override = 0.0  # the model is not braking yet: no arm
+        for _ in range(5):
+          assert self.step()['state'] == State.IDLE
+      else:
+        self.until_state(State.CONFIRM, 5)
+      self.sim.gas = True
+      for _ in range(3):
+        rec = self.step()
+        assert rec['state'] == State.IDLE and rec['reason'] == Reason.GAS and rec['entries'] == [], (where, rec['state'])
+      self.sim.gas = False
+      self.sim.a_model_override = None
+      rec = self.until_state(State.APPROACH, 60)
+      assert rec['entries'], where
+      self.until_state(State.HOLD)  # and it makes the stop
+
+  def test_gas_once_stop_assist_acts_still_releases(self):
+    for where in (State.APPROACH, State.FINAL, State.HOLD, State.RAMP_OUT, State.RELEASED):
+      self.setUp()
+      if where == State.RAMP_OUT:
+        self.until_state(State.APPROACH)
+        self.sim.big = True  # a model switch ramps out
+        assert self.step()['state'] == State.RAMP_OUT
+      elif where == State.RELEASED:
+        self.to_hold()
+        self.sim.green = True
+        self.until_state(State.RELEASED, 40)
+      else:
+        self.until_state(where)
+      self.sim.gas = True
+      rec = self.step()
+      assert rec['state'] == State.RELEASED and rec['entries'] == [], (where, rec['state'])
+      if where != State.RELEASED:
+        assert rec['reason'] == Reason.GAS, where
+
   def test_override_lag_after_the_accelerator_keeps_released(self):
     self.until_state(State.APPROACH)
     self.sim.gas = True
