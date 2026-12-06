@@ -9,7 +9,9 @@ HL-FEAT(stop-assist): Stop Assist phase 1, "lights and crosswalks".
 With openpilot longitudinal and no car ahead, the model's action is the only thing that brakes for a red light, and
 on the owner's logs the car came to rest beyond the model's own planned stop point. When the model plans a stop and
 is already braking, Stop Assist locks that point (where the planned speed is lowest), brakes steadily to stop there
-minus the user offset, and holds the stop until the model asks to go. It does not make braking start earlier.
+minus the user offset, and holds the stop until the model asks to go with a plan that drives well past its own stop
+point (not just up to it). It does not make braking start earlier. The offset is decided once per stop: the full
+setting if that stop needs at most COMFORT_DECEL, else less, down to 0.
 
 It is one extra candidate for the stock planner (openpilot/selfdrive/controls/lib/longitudinal_planner.py), which
 takes the minimum accel over its candidates and ORs their stop flags, so an entry can only add braking or hold a
@@ -34,7 +36,8 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  StopPointTracker, blocking_lead, median, model_go, offset_m_from_ft, planned_stop, points_agree, required_decel,
+  StopPointTracker, blocking_lead, comfort_offset, hold_go, median, model_go, offset_m_from_ft, planned_stop,
+  points_agree, required_decel,
 )
 
 # The stock planner's e2e source as a plain int. The package never touches long_mpc's enum object: in the sunnypilot
@@ -87,7 +90,7 @@ class Reason:
 class _Frame:
   """One model frame's inputs as plain Python values."""
   __slots__ = ('t', 'dt', 'gap', 'v', 's', 'standstill', 'gas', 'brake', 'long_active', 'enabled', 'force_decel',
-               'a_model', 'model_stop', 'big', 'switched', 'lead_present', 'lead_drel', 'lead_vrel', 'd_raw', 's_raw')
+               'a_model', 'model_stop', 'big', 'switched', 'lead_present', 'lead_drel', 'lead_vrel', 'd_raw', 's_raw', 'x_end')
 
 
 class StopAssist:
@@ -266,8 +269,10 @@ class StopAssist:
     self._t_prev, self._v_prev = f.t, f.v
     f.s = self._s
 
-    # this frame's planned stop, registered in road coordinates at the camera time
-    f.d_raw = planned_stop(md.position.x, md.velocity.x)
+    # where the plan ends (10 s ahead) and this frame's planned stop, registered in road coordinates at the camera time
+    xs = md.position.x
+    f.x_end = float(xs[len(xs) - 1]) if len(xs) else math.nan
+    f.d_raw = planned_stop(xs, md.velocity.x)
     f.s_raw = None
     if f.d_raw is not None:
       age = _clip((f.t - int(md.timestampEof)) / 1e9, 0.0, C.EOF_AGE_MAX_S)
@@ -295,8 +300,12 @@ class StopAssist:
       return self._cut(Reason.NO_MODEL_CANDIDATE)
     stock_min = min(float(c[0]) for c in candidates)  # the planner's output without us
 
-    # 2. the accelerator overrides; no re-arm until RELEASED clears
+    # 2. the accelerator overrides. Before Stop Assist acts (IDLE, CONFIRM: no entry yet) a tap only ends the
+    # confirmation, so the same light can still be armed once the foot is off; once it has acted, no re-arm until
+    # RELEASED clears (the driver took this light).
     if f.gas:
+      if self._state in (State.IDLE, State.CONFIRM):
+        return self._end(State.IDLE, Reason.GAS)
       return self._release(f, Reason.GAS) if self._state != State.OFF else []
 
     # 3. the brake or a disengage: the stock planner takes over at once
@@ -351,10 +360,11 @@ class StopAssist:
       return False, Reason.NONE
     if f.d_raw is None or not f.a_model <= C.ARM_MODEL_ACCEL:
       return False, Reason.NONE
-    remaining = f.d_raw - self._offset_m
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, remaining):
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw):  # from the model's own point, not our target
       return False, Reason.LEAD
-    if not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
+    # too late only if even the comfort-limited offset (down to 0) needs more than MAX_ARM_NEED
+    offset = comfort_offset(self._offset_setting_m, f.d_raw, f.v, f.a_model)
+    if not required_decel(f.v, f.d_raw - offset) <= C.MAX_ARM_NEED:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
 
@@ -368,6 +378,7 @@ class StopAssist:
     self._reason = Reason.NONE
     self._confirm_t0 = f.t
     self._window = [f.s_raw]
+    self._offset_m = comfort_offset(self._offset_setting_m, f.d_raw, f.v, f.a_model)  # provisional (telemetry); fixed at confirmation
     return []
 
   def _confirm(self, f: _Frame, stock_min: float) -> list:
@@ -379,10 +390,11 @@ class StopAssist:
     # any frame where the speed, lead, forceDecel or need gates fail ends the confirmation
     if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel:
       return self._end(State.IDLE, Reason.NONE)
-    remaining = (f.d_raw if f.d_raw is not None else median(points) - f.s) - self._offset_m
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, remaining):
+    d_model = f.d_raw if f.d_raw is not None else median(points) - f.s
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model):
       return self._end(State.IDLE, Reason.LEAD)
-    if f.d_raw is not None and not required_decel(f.v, remaining) <= C.MAX_ARM_NEED:
+    self._offset_m = comfort_offset(self._offset_setting_m, d_model, f.v, f.a_model)
+    if f.d_raw is not None and not required_decel(f.v, d_model - self._offset_m) <= C.MAX_ARM_NEED:
       return self._end(State.IDLE, Reason.TOO_LATE)
 
     if f.t - self._confirm_t0 < _ns(C.CONFIRM_S) or len(points) < C.CONFIRM_MIN or not points_agree(points):
@@ -390,8 +402,11 @@ class StopAssist:
     if not self._arm_check(f)[0]:
       return []
 
-    # confirmed: start from the planner's current output so the first entry is no step
+    # confirmed. The offset is decided here, from the confirmed point and the car's speed now, and held for the whole
+    # episode (approach, final, hold, ramp-out): the full setting if reachable at COMFORT_DECEL, else less, down to 0.
+    self._offset_m = comfort_offset(self._offset_setting_m, median(points) - f.s, f.v, f.a_model)
     self._tracker.start(points, self._offset_m, f.s)
+    # start from the planner's current output so the first entry is no step
     self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)
     self._t_our_stop = self._t_last_stop if self._t_last_stop is not None else f.t
     self._state = State.APPROACH
@@ -399,7 +414,7 @@ class StopAssist:
 
   def _approach(self, f: _Frame, stock_min: float, seeded: bool = False) -> list:
     tr = self._tracker
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target - f.s):
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target + self._offset_m - f.s):  # the model's point
       return self._ramp(Reason.LEAD, f, stock_min)
 
     ours = self._ours(f)
@@ -460,7 +475,9 @@ class StopAssist:
     return self._law(f, clamp=not ours)
 
   def _hold(self, f: _Frame) -> list:
-    if model_go(f.model_stop, f.a_model, f.v):
+    # the go counts only while the plan also drives well past the model's own stop point: the car rests up to the
+    # offset short of it, and a request to roll up to that point is no go (the creep-up guard)
+    if hold_go(f.model_stop, f.a_model, f.v, f.x_end, self._offset_m):
       if self._go_t0 is None:
         self._go_t0 = f.t
     else:
@@ -479,12 +496,14 @@ class StopAssist:
   def _ramp_out(self, f: _Frame, stock_min: float) -> list:
     if f.standstill and model_go(f.model_stop, f.a_model, f.v):
       return self._end(State.IDLE, self._reason)  # stopped and the model asks to go: nothing left to ease
-    a = min(self._a_cmd + self._ramp_rate * self._dt(f), C.A_MAX)
+    dt = self._dt(f)
+    a = min(self._a_cmd + self._ramp_rate * dt, C.A_MAX)
     # the plan has lost the stop (a ramp that began in a dropout, or no planned stop at a speed where that test means
-    # something): never harsher than the model's action - DROP_CLAMP. Below LOW_V_GO the plan is degenerate: no clamp.
+    # something): never harsher than the model's action - DROP_CLAMP, reached at up to RAMP_FAST_MAX (no one-frame
+    # jump). Below LOW_V_GO the plan is degenerate: no clamp.
     lost = self._ramp_clamp or (f.s_raw is None and f.v >= C.LOW_V_GO)
-    if lost and f.a_model - C.DROP_CLAMP > a:
-      a = f.a_model - C.DROP_CLAMP
+    if lost:
+      a = max(a, min(f.a_model - C.DROP_CLAMP, self._a_cmd + max(C.RAMP_FAST_MAX, self._ramp_rate) * dt))
     a = _clip(a, -C.A_CAP, C.A_MAX)
     self._a_cmd = a
     # ends once the entry no longer sets the planner's output, so ending it is no step (A_MAX: it can rise no more)
@@ -522,8 +541,10 @@ class StopAssist:
         a = max(a_law, a - C.JERK_IN * dt)
     else:
       a = min(a_law, a + C.JERK_OUT * dt)
-    if clamp and f.a_model - C.DROP_CLAMP > a:
-      a = f.a_model - C.DROP_CLAMP  # the plan has lost the stop: never harsher than the model's action - DROP_CLAMP
+    if clamp:
+      # the plan has lost the stop: never harsher than the model's action - DROP_CLAMP, reached at up to RAMP_FAST_MAX
+      # (r70 jumped there in one frame: steps p90 0.45-0.60, up to ~1 m/s^2)
+      a = max(a, min(f.a_model - C.DROP_CLAMP, self._a_cmd + C.RAMP_FAST_MAX * dt))
     a = _clip(a, -C.A_CAP, C.A_MAX)
     self._a_cmd = a
     self._a_need = need

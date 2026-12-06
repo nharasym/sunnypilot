@@ -21,7 +21,7 @@ PARAM_OFFROAD_MODE = "OffroadMode"                   # BOOL, CLEAR_ON_MANAGER_ST
 # read-only: authoritative onroad state, written by system/manager/helpers.py on the onroad
 # transition. Used to refuse locking mid-drive (locking forces OffroadMode, which would close the
 # panda relay and drop control).
-PARAM_IS_ONROAD = "IsOnroad"
+PARAM_IS_OFFROAD = "IsOffroad"  # comma #38205 (2026-06-20) removed IsOnroad; IsOffroad is the one param left
 
 # offroad alert key (registered in selfdrive/selfdrived/alerts_offroad.json)
 OFFROAD_ALERT_LOCKED = "Offroad_DeviceLocked"

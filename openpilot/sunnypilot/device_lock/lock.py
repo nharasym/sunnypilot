@@ -35,7 +35,7 @@ from openpilot.sunnypilot.device_lock.constants import (
   PARAM_PREV_OFFROAD,
   PARAM_PIN_FORMAT,
   PARAM_OFFROAD_MODE,
-  PARAM_IS_ONROAD,
+  PARAM_IS_OFFROAD,
   OFFROAD_ALERT_LOCKED,
   PIN_ALPHABET,
   PIN_FORMAT_CURRENT,
@@ -125,7 +125,8 @@ class DeviceLock:
   # --- lock / unlock ---
 
   def is_onroad(self) -> bool:
-    return self._params.get_bool(PARAM_IS_ONROAD)
+    # manager writes IsOffroad at start and on every transition; unset reads as onroad, so the lock fails safe
+    return not self._params.get_bool(PARAM_IS_OFFROAD)
 
   def lock(self) -> None:
     """Engage the lock: remember the current OffroadMode, then force the car to stock.
