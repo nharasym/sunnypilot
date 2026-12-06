@@ -579,7 +579,7 @@ class TestLowSpeedGreen(_Base):
     rng = random.Random(1127)
     n, worst = 0, 0.0
     for _ in range(150):
-      sa, _, _ = new_sa(offset_ft=rng.randint(0, 10))
+      sa, _, _ = new_sa(offset_ft=rng.randint(C.OFFSET_MIN_FT, C.OFFSET_MAX_FT))
       sim = Sim(sa, v0=rng.uniform(4.0, 18.0), stop_at=rng.uniform(25.0, 100.0), model_scale=rng.uniform(0.5, 1.1),
                 lag_s=rng.uniform(0.15, 0.4))
       sim.eof_age_s = rng.uniform(0.03, 0.12)
@@ -744,7 +744,7 @@ class TestInvariantsRandom(unittest.TestCase):
   def test_random_frames_never_raise_and_entries_are_valid(self):
     rng = random.Random(1126)
     for _episode in range(30):
-      sa, ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10]))
+      sa, ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10, 20]))
       t = 10 ** 9
       v = rng.uniform(0.0, 22.0)
       for _ in range(200):

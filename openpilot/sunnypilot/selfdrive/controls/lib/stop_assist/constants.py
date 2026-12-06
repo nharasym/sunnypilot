@@ -77,7 +77,7 @@ MODEL_SWITCH_BLOCK_S = 2.0  # after modelV2.big changes, no arming for this long
 FAULT_ALERT_S = 3.0         # the "Stop Assist Off" alert shows this long after a fault
 
 # --- settings (params_keys.h: StopAssistLights, StopAssistLightsOffsetFt) ---
-OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft ...
-OFFSET_MAX_FT = 10
-OFFSET_DEFAULT_FT = 3       # ... and start at 3 ft
+OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft
+OFFSET_MAX_FT = 20          # owner, 2026-11-29: pull back up to 20 ft (r70: 10)
+OFFSET_DEFAULT_FT = 10      # owner, 2026-11-29: "start at 10 ft" (r70: 3; never deployed)
 FT_TO_M = 0.3048

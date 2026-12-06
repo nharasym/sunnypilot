@@ -119,13 +119,18 @@ class TestOffset(unittest.TestCase):
     assert offset_m_from_ft(0) == 0.0
     assert math.isclose(offset_m_from_ft(3), 3 * 0.3048)
     assert math.isclose(offset_m_from_ft(10), 10 * 0.3048)
-    assert math.isclose(offset_m_from_ft(25), 10 * 0.3048)
+    assert math.isclose(offset_m_from_ft(20), 20 * 0.3048)
+    assert math.isclose(offset_m_from_ft(25), 20 * 0.3048)
     assert offset_m_from_ft(-4) == 0.0
     assert math.isclose(offset_m_from_ft(b"7"), 7 * 0.3048)
 
   def test_unreadable_is_the_default(self):
     for raw in (None, "x", float('nan'), float('inf')):
       assert math.isclose(offset_m_from_ft(raw), C.OFFSET_DEFAULT_FT * 0.3048), raw
+
+  def test_range_and_default(self):
+    # owner, 2026-11-29: up to 20 ft, start at 10 ft (r70: 0-10, default 3)
+    assert (C.OFFSET_MIN_FT, C.OFFSET_MAX_FT, C.OFFSET_DEFAULT_FT) == (0, 20, 10)
 
 
 class TestAgreement(unittest.TestCase):
