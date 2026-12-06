@@ -418,6 +418,29 @@ class TestArming(_Base):
     rec = self._never(each=queued)
     assert rec['reason'] == Reason.NONE
 
+  def test_queued_lead_blocks_at_every_offset(self):
+    # a car waiting at the light, stopped 5 m beyond the model's own stop point: the lead planner owns this stop at any
+    # offset. (Measured from our target, 20 ft let Stop Assist arm and stop ~35 ft behind the waiting car.)
+    for ft in (0, 3, 10, 20):
+      sa, _, _ = new_sa(offset_ft=ft)
+      sim = Sim(sa, v0=12.0, stop_at=55.0)
+      for _ in range(80):
+        sim.lead = (sim.stop_at + 5.0 - sim.x, -sim.v)
+        rec = sim.step()
+        assert rec['state'] == State.IDLE and rec['entries'] == [], (ft, rec['state'])
+      sa, _, _ = new_sa(offset_ft=ft)  # the same stop without the lead arms: the lead was the reason
+      Sim(sa, v0=12.0, stop_at=55.0).run_until(lambda r: r['state'] == State.CONFIRM, 40)
+
+  def test_queued_lead_appearing_mid_approach_ramps_out_at_20_ft(self):
+    sa, _, _ = new_sa(offset_ft=20)
+    sim = Sim(sa, v0=12.0, stop_at=55.0)
+    sim.run_until(lambda r: r['state'] == State.APPROACH)
+    for _ in range(5):
+      sim.step()
+    sim.lead = (sim.stop_at + 5.0 - sim.x, -sim.v)
+    rec = sim.step()
+    assert rec['state'] == State.RAMP_OUT and rec['reason'] == Reason.LEAD and rec['entries'], rec['state']
+
   def test_lead_beyond_the_stop_point_plus_margin_does_not_block(self):
     self.sim.lead = (55.0 + C.LEAD_MARGIN_M + 5.0, 0.0)
     self.until_state(State.APPROACH, 40)

@@ -61,10 +61,12 @@ def required_decel(v_ego: float, remaining: float) -> float:
   return v_ego * v_ego / (2.0 * max(eff, MIN_EFF_M))
 
 
-def blocking_lead(present: bool, d_rel: float, v_rel: float, remaining: float) -> bool:
-  """A lead nearer than our stop point + LEAD_MARGIN_M blocks (the lead planner owns that stop), unless it is pulling
-  away by LEAD_AWAY_VREL or more."""
-  return bool(present) and d_rel < remaining + LEAD_MARGIN_M and v_rel < LEAD_AWAY_VREL
+def blocking_lead(present: bool, d_rel: float, v_rel: float, d_model: float) -> bool:
+  """A lead nearer than the model's own planned stop point (d_model metres ahead, NOT our target, which sits up to the
+  offset earlier) + LEAD_MARGIN_M blocks: the lead planner owns that stop. Unless it is pulling away by LEAD_AWAY_VREL
+  or more. Measured from the model's point, a queued car blocks the same at every offset (from our target, a car
+  waiting at the light stopped no Stop Assist at 20 ft, which would then stop ~35 ft behind it)."""
+  return bool(present) and d_rel < d_model + LEAD_MARGIN_M and v_rel < LEAD_AWAY_VREL
 
 
 def median(values) -> float:

@@ -70,7 +70,7 @@ RELEASED_V_MIN = 3.0        # ... at or above this speed ...
 RELEASED_CLEAR_S = 0.5      # ... with no planned stop for this long (one stop per light)
 
 # --- lead, model, faults ---
-LEAD_MARGIN_M = 10.0        # a lead nearer than the stop point + 10 m blocks: the lead planner owns that stop
+LEAD_MARGIN_M = 10.0        # a lead nearer than the model's own stop point + 10 m blocks: the lead planner owns that stop
 LEAD_AWAY_VREL = 2.0        # ... unless it is pulling away by 2 m/s or more
 MODEL_GAP_S = 0.25          # model frames are 50 ms apart (max 68 ms seen, none over 75 ms): a longer gap drops to IDLE
 MODEL_SWITCH_BLOCK_S = 2.0  # after modelV2.big changes, no arming for this long (the other model's plan is not yet trusted)
