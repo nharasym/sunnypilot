@@ -5,6 +5,9 @@ personality tightly enough to tell 1.75 s from 1.45 s. upstream's test_following
 (20 % of the gap + 0.5 m) still passes with Relaxed fed 1.45 or even 1.25 (r73 review FT-2).
 The solver is only built on the device: on the Mac this module skips. Plain functions, no fixtures: the on-device gate
 runs it (its pytest shim's importorskip is a plain import, so a missing solver fails there instead of skipping).
+Hermetic: every maneuver runs inside OpenpilotPrefix (fresh, empty params, removed on exit), so the device's stored settings
+never reach the planner. Without it the gate failed on this car: UbloxAvailable=1 makes the planner read gpsLocationExternal,
+which the Maneuver harness never sends (r73 final review F1), and Stop Assist read the owner's real settings.
 """
 import contextlib
 import io
@@ -12,6 +15,7 @@ import io
 import pytest
 
 from openpilot.cereal import log
+from openpilot.common.prefix import OpenpilotPrefix
 
 long_mpc = pytest.importorskip("openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc")
 maneuver = pytest.importorskip("openpilot.selfdrive.test.longitudinal_maneuvers.maneuver")
@@ -25,7 +29,7 @@ def _steady_gap(v, personality, t_end=80.0):
   man = maneuver.Maneuver('', duration=t_end, initial_speed=float(v), lead_relevancy=True,
                           initial_distance_lead=long_mpc.STOP_DISTANCE + 1.5 * v, speed_lead_values=[float(v)],
                           breakpoints=[0.], personality=personality)
-  with contextlib.redirect_stdout(io.StringIO()):
+  with OpenpilotPrefix(), contextlib.redirect_stdout(io.StringIO()):
     valid, out = man.evaluate()
   assert valid
   return float(out[-1, 2] - out[-1, 1])

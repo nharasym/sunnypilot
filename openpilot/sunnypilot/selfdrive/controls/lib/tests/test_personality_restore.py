@@ -271,6 +271,28 @@ class TestAccelBoostRestore(unittest.TestCase):
     self.assertTrue(boost.update_params())
     self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0))
 
+  def test_an_unchanged_setting_never_touches_the_boost(self):
+    # without the 'enabled == self.enabled' early return the boost would drop to 0 at every 3 s read while driving
+    boost = AccelBoostSP()
+    boost.params = FakeParams(True)
+    self.assertTrue(boost.update_params())
+    for _ in range(200):
+      boost.update(_sm(Personality.aggressive), 0.0, 0.0)
+    for _ in range(3 * int(PARAMS_UPDATE_PERIOD / DT_MDL)):
+      self.assertFalse(boost.update_params())
+      boost.update(_sm(Personality.aggressive), 0.0, 0.0)
+      self.assertAlmostEqual(boost.boost, 0.4)
+
+  def test_the_first_frame_of_a_curve_slowdown_starts_the_release(self):
+    # HL-FIX(boost-curve-gate): any offset closes the gate, not only a big one
+    for p in PERSONALITIES:
+      boost = AccelBoostSP()
+      for _ in range(200):
+        boost.update(_sm(p), 0.0, 0.0)
+      offset = -0.5 * DT_MDL  # CurveSpeed's first step (0.5 m/s3)
+      boost.update(_sm(p), offset, offset)
+      self.assertAlmostEqual(boost.boost, get_boost_max(p) - 1.0 * DT_MDL)
+
   def test_a_bad_value_never_sticks(self):
     # HL-FIX(accel-boost-nan): before the guard one NaN kept the boost (and with it the e2e candidate) NaN until the
     # next disengage, and the planner's min() then never picked the model's own braking
