@@ -19,8 +19,9 @@ def make_sm(brake_prob=0.05, gas_prob=0.3, lat_accel=0.0, v_ego=30.0, personalit
   meta = SimpleNamespace(disengagePredictions=SimpleNamespace(brakePressProbs=[0.0, brake_prob, 0.0, 0.0, 0.0, 0.0],
                                                               gasPressProbs=[0.0, gas_prob, 0.0, 0.0, 0.0, 0.0]))
   action = SimpleNamespace(shouldStop=should_stop, desiredCurvature=lat_accel / v_ego ** 2)
-  # HL-FIX(boost-stop-gate): the boost reads the model's plan now; an empty plan has no planned stop
-  plan = SimpleNamespace(x=[])
+  # HL-FIX(boost-stop-gate) + HL-FIX(boost-plan-gate): the boost reads the model's plan now; an empty plan has no planned
+  # stop and tells the plan gate nothing, so it stays open
+  plan = SimpleNamespace(x=[], t=[])
   return {'modelV2': SimpleNamespace(meta=meta, action=action, position=plan, velocity=plan), 'carState': SimpleNamespace(vEgo=v_ego),
           'selfdriveState': SimpleNamespace(enabled=enabled, personality=personality)}
 

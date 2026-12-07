@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from openpilot.cereal import log
+from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -20,6 +21,8 @@ ACCEL_BOOST_BUILD, ACCEL_BOOST_RELEASE = 0.2, 1.0  # m/s^3
 BRAKE_PROB = (0.1, 0.3)  # the model's brake press in 4 s: it wants to slow
 GAS_PROB = (0.6, 0.8)  # predicts a human gas press at this hypothesis at about 23%
 CURVE_LAT_ACCEL = (1.5, 2.5)
+PLAN_SLOW_GATE = -1.0  # m/s: no boost while the 10 s plan's average speed runs more than this below the current speed
+PLAN_AHEAD_RC = 0.3  # s, comma's filter on plan_ahead (selfdrive/controls/lib/accel_boost.py): smooths 1-3 frame blips
 
 
 def get_boost_max(personality=log.LongitudinalPersonality.standard):
@@ -33,6 +36,18 @@ def get_boost_max(personality=log.LongitudinalPersonality.standard):
     raise NotImplementedError("Longitudinal personality not supported")
 
 
+def plan_ahead(position, v_ego):
+  """comma's plan_ahead (selfdrive/controls/lib/accel_boost.py): m/s the plan's average speed over the next 10 s
+  (distance / time) runs ahead of the current speed. None for an empty plan (no information), NaN for a plan end that
+  is not finite or has no positive time (a 0 would raise ZeroDivisionError in plannerd)."""
+  if not (len(position.x) and len(position.t)):
+    return None
+  x_end, t_end = float(position.x[-1]), float(position.t[-1])
+  if not (math.isfinite(x_end) and math.isfinite(t_end) and t_end > 0.0):
+    return math.nan
+  return x_end / t_end - max(float(v_ego), 1.0)
+
+
 class AccelBoostSP:
   def __init__(self):
     self.params = Params()
@@ -40,6 +55,13 @@ class AccelBoostSP:
     self.enabled = False
     self.boost = 0.0
     self.total_boost = 0.0
+    self.plan_ahead_filter = FirstOrderFilter(0.0, PLAN_AHEAD_RC, DT_MDL, initialized=False)  # HL-FIX(boost-plan-gate)
+
+  def _clear(self):
+    # zero the boost and forget the plan gate's history (HL-FIX(boost-plan-gate)): a slowdown seen before a disengage,
+    # a planner reset or a toggle change must neither close nor open the gate afterwards; the next frame starts it fresh
+    self.boost = self.total_boost = 0.0
+    self.plan_ahead_filter.initialized = False
 
   def update_params(self):
     self.frame += 1
@@ -49,36 +71,52 @@ class AccelBoostSP:
     if enabled == self.enabled:
       return False
     self.enabled = enabled
-    self.boost = self.total_boost = 0.0
+    self._clear()
     return True
 
   def reset(self):
-    self.boost = self.total_boost = 0.0
+    self._clear()
 
   def update(self, sm, output_a_target_e2e, curve_offset):
     model = sm['modelV2']
     brake_probs = model.meta.disengagePredictions.brakePressProbs
     gas_probs = model.meta.disengagePredictions.gasPressProbs
     if not sm['selfdriveState'].enabled or len(brake_probs) < 2 or len(gas_probs) < 2:
-      self.boost = self.total_boost = 0.0
+      self._clear()
       return output_a_target_e2e
 
     # HL-FIX(accel-boost-nan): one non-finite model or car value used to stick in self.boost, and with it the e2e
     # candidate, until the next disengage: the planner's min() then never picks e2e, so the model's own braking was
-    # ignored. Zero the boost and leave the request unchanged.
+    # ignored. Zero the boost and leave the request unchanged. The plan gate's input is checked here too, so a bad plan
+    # end never enters its filter (stuck there, a NaN would hold the gate open for good); the filter keeps its last good
+    # state meanwhile.
+    ahead = plan_ahead(model.position, sm['carState'].vEgo)
     inputs = (brake_probs[1], gas_probs[1], model.action.desiredCurvature, sm['carState'].vEgo, output_a_target_e2e)
-    if not all(math.isfinite(float(x)) for x in inputs):
+    if not all(math.isfinite(float(x)) for x in inputs + (() if ahead is None else (ahead,))):
       self.boost = self.total_boost = 0.0
       return output_a_target_e2e
+
+    # HL-FIX(boost-plan-gate): comma's plan gate at a -1.0 m/s threshold (r73 final review BG-1): no boost while the
+    # plan's average speed over the next 10 s, filtered 0.3 s as comma's is, runs more than 1 m/s below the current speed
+    # (a light, a stop or slower traffic ahead, also before a stop is inside the plan). The filter is fed on every frame
+    # that gets this far, so 0.3 s is 6 frames of plan: unfiltered, 1-3 frame dips in the plan pumped the boost 1.4-4.9
+    # times a minute on the owner's drives. _clear() forgets its history with the boost. An empty plan (only test fakes:
+    # plannerd's modelV2 always carries the 33-point plan, and a default message has no disengagePredictions, so it
+    # returns above) gives no information and leaves the gate open, so the restored upstream tests keep their meaning.
+    if ahead is not None:
+      self.plan_ahead_filter.update(ahead)
+    plan_slowing = ahead is not None and self.plan_ahead_filter.x < PLAN_SLOW_GATE
 
     want = max(float(np.interp(brake_probs[1], BRAKE_PROB, [1.0, 0.0])), float(np.interp(gas_probs[1], GAS_PROB, [0.0, 1.0])))
     want = 0.0 if model.action.shouldStop else want
     # HL-FIX(boost-stop-gate): no boost while the model plans a stop (its plan drops below 1 m/s within 100 m: a red light,
-    # a stop sign, a stopped car), the owner's call 2026-12-07. It sees a stop only once the 10 s plan reaches it, so the
-    # model's first gentle easing for a light further out can still be lifted (comma's plan gate closes earlier, on any
-    # planned slowdown). The boost releases at its normal rate and builds back once the plan clears. Without this the
-    # boost lifted the model's early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
+    # a stop sign, a stopped car), the owner's call 2026-12-07. It sees a stop only once the 10 s plan reaches it; the
+    # model's first gentle easing for a light further out is the plan gate's (above), which also covers most planned
+    # stops but not all (a stop from below about 2 m/s can keep the plan's average within 1 m/s of the current speed).
+    # The boost releases at its normal rate and builds back once the plan clears. Without this the boost lifted the
+    # model's early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
     want = 0.0 if planned_stop(model.position.x, model.velocity.x) is not None else want
+    want = 0.0 if plan_slowing else want  # HL-FIX(boost-plan-gate)
     # HL-FIX(boost-curve-gate): no boost while upstream's curve slowdown eases off before a sharp bend (curve_offset < 0),
     # as comma's own boost does. Otherwise the boost cancelled up to 0.40 of that 0.5 m/s2 ease-off (r73 review PI-CURVE).
     # The boost and its fade only fall while the offset builds, so on top of the model's own action the request only goes

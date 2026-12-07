@@ -113,8 +113,9 @@ class TestStockPlannerContract(unittest.TestCase):
     # negative (CurveSpeed clips its target to [-MAX_ACCEL_OFFSET, 0]), then the boost. comma's adds gas only on a clear
     # road and nothing while the curve offset is active; the sunnypilot boost r73 restores (AccelBoostSP, on by default)
     # adds up to 0.40/0.25/0.10, fading out between -0.2 and -0.7 of model braking and off while the model plans a stop
-    # (HL-FIX(boost-stop-gate), the same planned_stop() Stop Assist uses) or the curve offset acts (HL-FIX(boost-curve-gate),
-    # as comma's): accel_boost.py. Either way it only
+    # (HL-FIX(boost-stop-gate), the same planned_stop() Stop Assist uses), while the filtered plan runs more than 1 m/s
+    # below the car's speed (HL-FIX(boost-plan-gate), comma's plan gate) or while the curve offset acts
+    # (HL-FIX(boost-curve-gate), as comma's): accel_boost.py. Either way it only
     # ever adds to the model's own action, never neuters it, and the Stop Assist entry is a separate candidate.
     assert values("output_a_target_e2e") == [
       "sm['modelV2'].action.desiredAcceleration + curve_offset",
