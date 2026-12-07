@@ -126,6 +126,18 @@ sections:
     - type: capability
       field: has_bsm
       equals: true
+  # HL-FEAT(curve-slowdown-toggle): no offroad/not_engaged gating, so it can be switched off while driving
+  - key: CurveSlowdown
+    widget: toggle
+    title: Curve Slowdown
+    description: When openpilot controls gas and brakes, it eases off gently (up to about 0.5 m/s2) before sharp curves and
+      ramps it sees coming. Turn off to keep your speed into curves. With Smart Cruise Control Vision on, Vision handles
+      curves instead and this setting has no effect. Default on.
+    enablement:
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: ToyotaEnforceStockLongitudinal
+      equals: false
   # HL-FEAT(stop-assist): phase 1. No offroad/not_engaged gating on purpose: it must be switchable off while driving.
   - key: StopAssistLights
     widget: toggle
