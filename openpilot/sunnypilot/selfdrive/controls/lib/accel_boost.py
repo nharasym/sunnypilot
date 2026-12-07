@@ -74,13 +74,15 @@ class AccelBoostSP:
     want = max(float(np.interp(brake_probs[1], BRAKE_PROB, [1.0, 0.0])), float(np.interp(gas_probs[1], GAS_PROB, [0.0, 1.0])))
     want = 0.0 if model.action.shouldStop else want
     # HL-FIX(boost-stop-gate): no boost while the model plans a stop (its plan drops below 1 m/s within 100 m: a red light,
-    # a stop sign, a stopped car), the owner's call 2026-12-07. comma's own boost closes there too (its plan gate). The
-    # boost releases at its normal rate and builds back once the plan clears. Without this the boost lifted the model's
-    # gentle early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
+    # a stop sign, a stopped car), the owner's call 2026-12-07. It sees a stop only once the 10 s plan reaches it, so the
+    # model's first gentle easing for a light further out can still be lifted (comma's plan gate closes earlier, on any
+    # planned slowdown). The boost releases at its normal rate and builds back once the plan clears. Without this the
+    # boost lifted the model's early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
     want = 0.0 if planned_stop(model.position.x, model.velocity.x) is not None else want
     # HL-FIX(boost-curve-gate): no boost while upstream's curve slowdown eases off before a sharp bend (curve_offset < 0),
     # as comma's own boost does. Otherwise the boost cancelled up to 0.40 of that 0.5 m/s2 ease-off (r73 review PI-CURVE).
-    # It releases at 1.0 m/s3, faster than the offset builds (0.5 m/s3), so the e2e request only ever goes down meanwhile.
+    # The boost and its fade only fall while the offset builds, so on top of the model's own action the request only goes
+    # down meanwhile (r73 final review BG-5).
     want = 0.0 if curve_offset < 0.0 else want
     want *= float(np.interp(abs(model.action.desiredCurvature) * sm['carState'].vEgo ** 2, CURVE_LAT_ACCEL, [1.0, 0.0]))
     target = want * get_boost_max(sm['selfdriveState'].personality)

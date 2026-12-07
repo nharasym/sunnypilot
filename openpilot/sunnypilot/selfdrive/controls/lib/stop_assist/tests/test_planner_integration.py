@@ -22,6 +22,7 @@ import unittest
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from openpilot.selfdrive.modeld.constants import index_function
@@ -275,7 +276,13 @@ def _outputs(planner, pm):
 
 
 class TestPlannerIntegration(unittest.TestCase):
+  # r73 tests: each runs inside OpenpilotPrefix (fresh, empty params) so the device's stored settings cannot change the
+  # verdict: with SmartCruiseControlVision=1 stored, Smart Cruise Control swapped the curve slowdown out (final review M-SCCV)
   def test_the_restored_boost_is_live_in_these_runs(self):
+    with OpenpilotPrefix():
+      self._boost_is_live()
+
+  def _boost_is_live(self):
     drive = Drive(new_planner(lights=True), v0=10.0, stop_at=None)
     for _ in range(100):
       rec = drive.step()
@@ -285,6 +292,10 @@ class TestPlannerIntegration(unittest.TestCase):
     assert drive.p.accel_boost_sp.total_boost > 0.2
 
   def test_the_boost_steps_aside_for_the_curve_slowdown(self):
+    with OpenpilotPrefix():
+      self._boost_steps_aside_for_the_curve()
+
+  def _boost_steps_aside_for_the_curve(self):
     # HL-FIX(boost-curve-gate): cruising with the boost at its cap, then the plan shows a sharp bend (stock CurveSpeed's
     # 2.8 m/s2 trigger); the model's own curvature stays 0, so only the curve gate can take the boost away
     drive = Drive(new_planner(lights=False), v0=8.0, stop_at=None)
@@ -293,12 +304,15 @@ class TestPlannerIntegration(unittest.TestCase):
     boost = drive.p.accel_boost_sp
     assert boost.total_boost > 0.2, boost.total_boost
     drive.yaw = 3.0 / drive.v  # 3 m/s2 sideways ahead
+    cap = boost.boost
     prev = None
     for k in range(20):
       rec = drive.step()
       offset = drive.p.curve_speed.accel_offset
       e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
       assert offset < 0.0
+      if k == 0:
+        assert abs(boost.boost - (cap - 1.0 * DT)) < 1e-9, (cap, boost.boost)  # the release starts on the first offset frame
       if prev is not None:
         assert e2e <= prev + 1e-9, (k, e2e, prev)  # the request only goes down while the slowdown builds
       prev = e2e
@@ -309,6 +323,10 @@ class TestPlannerIntegration(unittest.TestCase):
     assert drive.p.curve_speed.accel_offset == 0.0 and boost.boost > 0.0  # past the bend: the boost builds back
 
   def test_the_boost_is_gone_before_stop_assist_acts(self):
+    with OpenpilotPrefix():
+      self._boost_gone_before_stop_assist()
+
+  def _boost_gone_before_stop_assist(self):
     # HL-FIX(boost-stop-gate): cruising with the boost at its cap (about 22 mph after 5 s), then a red light appears in the
     # plan 60 m ahead
     drive = Drive(new_planner(lights=True), v0=8.0, stop_at=None)
