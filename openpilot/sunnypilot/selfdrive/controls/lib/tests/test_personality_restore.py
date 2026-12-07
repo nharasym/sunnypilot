@@ -219,6 +219,23 @@ class TestAccelBoostRestore(unittest.TestCase):
       self.assertAlmostEqual(_settled(_sm(p, stop_at=150.0)), cap, places=6)               # beyond 100 m: not yet
       self.assertAlmostEqual(_settled(_sm(p, stop_at=40.0, v_floor=1.5)), cap, places=6)  # slowing to 1.5 m/s, not stopping
 
+  def test_no_boost_while_the_curve_slowdown_eases_off(self):
+    # HL-FIX(boost-curve-gate): comma's boost does the same; off, the boost cancelled up to 0.40 of the 0.5 ease-off
+    for p in PERSONALITIES:
+      boost = AccelBoostSP()
+      for _ in range(200):
+        boost.update(_sm(p), 0.0, 0.0)
+      prev, offset = None, 0.0
+      for _ in range(30):  # the stock CurveSpeed ramp: 0.5 m/s3 to -0.5
+        offset = max(offset - 0.5 * DT_MDL, -0.5)
+        out = boost.update(_sm(p), 0.0 + offset, offset)
+        if prev is not None:
+          self.assertLessEqual(out, prev + 1e-12)
+        prev = out
+      self.assertEqual(boost.boost, 0.0)
+      self.assertEqual(out, -0.5)  # the full ease-off, nothing taken back
+      self.assertAlmostEqual(boost.update(_sm(p), 0.0, 0.0), 0.2 * DT_MDL)  # past the bend: builds back from zero
+
   def test_light_model_braking_fades_the_boost(self):
     # the fade follows the model's own request: full at -0.2 and above, half at -0.45, none at -0.7 and below
     for p in PERSONALITIES:

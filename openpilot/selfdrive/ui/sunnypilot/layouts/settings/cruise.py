@@ -61,7 +61,8 @@ class CruiseLayout(Widget):
       title=tr("Acceleration Boost"),
       description=tr("Adds a small push on top of the driving model's acceleration: up to 0.40 m/s2 in Aggressive, 0.25 in Standard, " +
                      "0.10 in Relaxed. It fades out as the model brakes (none at 0.7 m/s2 of braking), when the model expects you to brake, " +
-                     "and in curves, and it stays off while the model plans a stop (a red light, a stop sign, a stopped car). " +
+                     "and in curves, and it stays off while the model plans a stop (a red light, a stop sign, a stopped car) " +
+                     "or while Curve Slowdown eases off before a sharp bend. " +
                      "Never goes past your set speed, and lead-car following still comes first. " +
                      "Off: openpilot's own boost instead (none in Relaxed)."),
       param="AccelBoostSP")
