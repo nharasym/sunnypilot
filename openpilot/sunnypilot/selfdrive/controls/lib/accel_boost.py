@@ -12,6 +12,7 @@ from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
 
 ACCEL_BOOST_MIN_SPEED = 1.0
 ACCEL_BOOST_MAX = (0.4, 0.25, 0.1)  # aggressive, standard, relaxed, m/s^2
@@ -72,6 +73,11 @@ class AccelBoostSP:
 
     want = max(float(np.interp(brake_probs[1], BRAKE_PROB, [1.0, 0.0])), float(np.interp(gas_probs[1], GAS_PROB, [0.0, 1.0])))
     want = 0.0 if model.action.shouldStop else want
+    # HL-FIX(boost-stop-gate): no boost while the model plans a stop (its plan drops below 1 m/s within 100 m: a red light,
+    # a stop sign, a stopped car), the owner's call 2026-12-07. comma's own boost closes there too (its plan gate). The
+    # boost releases at its normal rate and builds back once the plan clears. Without this the boost lifted the model's
+    # gentle early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
+    want = 0.0 if planned_stop(model.position.x, model.velocity.x) is not None else want
     want *= float(np.interp(abs(model.action.desiredCurvature) * sm['carState'].vEgo ** 2, CURVE_LAT_ACCEL, [1.0, 0.0]))
     target = want * get_boost_max(sm['selfdriveState'].personality)
     self.boost = float(np.clip(target, self.boost - ACCEL_BOOST_RELEASE * DT_MDL, self.boost + ACCEL_BOOST_BUILD * DT_MDL))
