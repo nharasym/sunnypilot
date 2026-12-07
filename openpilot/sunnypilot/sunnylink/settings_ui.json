@@ -2443,6 +2443,24 @@
           ]
         },
         {
+          "key": "CurveSlowdown",
+          "widget": "toggle",
+          "title": "Curve Slowdown",
+          "description": "When openpilot controls gas and brakes, it eases off gently (up to about 0.5 m/s2) before sharp curves and ramps it sees coming. Turn off to keep your speed into curves. With Smart Cruise Control Vision on, Vision handles curves instead and this setting has no effect. Default on.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            }
+          ]
+        },
+        {
           "key": "StopAssistLights",
           "widget": "toggle",
           "title": "Stop Assist: Lights and Crosswalks",

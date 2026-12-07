@@ -9,7 +9,10 @@ from openpilot.cereal import messaging, custom
 from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
-from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from openpilot.common.params import Params
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed, MAX_OFFSET_JERK
+from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
@@ -29,6 +32,25 @@ class NoCurveSpeed:
     return 0.0
 
 
+# HL-FEAT(curve-slowdown-toggle): the owner can switch off upstream's gentle curve slowdown (#39307, up to -0.5 m/s2
+# on the e2e candidate before sharp curves). Default ON = stock behaviour. Turning it off mid-curve eases the offset
+# back to zero at upstream's own offset jerk instead of stepping it away.
+CURVE_SLOWDOWN_PARAM = "CurveSlowdown"
+
+
+class CurveSlowdownOff(NoCurveSpeed):
+  def __init__(self, dt: float, accel_offset: float = 0.0):
+    self.dt = dt
+    self.accel_offset = min(0.0, float(accel_offset))
+
+  def reset(self):
+    self.accel_offset = 0.0
+
+  def update(self, model, roll) -> float:
+    self.accel_offset = min(0.0, self.accel_offset + MAX_OFFSET_JERK * self.dt)
+    return self.accel_offset
+
+
 class LongitudinalPlannerSP:
   dt: float
 
@@ -43,6 +65,9 @@ class LongitudinalPlannerSP:
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
+    self.curve_slowdown = True  # HL-FEAT(curve-slowdown-toggle)
+    self._curve_params = None
+    self._curve_frame = 0
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -77,13 +102,29 @@ class LongitudinalPlannerSP:
     self.output_v_target, self.output_a_target = targets[self.source]
     return self.output_v_target, self.output_a_target
 
+  def _read_curve_slowdown(self) -> None:
+    # HL-FEAT(curve-slowdown-toggle): same cadence as Smart Cruise Control's own settings
+    if self._curve_frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
+      if self._curve_params is None:
+        self._curve_params = Params()
+      value = self._curve_params.get(CURVE_SLOWDOWN_PARAM, return_default=True)
+      self.curve_slowdown = True if value is None else bool(value)
+    self._curve_frame += 1
+
   def _update_curve_speed(self) -> None:
     # with Smart Cruise Control vision on, curve slowdown is its job, not upstream's e2e curve offset
     scc_curves = self.scc.vision.enabled and self.openpilot_longitudinal
-    if scc_curves != isinstance(self.curve_speed, NoCurveSpeed):
-      self.curve_speed = NoCurveSpeed() if scc_curves else CurveSpeed(self.dt)
+    # HL-FEAT(curve-slowdown-toggle): otherwise the CurveSlowdown setting decides; off eases the offset out
+    curves_off = not scc_curves and not getattr(self, 'curve_slowdown', True)
+    want = NoCurveSpeed if scc_curves else (CurveSlowdownOff if curves_off else CurveSpeed)
+    if type(self.curve_speed) is not want:
+      if want is CurveSlowdownOff:
+        self.curve_speed = CurveSlowdownOff(self.dt, getattr(self.curve_speed, 'accel_offset', 0.0))
+      else:
+        self.curve_speed = NoCurveSpeed() if want is NoCurveSpeed else CurveSpeed(self.dt)
 
   def update(self, sm: messaging.SubMaster) -> None:
+    self._read_curve_slowdown()
     self._update_curve_speed()
 
     self.events_sp.clear()
