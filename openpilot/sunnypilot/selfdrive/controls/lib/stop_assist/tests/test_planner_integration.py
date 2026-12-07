@@ -19,6 +19,8 @@ import sys
 import types
 import unittest
 
+from unittest.mock import patch
+
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
@@ -26,8 +28,10 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from openpilot.selfdrive.modeld.constants import index_function
+from openpilot.sunnypilot.selfdrive.controls.lib import accel_boost as sp_accel_boost
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   FakeParams, T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop, quiet_faults,
 )
@@ -347,6 +351,45 @@ class TestPlannerIntegration(unittest.TestCase):
     acting = [r for r in drive.log[n0:] if r['state'] in (State.APPROACH, State.FINAL, State.HOLD)]
     assert acting and all(drive.log.index(r) >= zero_from for r in acting)  # Stop Assist only ever acted with no boost left
     assert boost.boost == 0.0 and boost.total_boost == 0.0
+
+  def test_the_boost_is_gone_before_a_far_light_is_in_the_plan(self):
+    with OpenpilotPrefix():
+      self._boost_gone_before_the_stop_is_in_the_plan()
+
+  def _far_light(self, plan_gate: bool):
+    """Cruise with the boost at its cap (about 12.6 m/s after 5 s), then a red light 120 m ahead: the model's plan eases
+    toward it (about 3 m/s below the car's speed on average) but ends near 6 m/s, so for the next ~6 s the stop lies
+    beyond the 10 s plan. Returns per frame after the light: (boost, the plan holds a stop), until the stop is in it."""
+    drive = Drive(new_planner(lights=True), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    assert abs(boost.boost - 0.4) < 1e-9 and boost.total_boost > 0.2, (boost.boost, boost.total_boost)
+    models, update = [], drive.p.update
+    drive.p.update = lambda sm: (models.append(sm['modelV2']), update(sm))
+    drive.stop_at = drive.x + 120.0
+    out = []
+    with patch.object(sp_accel_boost, "PLAN_SLOW_GATE", sp_accel_boost.PLAN_SLOW_GATE if plan_gate else -math.inf):
+      for _ in range(400):
+        drive.step()
+        in_plan = planned_stop(models[-1].position.x, models[-1].velocity.x) is not None
+        out.append((boost.boost, in_plan))
+        if in_plan:
+          return out
+    raise AssertionError("the stop never entered the plan")
+
+  def _boost_gone_before_the_stop_is_in_the_plan(self):
+    # HL-FIX(boost-plan-gate), r73 final review BG-1: the stop gate sees the light only once the 10 s plan reaches it;
+    # the plan gate takes the boost away while the light is still beyond the plan
+    gated = self._far_light(plan_gate=True)
+    gone = next(k for k, (b, _) in enumerate(gated) if b == 0.0)
+    assert not any(in_plan for _, in_plan in gated[:gone + 1])  # only the plan gate could have acted
+    assert gone <= math.ceil(0.4 / DT) + 3, gone  # the 0.3 s filter crosses -1.0 m/s, then the 1.0 m/s3 release
+    assert all(b == 0.0 for b, _ in gated[gone:]), gated[gone:]  # and it stays off until the stop is in the plan
+    assert len(gated) - gone > 100, (gone, len(gated))  # 5 s and more before the stop gate could see the light
+    # without the plan gate the boost is still at its cap there, and still lifts the easing when the stop enters the plan
+    ungated = self._far_light(plan_gate=False)
+    assert ungated[gone][0] == 0.4 and ungated[-1][0] > 0.3, (ungated[gone], ungated[-1])
 
   def test_setting_off_is_bit_identical_to_no_hook(self):
     off, ref = new_planner(lights=False), new_planner(lights=False)

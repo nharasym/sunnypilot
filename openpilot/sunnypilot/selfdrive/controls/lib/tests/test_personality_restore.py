@@ -27,8 +27,10 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, get_accel_b
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.selfdrived import events as events_mod
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_MAX, AccelBoostSP, get_boost_max
+from openpilot.sunnypilot.selfdrive.controls.lib import accel_boost as sp_accel_boost
+from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_MAX, AccelBoostSP, get_boost_max, plan_ahead
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import Priority
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 6))
@@ -94,9 +96,12 @@ class FakeParams:
     return self.on
 
 
+T_PLAN = [float(x) for x in ModelConstants.T_IDXS]  # the plan's times, position.t (the plan gate reads t[-1] = 10 s)
+
+
 def _plan(v_ego, stop_at=None, v_floor=0.0):
   """The model's 10 s plan: hold v_ego, or brake evenly to v_floor at stop_at metres (0 = a planned stop)."""
-  t = [float(x) for x in ModelConstants.T_IDXS]
+  t = T_PLAN
   if stop_at is None:
     return [v_ego * k for k in t], [v_ego] * len(t)
   a = (v_ego ** 2 - v_floor ** 2) / (2.0 * stop_at)
@@ -106,15 +111,30 @@ def _plan(v_ego, stop_at=None, v_floor=0.0):
   return x, v
 
 
+def _easing(v_ego, behind):
+  """A plan that eases evenly over all 10 s, so its average speed runs `behind` m/s below v_ego (comma's plan_ahead is
+  -behind) and it ends well above a stop: only the plan gate can see it."""
+  a = behind / (0.5 * T_PLAN[-1])
+  return [v_ego * k - 0.5 * a * k * k for k in T_PLAN], [v_ego - a * k for k in T_PLAN]
+
+
 def _sm(personality=Personality.standard, enabled=True, brake_prob=0.05, gas_prob=0.3, v_ego=30.0, should_stop=False, lat_accel=0.0,
-        stop_at=None, v_floor=0.0):
+        stop_at=None, v_floor=0.0, plan=None, t=None):
+  """plan: (x, v) instead of _plan's; t: the plan's times instead of T_PLAN."""
   meta = SimpleNamespace(disengagePredictions=SimpleNamespace(brakePressProbs=[0.0, brake_prob, 0.0, 0.0, 0.0, 0.0],
                                                               gasPressProbs=[0.0, gas_prob, 0.0, 0.0, 0.0, 0.0]))
   action = SimpleNamespace(shouldStop=should_stop, desiredCurvature=lat_accel / v_ego ** 2)
-  x, v = _plan(v_ego if math.isfinite(v_ego) else 30.0, stop_at, v_floor)
-  model = SimpleNamespace(meta=meta, action=action, position=SimpleNamespace(x=x), velocity=SimpleNamespace(x=v))
+  x, v = plan if plan is not None else _plan(v_ego if math.isfinite(v_ego) else 30.0, stop_at, v_floor)
+  model = SimpleNamespace(meta=meta, action=action, position=SimpleNamespace(x=x, t=T_PLAN if t is None else t),
+                          velocity=SimpleNamespace(x=v))
   return {'modelV2': model, 'carState': SimpleNamespace(vEgo=v_ego),
           'selfdriveState': SimpleNamespace(enabled=enabled, personality=personality)}
+
+
+def _no_plan_gate():
+  """HL-FIX(boost-plan-gate) off (no plan_ahead is below -inf): what a test that pins another gate on its own needs,
+  since the plan gate now also closes for most of the plans those tests use."""
+  return patch.object(sp_accel_boost, "PLAN_SLOW_GATE", -math.inf)
 
 
 def _settled(sm, e2e=0.0, frames=200):
@@ -191,10 +211,22 @@ class TestAccelBoostRestore(unittest.TestCase):
 
   def test_no_boost_while_the_model_plans_a_stop(self):
     # HL-FIX(boost-stop-gate): the owner's call 2026-12-07, "a bad idea to add boost when we want to stop"
-    # (speed, stop distance) pairs the model's 10 s plan can reach: 67 mph up to 99 m, 22 mph up to 45 m
+    # (speed, stop distance) pairs the model's 10 s plan can reach: 67 mph up to 99 m, 22 mph up to 45 m.
+    # HL-FIX(boost-plan-gate) closes for every one of these plans too, so the stop gate is pinned with it off as well.
     for p in PERSONALITIES:
       for v_ego, stop_at in ((30.0, 5.0), (30.0, 30.0), (30.0, 99.0), (10.0, 5.0), (10.0, 30.0), (10.0, 45.0)):
         self.assertEqual(_settled(_sm(p, v_ego=v_ego, stop_at=stop_at)), 0.0, (p, v_ego, stop_at))
+        with _no_plan_gate():
+          self.assertEqual(_settled(_sm(p, v_ego=v_ego, stop_at=stop_at)), 0.0, (p, v_ego, stop_at))
+
+  def test_a_slow_stop_is_the_stop_gates_alone(self):
+    # a stop planned 7 m ahead at 1.6 m/s: the plan's average speed stays within 1 m/s of the car's (0.7 against 1.6),
+    # so the plan gate stays open and only the stop gate takes the boost away (0.6 of the cap at this speed otherwise)
+    for p in PERSONALITIES:
+      sm = _sm(p, v_ego=1.6, stop_at=7.0)
+      self.assertIsNotNone(planned_stop(sm['modelV2'].position.x, sm['modelV2'].velocity.x))
+      self.assertGreaterEqual(plan_ahead(sm['modelV2'].position, 1.6), -1.0)
+      self.assertEqual(_settled(sm), 0.0, p)
 
   def test_a_stop_ahead_releases_the_boost_at_one_m_per_s3(self):
     boost = AccelBoostSP()
@@ -207,17 +239,147 @@ class TestAccelBoostRestore(unittest.TestCase):
     self.assertEqual(outs[-1], 0.0)  # 0.4 s from the cap to nothing
 
   def test_the_boost_builds_back_once_the_stop_clears(self):
+    # the stop gate reopens on the first clear frame (pinned with the plan gate off: this test's original meaning)
+    with _no_plan_gate():
+      boost = AccelBoostSP()
+      for _ in range(100):
+        boost.update(_sm(Personality.standard, stop_at=40.0), 0.0, 0.0)
+      self.assertEqual(boost.boost, 0.0)
+      self.assertAlmostEqual(boost.update(_sm(Personality.standard), 0.0, 0.0), 0.2 * DT_MDL)  # the light turned green
+    # changed by HL-FIX(boost-plan-gate): this plan ran 26 m/s below the car (40 m in 10 s at 30 m/s), and the 0.3 s
+    # filter takes 22 frames to follow it back above -1.0 m/s (26 * (6/7)^21 = 1.02, 26 * (6/7)^22 = 0.88), so the
+    # boost now starts its 0.2 m/s3 build from zero 1.1 s after the plan clears
     boost = AccelBoostSP()
     for _ in range(100):
       boost.update(_sm(Personality.standard, stop_at=40.0), 0.0, 0.0)
-    self.assertEqual(boost.boost, 0.0)
-    self.assertAlmostEqual(boost.update(_sm(Personality.standard), 0.0, 0.0), 0.2 * DT_MDL)  # the light turned green
+    outs = [boost.update(_sm(Personality.standard), 0.0, 0.0) for _ in range(23)]
+    np.testing.assert_allclose(outs, [0.0] * 21 + [0.2 * DT_MDL, 0.4 * DT_MDL], atol=1e-12)
 
-  def test_slowing_or_far_stops_keep_the_boost(self):
+  def test_slowing_or_far_stops_keep_the_boost_from_the_stop_gate(self):
+    # the stop gate's own limits (100 m, below 1 m/s), pinned with the plan gate off: this test's original meaning
+    with _no_plan_gate():
+      for p in PERSONALITIES:
+        cap = get_boost_max(p)
+        self.assertAlmostEqual(_settled(_sm(p, stop_at=150.0)), cap, places=6)               # beyond 100 m: not yet
+        self.assertAlmostEqual(_settled(_sm(p, stop_at=40.0, v_floor=1.5)), cap, places=6)  # slowing to 1.5 m/s, not stopping
+    # changed by HL-FIX(boost-plan-gate): both plans run far below the car's 30 m/s (15 and 24.9 m/s behind on average),
+    # so the plan gate now takes the boost away from them; that is the gate's purpose (r73 final review BG-1)
+    for p in PERSONALITIES:
+      self.assertEqual(_settled(_sm(p, stop_at=150.0)), 0.0, p)
+      self.assertEqual(_settled(_sm(p, stop_at=40.0, v_floor=1.5)), 0.0, p)
+
+  # HL-FIX(boost-plan-gate): (a)-(f) of the plan gate. SLOWING = the model eases from 13 to 6 m/s over 60 m and holds 6:
+  # no stop anywhere in the plan, so only the plan gate can see it (plan_ahead -4.79 m/s)
+  SLOWING = _plan(13.0, stop_at=60.0, v_floor=6.0)
+
+  def _cruising(self, p, frames=200):
+    boost = AccelBoostSP()
+    for _ in range(frames):
+      boost.update(_sm(p, v_ego=13.0), 0.0, 0.0)
+    self.assertAlmostEqual(boost.boost, get_boost_max(p))
+    return boost
+
+  def _slowing(self, p, **kw):
+    return _sm(p, v_ego=13.0, plan=self.SLOWING, **kw)
+
+  def test_the_slowing_plan_has_no_stop(self):
+    self.assertIsNone(planned_stop(*self.SLOWING))
+    self.assertAlmostEqual(plan_ahead(SimpleNamespace(x=self.SLOWING[0], t=T_PLAN), 13.0), -4.789, places=3)
+
+  def test_a_planned_slowdown_releases_the_boost_at_one_m_per_s3(self):
+    # (a) the filter crosses -1.0 m/s on the second frame (0.68, then 1.27 m/s behind); from there the normal release
     for p in PERSONALITIES:
       cap = get_boost_max(p)
-      self.assertAlmostEqual(_settled(_sm(p, stop_at=150.0)), cap, places=6)               # beyond 100 m: not yet
-      self.assertAlmostEqual(_settled(_sm(p, stop_at=40.0, v_floor=1.5)), cap, places=6)  # slowing to 1.5 m/s, not stopping
+      boost = self._cruising(p)
+      outs = [boost.update(self._slowing(p), 0.0, 0.0) for _ in range(12)]
+      np.testing.assert_allclose(outs, [cap] + [max(cap - 1.0 * DT_MDL * k, 0.0) for k in range(1, 12)], atol=1e-9)
+      for _ in range(200):
+        self.assertEqual(boost.update(self._slowing(p), 0.0, 0.0), 0.0)  # and stays off while the plan stays slow
+
+  def test_a_plan_just_below_the_current_speed_keeps_the_full_boost(self):
+    # (b) the threshold is -1.0 m/s: 0.5 or 0.99 m/s behind keeps the cap, 1.01 m/s behind takes it away
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      for behind in (0.5, 0.99):
+        self.assertAlmostEqual(_settled(_sm(p, v_ego=13.0, plan=_easing(13.0, behind))), cap, places=9, msg=(p, behind))
+      self.assertEqual(_settled(_sm(p, v_ego=13.0, plan=_easing(13.0, 1.01))), 0.0, p)
+
+  def test_a_short_dip_in_the_plan_keeps_the_boost(self):
+    # (c) comma's 0.3 s filter: a 1, 2 or 3 frame dip that would close an unfiltered gate leaves the boost untouched,
+    # while the same 2 m/s dip held closes the gate on its 5th frame (2 * (1 - (6/7)^5) = 1.07)
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      for frames, behind in ((1, 5.0), (2, 3.0), (3, 2.0)):
+        boost = self._cruising(p)
+        dip = [boost.update(_sm(p, v_ego=13.0, plan=_easing(13.0, behind)), 0.0, 0.0) for _ in range(frames)]
+        after = [boost.update(_sm(p, v_ego=13.0), 0.0, 0.0) for _ in range(40)]
+        np.testing.assert_allclose(dip + after, cap, atol=1e-12, err_msg=f"{p} {frames} {behind}")
+      boost = self._cruising(p)
+      held = [boost.update(_sm(p, v_ego=13.0, plan=_easing(13.0, 2.0)), 0.0, 0.0) for _ in range(6)]
+      np.testing.assert_allclose(held, [cap] * 4 + [cap - 1.0 * DT_MDL, max(cap - 2.0 * DT_MDL, 0.0)], atol=1e-9)
+
+  def test_the_boost_builds_back_once_the_slowdown_clears(self):
+    # (d) the filter follows the clear plan back above -1.0 m/s in 11 frames (4.79 * (6/7)^11 = 0.88), then the boost
+    # builds from zero at the normal 0.2 m/s3 up to the cap
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      boost = self._cruising(p)
+      for _ in range(100):
+        boost.update(self._slowing(p), 0.0, 0.0)
+      self.assertEqual(boost.boost, 0.0)
+      outs = [boost.update(_sm(p, v_ego=13.0), 0.0, 0.0) for _ in range(60)]
+      np.testing.assert_allclose(outs, [0.0] * 10 + [min(0.2 * DT_MDL * k, cap) for k in range(1, 51)], atol=1e-9)
+
+  def test_a_disengage_forgets_the_slowdown(self):
+    # (e) the filter's history goes with the boost: after a disengage (or a planner reset, or a toggle change) a clear
+    # road builds at once instead of waiting 0.5 s for an old slowdown to fade, and a slowdown gets nothing instead of a
+    # frame of boost from an old clear road
+    def disengage(boost, p):
+      boost.update(_sm(p, v_ego=13.0, enabled=False), 0.0, 0.0)
+
+    def reset(boost, p):
+      boost.reset()  # the stock planner's, while long control is off
+
+    def toggle(boost, p):
+      boost.params = FakeParams(not boost.enabled)
+      while not boost.update_params():
+        pass
+
+    for name, clear in (("disengage", disengage), ("reset", reset), ("toggle", toggle)):
+      for p in PERSONALITIES:
+        boost = self._cruising(p)
+        for _ in range(100):
+          boost.update(self._slowing(p), 0.0, 0.0)
+        clear(boost, p)
+        self.assertAlmostEqual(boost.update(_sm(p, v_ego=13.0), 0.0, 0.0), 0.2 * DT_MDL, msg=(name, p))
+        boost = self._cruising(p)
+        clear(boost, p)
+        self.assertEqual(boost.update(self._slowing(p), 0.0, 0.0), 0.0, (name, p))
+
+  def test_a_bad_plan_end_never_sticks(self):
+    # (f) a non-finite plan end, or one with no positive time, zeroes the boost for that frame and never enters the
+    # filter: on a clear road the next good frame builds from zero and the cap comes back; in a slowdown the gate stays
+    # shut (a NaN or inf held in the filter would open it for good; a 0 time would raise in plannerd)
+    nan, inf = float("nan"), float("inf")
+    flat_x, flat_v = _plan(13.0)
+    bad_ends = {"x nan": (nan, 10.0), "x inf": (inf, 10.0), "x -inf": (-inf, 10.0), "t nan": (130.0, nan), "t inf": (130.0, inf),
+                "t zero": (130.0, 0.0), "t negative": (130.0, -10.0), "t tiny": (130.0, 5e-324)}
+    for name, (x_end, t_end) in bad_ends.items():
+      bad = (flat_x[:-1] + [x_end], flat_v)
+      for p in PERSONALITIES:
+        cap = get_boost_max(p)
+        boost = self._cruising(p)
+        self.assertEqual(boost.update(_sm(p, v_ego=13.0, plan=bad, t=T_PLAN[:-1] + [t_end]), 0.0, 0.0), 0.0, (name, p))
+        self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0), (name, p))
+        self.assertTrue(math.isfinite(boost.plan_ahead_filter.x), (name, p))
+        outs = [boost.update(_sm(p, v_ego=13.0), 0.0, 0.0) for _ in range(60)]
+        np.testing.assert_allclose(outs, [min(0.2 * DT_MDL * k, cap) for k in range(1, 61)], atol=1e-9, err_msg=f"{name} {p}")
+        boost = AccelBoostSP()
+        for _ in range(100):
+          boost.update(self._slowing(p), 0.0, 0.0)
+        boost.update(_sm(p, v_ego=13.0, plan=bad, t=T_PLAN[:-1] + [t_end]), 0.0, 0.0)
+        for _ in range(100):
+          self.assertEqual(boost.update(self._slowing(p), 0.0, 0.0), 0.0, (name, p))
 
   def test_no_boost_while_the_curve_slowdown_eases_off(self):
     # HL-FIX(boost-curve-gate): comma's boost does the same; off, the boost cancelled up to 0.40 of the 0.5 ease-off
