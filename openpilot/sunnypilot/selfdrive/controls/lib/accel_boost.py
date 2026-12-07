@@ -4,6 +4,8 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
+
 import numpy as np
 
 from openpilot.cereal import log
@@ -57,6 +59,14 @@ class AccelBoostSP:
     brake_probs = model.meta.disengagePredictions.brakePressProbs
     gas_probs = model.meta.disengagePredictions.gasPressProbs
     if not sm['selfdriveState'].enabled or len(brake_probs) < 2 or len(gas_probs) < 2:
+      self.boost = self.total_boost = 0.0
+      return output_a_target_e2e
+
+    # HL-FIX(accel-boost-nan): one non-finite model or car value used to stick in self.boost, and with it the e2e
+    # candidate, until the next disengage: the planner's min() then never picks e2e, so the model's own braking was
+    # ignored. Zero the boost and leave the request unchanged.
+    inputs = (brake_probs[1], gas_probs[1], model.action.desiredCurvature, sm['carState'].vEgo, output_a_target_e2e)
+    if not all(math.isfinite(float(x)) for x in inputs):
       self.boost = self.total_boost = 0.0
       return output_a_target_e2e
 
