@@ -13,6 +13,7 @@ See the LICENSE.md file in the root directory for more details.
 # carries the model's brake/gas press probabilities, so the boost is live in these runs (it never was before: the empty
 # disengagePredictions sent it down its early return, and the Mac Params stub read both settings as off).
 import importlib
+import math
 import random
 import sys
 import types
@@ -279,8 +280,30 @@ class TestPlannerIntegration(unittest.TestCase):
       rec = drive.step()
     assert drive.p.accel_boost is drive.p.accel_boost_sp
     e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
-    assert e2e > 0.8 + 0.2, e2e  # the model asks 0.8; Standard's boost adds up to 0.25 on top
+    assert e2e > 0.8 + 0.2, e2e  # the model asks 0.8; the boost adds its cap on top (Aggressive 0.4: capnp's default personality)
     assert drive.p.accel_boost_sp.total_boost > 0.2
+
+  def test_the_boost_is_gone_before_stop_assist_acts(self):
+    # HL-FIX(boost-stop-gate): cruising with the boost at its cap (about 22 mph after 5 s), then a red light appears in the
+    # plan 60 m ahead
+    drive = Drive(new_planner(lights=True), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    cap = boost.boost
+    assert cap > 0.2 and boost.total_boost > 0.2, (cap, boost.total_boost)
+    drive.stop_at = drive.x + 60.0
+    n0, frames = len(drive.log), 0
+    while boost.boost > 0.0:
+      drive.step()
+      frames += 1
+      assert frames <= math.ceil(cap / DT) + 1, boost.boost  # released at 1.0 m/s3 from the first frame with the stop
+    assert drive.p.stop_assist.state not in (State.APPROACH, State.FINAL, State.HOLD)
+    zero_from = len(drive.log)
+    drive.until(State.HOLD)
+    acting = [r for r in drive.log[n0:] if r['state'] in (State.APPROACH, State.FINAL, State.HOLD)]
+    assert acting and all(drive.log.index(r) >= zero_from for r in acting)  # Stop Assist only ever acted with no boost left
+    assert boost.boost == 0.0 and boost.total_boost == 0.0
 
   def test_setting_off_is_bit_identical_to_no_hook(self):
     off, ref = new_planner(lights=False), new_planner(lights=False)

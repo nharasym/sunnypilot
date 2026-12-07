@@ -18,10 +18,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+
 from openpilot.cereal import log
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.realtime import DT_CTRL, DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, get_accel_boost
+from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.selfdrived import events as events_mod
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_MAX, AccelBoostSP, get_boost_max
@@ -91,11 +94,26 @@ class FakeParams:
     return self.on
 
 
-def _sm(personality=Personality.standard, enabled=True, brake_prob=0.05, gas_prob=0.3, v_ego=30.0, should_stop=False, lat_accel=0.0):
+def _plan(v_ego, stop_at=None, v_floor=0.0):
+  """The model's 10 s plan: hold v_ego, or brake evenly to v_floor at stop_at metres (0 = a planned stop)."""
+  t = [float(x) for x in ModelConstants.T_IDXS]
+  if stop_at is None:
+    return [v_ego * k for k in t], [v_ego] * len(t)
+  a = (v_ego ** 2 - v_floor ** 2) / (2.0 * stop_at)
+  t_end = (v_ego - v_floor) / a
+  v = [max(v_ego - a * k, v_floor) for k in t]
+  x = [v_ego * min(k, t_end) - 0.5 * a * min(k, t_end) ** 2 + v_floor * max(k - t_end, 0.0) for k in t]
+  return x, v
+
+
+def _sm(personality=Personality.standard, enabled=True, brake_prob=0.05, gas_prob=0.3, v_ego=30.0, should_stop=False, lat_accel=0.0,
+        stop_at=None, v_floor=0.0):
   meta = SimpleNamespace(disengagePredictions=SimpleNamespace(brakePressProbs=[0.0, brake_prob, 0.0, 0.0, 0.0, 0.0],
                                                               gasPressProbs=[0.0, gas_prob, 0.0, 0.0, 0.0, 0.0]))
   action = SimpleNamespace(shouldStop=should_stop, desiredCurvature=lat_accel / v_ego ** 2)
-  return {'modelV2': SimpleNamespace(meta=meta, action=action), 'carState': SimpleNamespace(vEgo=v_ego),
+  x, v = _plan(v_ego if math.isfinite(v_ego) else 30.0, stop_at, v_floor)
+  model = SimpleNamespace(meta=meta, action=action, position=SimpleNamespace(x=x), velocity=SimpleNamespace(x=v))
+  return {'modelV2': model, 'carState': SimpleNamespace(vEgo=v_ego),
           'selfdriveState': SimpleNamespace(enabled=enabled, personality=personality)}
 
 
@@ -147,7 +165,8 @@ class TestAccelBoostRestore(unittest.TestCase):
     for p in PERSONALITIES:
       self.assertEqual(_settled(_sm(p), e2e=-0.7), -0.7)                 # the model is braking: nothing added
       self.assertEqual(_settled(_sm(p), e2e=-1.5), -1.5)
-      self.assertEqual(_settled(_sm(p, should_stop=True), e2e=0.0), 0.0)  # the model plans a stop
+      self.assertEqual(_settled(_sm(p, should_stop=True), e2e=0.0), 0.0)  # the model says stop
+      self.assertEqual(_settled(_sm(p, stop_at=50.0), e2e=0.0), 0.0)     # the model plans a stop ahead
       self.assertEqual(_settled(_sm(p, brake_prob=0.5), e2e=0.0), 0.0)    # the model expects a brake press
       self.assertEqual(_settled(_sm(p, lat_accel=2.5), e2e=0.0), 0.0)     # in a curve
       self.assertEqual(_settled(_sm(p, enabled=False), e2e=0.0), 0.0)     # not engaged
@@ -169,6 +188,36 @@ class TestAccelBoostRestore(unittest.TestCase):
     boost.reset()
     self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0))
     self.assertAlmostEqual(boost.update(sm, 0.0, 0.0), 0.2 * DT_MDL)
+
+  def test_no_boost_while_the_model_plans_a_stop(self):
+    # HL-FIX(boost-stop-gate): the owner's call 2026-12-07, "a bad idea to add boost when we want to stop"
+    # (speed, stop distance) pairs the model's 10 s plan can reach: 67 mph up to 99 m, 22 mph up to 45 m
+    for p in PERSONALITIES:
+      for v_ego, stop_at in ((30.0, 5.0), (30.0, 30.0), (30.0, 99.0), (10.0, 5.0), (10.0, 30.0), (10.0, 45.0)):
+        self.assertEqual(_settled(_sm(p, v_ego=v_ego, stop_at=stop_at)), 0.0, (p, v_ego, stop_at))
+
+  def test_a_stop_ahead_releases_the_boost_at_one_m_per_s3(self):
+    boost = AccelBoostSP()
+    for _ in range(200):
+      boost.update(_sm(Personality.aggressive), 0.0, 0.0)
+    self.assertAlmostEqual(boost.boost, 0.4)
+    outs = [boost.update(_sm(Personality.aggressive, stop_at=60.0), 0.0, 0.0) for _ in range(12)]
+    expected = [max(0.4 - 1.0 * DT_MDL * (k + 1), 0.0) for k in range(12)]
+    np.testing.assert_allclose(outs, expected, atol=1e-9)
+    self.assertEqual(outs[-1], 0.0)  # 0.4 s from the cap to nothing
+
+  def test_the_boost_builds_back_once_the_stop_clears(self):
+    boost = AccelBoostSP()
+    for _ in range(100):
+      boost.update(_sm(Personality.standard, stop_at=40.0), 0.0, 0.0)
+    self.assertEqual(boost.boost, 0.0)
+    self.assertAlmostEqual(boost.update(_sm(Personality.standard), 0.0, 0.0), 0.2 * DT_MDL)  # the light turned green
+
+  def test_slowing_or_far_stops_keep_the_boost(self):
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      self.assertAlmostEqual(_settled(_sm(p, stop_at=150.0)), cap, places=6)               # beyond 100 m: not yet
+      self.assertAlmostEqual(_settled(_sm(p, stop_at=40.0, v_floor=1.5)), cap, places=6)  # slowing to 1.5 m/s, not stopping
 
   def test_light_model_braking_fades_the_boost(self):
     # the fade follows the model's own request: full at -0.2 and above, half at -0.45, none at -0.7 and below
