@@ -115,5 +115,6 @@ class TestLatControlTorqueExt(OpenpilotTestCase):
       one_degree = -VM.calc_curvature(math.radians(1.0), 2.0, 0.0)
       output_torque, _, _ = _run_update(controller, VM, v_ego=2.0, desired_curvature=one_degree)
       assert controller.extension._nnlc_enabled or controller.extension._jerk_aware_enabled
-      assert controller.extension._pid is not controller.pid
+      # HL-FIX(ljtc-speed-gain): LJTC without NNLC shares the base PID again (test_ljtc_speed_gain.py); NNLC keeps its own
+      assert (controller.extension._pid is not controller.pid) == bool(kwargs.get("nnlc")), kwargs
       assert abs(output_torque) < 0.3, kwargs
