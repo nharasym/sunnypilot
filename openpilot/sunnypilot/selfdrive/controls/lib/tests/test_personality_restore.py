@@ -3,11 +3,12 @@ HL-FEAT(accel-boost-restore) + HL-FEAT(relaxed-follow) + HL-FEAT(personality-ale
 this fork keeps after upstream removed or changed them in the 2026-11 sync:
   - sunnypilot's Acceleration Boost and its AccelBoostSP toggle (removed by sunnypilot #2124),
   - Relaxed following at 1.75 s (comma #39440 made it 1.45 s, the same as Standard),
-  - the "Following Distance: <name>" alert on the comma four (comma #39327 blanked it there).
+  - the "Following Distance: <name>" alert on the comma four (comma #39327 blanked it there),
+and HL-FIX(personality-flicker), comma #39566 taken early: a press must not flip back for a params-thread tick.
 Plain unittest, no pytest fixtures and no acados import, so it runs on the Mac and through the on-device gate.
 """
 import ast
-import importlib
+import importlib.util
 import inspect
 import json
 import os
@@ -21,7 +22,6 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, get_accel_boost
 from openpilot.selfdrive.selfdrived import events as events_mod
-from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_MAX, AccelBoostSP, get_boost_max
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -45,6 +45,39 @@ def _t_follow():
   ns = {"log": log}
   exec(compile(ast.Module(body=[fn], type_ignores=[]), "long_mpc.get_T_FOLLOW", "exec"), ns)
   return ns["get_T_FOLLOW"]
+
+
+def _params_thread():
+  """SelfdriveD.params_thread compiled from the selfdrived.py source: importing selfdrived pulls in camera IPC."""
+  tree = ast.parse(_read("openpilot", "selfdrive", "selfdrived", "selfdrived.py"))
+  cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "SelfdriveD")
+  fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "params_thread")
+  ns = {"time": SimpleNamespace(sleep=lambda _s: None)}
+  exec(compile(ast.Module(body=[fn], type_ignores=[]), "selfdrived.params_thread", "exec"), ns)
+  return ns["params_thread"]
+
+
+class OnePass:
+  """An event that lets the params thread's loop run exactly once."""
+  def __init__(self):
+    self.checks = 0
+
+  def is_set(self):
+    self.checks += 1
+    return self.checks > 1
+
+
+class StoredParams:
+  """The params store as the thread sees it: LongitudinalPersonality is whatever has landed on disk so far."""
+  def __init__(self, personality):
+    self.personality = personality
+
+  def get(self, key, return_default=False):
+    assert key == "LongitudinalPersonality", key
+    return self.personality
+
+  def get_bool(self, key):
+    return False
 
 
 class FakeParams:
@@ -189,35 +222,83 @@ class TestRelaxedFollow(unittest.TestCase):
     self.assertNotIn("same distance as Standard", _read("openpilot", "selfdrive", "ui", "mici", "layouts", "settings", "driving.py"))
 
 
+def _events_as(device_type):
+  """A private copy of events.py imported as if on `device_type` (the comma-four table is applied at import time
+  behind HARDWARE.get_device_type()). Reloading the shared module instead left later tests in the same process with
+  two sets of alert classes (3 state-machine tests failed after this class)."""
+  spec = importlib.util.spec_from_file_location(f"_events_{device_type}_copy", inspect.getsourcefile(events_mod))
+  mod = importlib.util.module_from_spec(spec)
+  with patch.object(HARDWARE, "get_device_type", return_value=device_type):
+    spec.loader.exec_module(mod)
+  return mod
+
+
 class TestPersonalityAlert(unittest.TestCase):
   def _alert(self, mod, personality):
     entry = mod.EVENTS[mod.EventName.personalityChanged]
-    self.assertIn(ET.WARNING, entry)
+    self.assertIn(mod.ET.WARNING, entry)
     # selfdrived passes the personality's name (LONGITUDINAL_PERSONALITY_MAP), not the raw enum value
-    return entry[ET.WARNING](None, None, None, False, 0, LONGITUDINAL_PERSONALITY_MAP[int(personality)])
+    return entry[mod.ET.WARNING](None, None, None, False, 0, LONGITUDINAL_PERSONALITY_MAP[int(personality)])
 
   def test_comma_four_shows_the_name(self):
-    # the comma-four alert table is applied at import time behind HARDWARE.get_device_type()
-    with patch.object(HARDWARE, "get_device_type", return_value="mici"):
-      mod = importlib.reload(events_mod)
-    try:
-      for personality, name in ((Personality.aggressive, "Aggressive"), (Personality.standard, "Standard"), (Personality.relaxed, "Relaxed")):
-        alert = self._alert(mod, personality)
-        self.assertEqual(alert.alert_text_1, "Following Distance: " + name)
-        self.assertGreater(alert.duration, 1.0)
-    finally:
-      importlib.reload(events_mod)
+    mod = _events_as("mici")
+    for personality, name in ((Personality.aggressive, "Aggressive"), (Personality.standard, "Standard"), (Personality.relaxed, "Relaxed")):
+      alert = self._alert(mod, personality)
+      self.assertEqual(alert.alert_text_1, "Following Distance: " + name)
+      self.assertGreater(alert.duration, 1.0)
 
   def test_other_devices_unchanged(self):
-    with patch.object(HARDWARE, "get_device_type", return_value="tici"):
-      mod = importlib.reload(events_mod)
-    try:
-      self.assertEqual(self._alert(mod, Personality.relaxed).alert_text_1, "Following Distance: Relaxed")
-    finally:
-      importlib.reload(events_mod)
+    self.assertEqual(self._alert(_events_as("tici"), Personality.relaxed).alert_text_1, "Following Distance: Relaxed")
+
+  def test_shared_events_module_untouched(self):
+    before = events_mod.EVENTS
+    _events_as("mici")
+    self.assertIs(events_mod.EVENTS, before)
 
   def test_no_blank_override_left_in_the_source(self):
     self.assertNotRegex(_read("openpilot", "selfdrive", "selfdrived", "events.py"), r"EventName\.personalityChanged:\s*\{\s*\}")
+
+
+class TestPersonalityFlicker(unittest.TestCase):
+  """The button saves without waiting (Params.put block=False) and the params thread re-reads every 0.1 s. Before the
+  fix a re-read that landed before the save set the personality back to the old value for a tick (r72 logs: 7 presses
+  looked like 21 changes), and r73's restored alert reads that value."""
+  def setUp(self):
+    self.thread = _params_thread()
+    self.sd = SimpleNamespace(params=StoredParams(Personality.relaxed), mads=SimpleNamespace(read_params=lambda: None),
+                              personality=Personality.relaxed, _personality_param=Personality.relaxed)
+
+  def _tick(self):
+    self.thread(self.sd, OnePass())
+
+  def _press(self):
+    # what selfdrived's button handler does: decrement now, save without waiting
+    self.sd.personality = (self.sd.personality - 1) % 3
+
+  def test_press_survives_a_reread_before_the_save_lands(self):
+    self._press()
+    self._tick()  # the store still says relaxed
+    self.assertEqual(self.sd.personality, Personality.standard)
+
+  def test_adopts_the_saved_value_once_it_lands(self):
+    self._press()
+    self._tick()
+    self.sd.params.personality = Personality.standard
+    self._tick()
+    self.assertEqual(self.sd.personality, Personality.standard)
+    self.assertEqual(self.sd._personality_param, Personality.standard)
+
+  def test_still_follows_a_change_made_elsewhere(self):
+    # the settings screens and sunnylink only write the param: the thread must still pick that up
+    self.sd.params.personality = Personality.aggressive
+    self._tick()
+    self.assertEqual(self.sd.personality, Personality.aggressive)
+    self._tick()
+    self.assertEqual(self.sd.personality, Personality.aggressive)
+
+  def test_init_seeds_the_last_seen_value(self):
+    self.assertRegex(_read("openpilot", "selfdrive", "selfdrived", "selfdrived.py"),
+                     r"self\.personality = self\._personality_param = get_sanitize_int_param\(")
 
 
 if __name__ == "__main__":
