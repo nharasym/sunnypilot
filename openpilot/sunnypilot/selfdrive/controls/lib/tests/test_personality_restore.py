@@ -11,6 +11,7 @@ import ast
 import importlib.util
 import inspect
 import json
+import math
 import os
 import re
 import unittest
@@ -19,12 +20,13 @@ from unittest.mock import patch
 
 from openpilot.cereal import log
 from openpilot.common.hardware import HARDWARE
-from openpilot.common.realtime import DT_MDL
+from openpilot.common.realtime import DT_CTRL, DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost, get_accel_boost
 from openpilot.selfdrive.selfdrived import events as events_mod
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import ACCEL_BOOST_MAX, AccelBoostSP, get_boost_max
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.selfdrived.events_base import Priority
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 6))
 Personality = log.LongitudinalPersonality
@@ -168,6 +170,63 @@ class TestAccelBoostRestore(unittest.TestCase):
     self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0))
     self.assertAlmostEqual(boost.update(sm, 0.0, 0.0), 0.2 * DT_MDL)
 
+  def test_light_model_braking_fades_the_boost(self):
+    # the fade follows the model's own request: full at -0.2 and above, half at -0.45, none at -0.7 and below
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      self.assertAlmostEqual(_settled(_sm(p), e2e=-0.45), -0.45 + 0.5 * cap, places=6)
+      self.assertAlmostEqual(_settled(_sm(p), e2e=-0.2), -0.2 + cap, places=6)
+
+  def test_each_gate_scales_the_boost(self):
+    for p in PERSONALITIES:
+      cap = get_boost_max(p)
+      self.assertAlmostEqual(_settled(_sm(p, brake_prob=0.2)), 0.5 * cap, places=6)                # halfway up the brake gate
+      self.assertAlmostEqual(_settled(_sm(p, brake_prob=0.5, gas_prob=0.7)), 0.5 * cap, places=6)  # gas outvotes a closed brake gate
+      self.assertAlmostEqual(_settled(_sm(p, lat_accel=2.0)), 0.5 * cap, places=6)                 # halfway into the curve fade
+      self.assertAlmostEqual(_settled(_sm(p, v_ego=1.5)), 0.5 * cap, places=6)                     # halfway up the speed fade
+
+  def test_releases_at_one_m_per_s3(self):
+    boost = AccelBoostSP()
+    for _ in range(200):
+      boost.update(_sm(Personality.aggressive), 0.0, 0.0)
+    out = boost.update(_sm(Personality.aggressive, brake_prob=0.5), 0.0, 0.0)  # the brake gate closes
+    self.assertAlmostEqual(out, 0.4 - 1.0 * DT_MDL, places=9)
+
+  def test_a_toggle_change_zeroes_the_boost(self):
+    boost = AccelBoostSP()
+    boost.params = FakeParams(True)
+    self.assertTrue(boost.update_params())
+    for _ in range(200):
+      boost.update(_sm(Personality.aggressive), 0.0, 0.0)
+    boost.params.on = False
+    for _ in range(int(PARAMS_UPDATE_PERIOD / DT_MDL) - 1):
+      self.assertFalse(boost.update_params())
+    self.assertAlmostEqual(boost.boost, 0.4)  # nothing changes before the next read
+    self.assertTrue(boost.update_params())
+    self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0))
+
+  def test_a_bad_value_never_sticks(self):
+    # HL-FIX(accel-boost-nan): before the guard one NaN kept the boost (and with it the e2e candidate) NaN until the
+    # next disengage, and the planner's min() then never picked the model's own braking
+    nan, inf = float("nan"), float("inf")
+    good = _sm(Personality.aggressive)
+    bad_frames = {
+      "brake prob": (_sm(Personality.aggressive, brake_prob=nan), 0.0),
+      "gas prob": (_sm(Personality.aggressive, gas_prob=nan), 0.0),
+      "curvature": (_sm(Personality.aggressive, lat_accel=nan), 0.0),
+      "speed": (_sm(Personality.aggressive, v_ego=inf), 0.0),
+      "model request": (good, nan),
+    }
+    for name, (bad, e2e) in bad_frames.items():
+      boost = AccelBoostSP()
+      for _ in range(200):
+        boost.update(good, 0.0, 0.0)
+      self.assertAlmostEqual(boost.boost, 0.4, msg=name)
+      out = boost.update(bad, e2e, 0.0)
+      self.assertTrue(out == e2e or (math.isnan(out) and math.isnan(e2e)), (name, out))  # the request passes unchanged
+      self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0), name)
+      self.assertAlmostEqual(boost.update(good, 0.0, 0.0), 0.2 * DT_MDL, msg=name)      # the next good frame builds from zero
+
   def test_toggle_on_swaps_in_the_sunnypilot_boost(self):
     p = _planner(op_long=True, on=True)
     LongitudinalPlannerSP._update_accel_boost(p)
@@ -245,7 +304,14 @@ class TestPersonalityAlert(unittest.TestCase):
     for personality, name in ((Personality.aggressive, "Aggressive"), (Personality.standard, "Standard"), (Personality.relaxed, "Relaxed")):
       alert = self._alert(mod, personality)
       self.assertEqual(alert.alert_text_1, "Following Distance: " + name)
-      self.assertGreater(alert.duration, 1.0)
+      self.assertEqual(alert.duration, int(1.5 / DT_CTRL))  # Alert.duration is in frames
+
+  def test_comma_four_alert_is_a_small_silent_banner(self):
+    alert = self._alert(_events_as("mici"), Personality.relaxed)
+    self.assertEqual(alert.alert_text_2, "")
+    self.assertEqual(alert.priority, Priority.LOWER)
+    self.assertEqual(alert.alert_size, log.SelfdriveState.AlertSize.small)
+    self.assertEqual(alert.audible_alert, log.SelfdriveState.AudibleAlert.none)
 
   def test_other_devices_unchanged(self):
     self.assertEqual(self._alert(_events_as("tici"), Personality.relaxed).alert_text_1, "Following Distance: Relaxed")

@@ -9,6 +9,9 @@ See the LICENSE.md file in the root directory for more details.
 # real planner import later in the same process (the on-device shim) is unaffected. This is the r20 crash class
 # (plannerd crash-looped on an enum mismatch inside update()): update() and publish() run here in every state.
 # Stop Assist always gets FakeParams, never the device's real params. unittest.TestCase, setUp only.
+# r73: the restored Acceleration Boost and the Curve Slowdown setting are pinned ON with fakes too, and every frame
+# carries the model's brake/gas press probabilities, so the boost is live in these runs (it never was before: the empty
+# disengagePredictions sent it down its early return, and the Mac Params stub read both settings as off).
 import importlib
 import random
 import sys
@@ -138,8 +141,12 @@ class FakePM:
               'events': events}
 
 
+# the worst case for Stop Assist: the model sees no brake press coming and a likely gas press, so the boost wants its cap
+BOOST_PROBS = (0.05, 0.9)  # brake, gas press probability (the boost reads index 1 of each)
+
+
 def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False, engaged=True, lead=None, big=False,
-               v_cruise_kph=60.0) -> FakeSM:
+               v_cruise_kph=60.0, boost_probs=BOOST_PROBS) -> FakeSM:
   sm = FakeSM()
   sm.logMonoTime['modelV2'] = int(t_ns)
   cs = messaging.new_message('carState').carState
@@ -165,6 +172,8 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   md.action.shouldStop = bool(model_stop)
   md.timestampEof = max(int(t_ns) - 55_000_000, 0)
   md.big = bool(big)
+  md.meta.disengagePredictions.brakePressProbs = [float(boost_probs[0])] * 6
+  md.meta.disengagePredictions.gasPressProbs = [float(boost_probs[1])] * 6
   sm['modelV2'] = md
   rs = messaging.new_message('radarState').radarState
   if lead is not None:
@@ -173,10 +182,24 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   return sm
 
 
-def new_planner(lights: bool, offset_ft=3):
+class PlannerSettings:
+  """The two r73 planner settings, both at their declared default (on)."""
+
+  def __init__(self, boost=True, curve=True):
+    self.d = {"AccelBoostSP": boost, "CurveSlowdown": curve}
+
+  def get_bool(self, key, block=False):
+    return bool(self.d[key])
+
+  def get(self, key, block=False, return_default=False):
+    return self.d[key]
+
+
+def new_planner(lights: bool, offset_ft=3, boost=True, curve=True):
   CP = car.CarParams.new_message(openpilotLongitudinalControl=True, brand="toyota", longitudinalActuatorDelay=0.15)
   planner = LP.LongitudinalPlanner(CP, custom.CarParamsSP.new_message())
   planner.stop_assist.params = FakeParams(lights, offset_ft)  # before the first update: never the real params
+  planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   return planner
 
 
@@ -250,6 +273,15 @@ def _outputs(planner, pm):
 
 
 class TestPlannerIntegration(unittest.TestCase):
+  def test_the_restored_boost_is_live_in_these_runs(self):
+    drive = Drive(new_planner(lights=True), v0=10.0, stop_at=None)
+    for _ in range(100):
+      rec = drive.step()
+    assert drive.p.accel_boost is drive.p.accel_boost_sp
+    e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
+    assert e2e > 0.8 + 0.2, e2e  # the model asks 0.8; Standard's boost adds up to 0.25 on top
+    assert drive.p.accel_boost_sp.total_boost > 0.2
+
   def test_setting_off_is_bit_identical_to_no_hook(self):
     off, ref = new_planner(lights=False), new_planner(lights=False)
     ref.stop_assist.update = lambda sm, candidates: []
