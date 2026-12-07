@@ -78,6 +78,10 @@ class AccelBoostSP:
     # boost releases at its normal rate and builds back once the plan clears. Without this the boost lifted the model's
     # gentle early braking and Stop Assist started from that lifted output (r73 review PI-SA-SEED).
     want = 0.0 if planned_stop(model.position.x, model.velocity.x) is not None else want
+    # HL-FIX(boost-curve-gate): no boost while upstream's curve slowdown eases off before a sharp bend (curve_offset < 0),
+    # as comma's own boost does. Otherwise the boost cancelled up to 0.40 of that 0.5 m/s2 ease-off (r73 review PI-CURVE).
+    # It releases at 1.0 m/s3, faster than the offset builds (0.5 m/s3), so the e2e request only ever goes down meanwhile.
+    want = 0.0 if curve_offset < 0.0 else want
     want *= float(np.interp(abs(model.action.desiredCurvature) * sm['carState'].vEgo ** 2, CURVE_LAT_ACCEL, [1.0, 0.0]))
     target = want * get_boost_max(sm['selfdriveState'].personality)
     self.boost = float(np.clip(target, self.boost - ACCEL_BOOST_RELEASE * DT_MDL, self.boost + ACCEL_BOOST_BUILD * DT_MDL))

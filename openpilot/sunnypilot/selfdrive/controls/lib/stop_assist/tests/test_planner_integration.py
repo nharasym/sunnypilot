@@ -147,7 +147,7 @@ BOOST_PROBS = (0.05, 0.9)  # brake, gas press probability (the boost reads index
 
 
 def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False, engaged=True, lead=None, big=False,
-               v_cruise_kph=60.0, boost_probs=BOOST_PROBS) -> FakeSM:
+               v_cruise_kph=60.0, boost_probs=BOOST_PROBS, yaw_rate=1e-4) -> FakeSM:
   sm = FakeSM()
   sm.logMonoTime['modelV2'] = int(t_ns)
   cs = messaging.new_message('carState').carState
@@ -168,7 +168,7 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   md.position.x = [float(e) for e in plan[0]]
   md.position.t = [float(e) for e in T_IDXS]  # r71: upstream's accel boost and curve slowdown read the plan's times
   md.velocity.x = [float(e) for e in plan[1]]
-  md.orientationRate.z = [1e-4] * len(T_IDXS)
+  md.orientationRate.z = [float(yaw_rate)] * len(T_IDXS)  # a sharp bend ahead triggers the stock curve slowdown
   md.action.desiredAcceleration = float(a_model)
   md.action.shouldStop = bool(model_stop)
   md.timestampEof = max(int(t_ns) - 55_000_000, 0)
@@ -225,6 +225,7 @@ class Drive:
     self.p, self.pm, self.spy = planner, FakePM(), spy(planner)
     self.t, self.x, self.v, self.stop_at = 10 ** 9, 0.0, float(v0), stop_at
     self.green, self.lead, self.gas = False, None, False
+    self.yaw = 1e-4
     self.log: list[dict] = []
 
   def step(self):
@@ -235,7 +236,7 @@ class Drive:
       d = self.stop_at - (self.x - 0.055 * self.v)
       plan, a_model = (plan_stop(self.v, d), -0.8 * self.v ** 2 / (2 * d)) if self.v > 0.05 and d > 0.05 else (plan_parked(), -0.3)
     model_stop = self.v < 0.3 and a_model < 0.1
-    sm = make_frame(self.t, self.v, plan, a_model, model_stop, lead=self.lead, gas=self.gas)
+    sm = make_frame(self.t, self.v, plan, a_model, model_stop, lead=self.lead, gas=self.gas, yaw_rate=self.yaw)
     self.p.update(sm)
     self.p.publish(sm, self.pm)
     a = -2.0 if (self.p.output_should_stop and self.v < 0.3) else float(self.p.output_a_target)
@@ -282,6 +283,30 @@ class TestPlannerIntegration(unittest.TestCase):
     e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
     assert e2e > 0.8 + 0.2, e2e  # the model asks 0.8; the boost adds its cap on top (Aggressive 0.4: capnp's default personality)
     assert drive.p.accel_boost_sp.total_boost > 0.2
+
+  def test_the_boost_steps_aside_for_the_curve_slowdown(self):
+    # HL-FIX(boost-curve-gate): cruising with the boost at its cap, then the plan shows a sharp bend (stock CurveSpeed's
+    # 2.8 m/s2 trigger); the model's own curvature stays 0, so only the curve gate can take the boost away
+    drive = Drive(new_planner(lights=False), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    assert boost.total_boost > 0.2, boost.total_boost
+    drive.yaw = 3.0 / drive.v  # 3 m/s2 sideways ahead
+    prev = None
+    for k in range(20):
+      rec = drive.step()
+      offset = drive.p.curve_speed.accel_offset
+      e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
+      assert offset < 0.0
+      if prev is not None:
+        assert e2e <= prev + 1e-9, (k, e2e, prev)  # the request only goes down while the slowdown builds
+      prev = e2e
+    assert boost.boost == 0.0 and abs(e2e - (0.8 + offset)) < 1e-6, (boost.boost, e2e, offset)  # the full ease-off applies
+    drive.yaw = 1e-4
+    for _ in range(40):
+      drive.step()
+    assert drive.p.curve_speed.accel_offset == 0.0 and boost.boost > 0.0  # past the bend: the boost builds back
 
   def test_the_boost_is_gone_before_stop_assist_acts(self):
     # HL-FIX(boost-stop-gate): cruising with the boost at its cap (about 22 mph after 5 s), then a red light appears in the
