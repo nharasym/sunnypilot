@@ -11,8 +11,10 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed, MAX_OFFSET_JERK
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import AccelBoostSP  # HL-FEAT(accel-boost-restore)
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
@@ -65,6 +67,8 @@ class LongitudinalPlannerSP:
     self.source = LongitudinalPlanSource.cruise
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
+    # HL-FEAT(accel-boost-restore): sunnypilot's Acceleration Boost, removed upstream by #2124, kept on this fork
+    self.accel_boost_sp = AccelBoostSP()
     self.curve_slowdown = True  # HL-FEAT(curve-slowdown-toggle)
     self._curve_params = None
     self._curve_frame = 0
@@ -123,9 +127,16 @@ class LongitudinalPlannerSP:
       else:
         self.curve_speed = NoCurveSpeed() if want is NoCurveSpeed else CurveSpeed(self.dt)
 
+  def _update_accel_boost(self) -> None:
+    # HL-FEAT(accel-boost-restore): the AccelBoostSP toggle swaps comma's per-personality boost for sunnypilot's
+    # (the two lines upstream had before #2124; both classes share reset() and update(sm, e2e, curve_offset))
+    if self.accel_boost_sp.update_params():
+      self.accel_boost = self.accel_boost_sp if self.accel_boost_sp.enabled and self.openpilot_longitudinal else AccelBoost()
+
   def update(self, sm: messaging.SubMaster) -> None:
     self._read_curve_slowdown()
     self._update_curve_speed()
+    self._update_accel_boost()
 
     self.events_sp.clear()
     self.e2e_alerts_helper.update(sm, self.events_sp)
