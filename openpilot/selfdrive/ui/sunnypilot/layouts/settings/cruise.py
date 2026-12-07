@@ -59,8 +59,10 @@ class CruiseLayout(Widget):
 
     self.accel_boost_toggle = toggle_item_sp(
       title=tr("Acceleration Boost"),
-      description=tr("Adds a small push on top of sunnypilot's own acceleration, stronger in Aggressive and gentler in Relaxed. " +
-                     "Eases off in curves and when sunnypilot slows or stops. Never goes past your set speed, and lead-car following still comes first."),
+      description=tr("Adds a small push on top of the driving model's acceleration: up to 0.40 m/s2 in Aggressive, 0.25 in Standard, " +
+                     "0.10 in Relaxed. It fades out as the model brakes (none at 0.7 m/s2 of braking), when the model expects you to brake, " +
+                     "and in curves. Never goes past your set speed, and lead-car following still comes first. " +
+                     "Off: openpilot's own boost instead (none in Relaxed)."),
       param="AccelBoostSP")
 
     self.custom_acc_toggle = toggle_item_sp(

@@ -130,9 +130,10 @@ sections:
   - key: CurveSlowdown
     widget: toggle
     title: Curve Slowdown
-    description: When openpilot controls gas and brakes, it eases off gently (up to about 0.5 m/s2) before sharp curves and
-      ramps it sees coming. Turn off to keep your speed into curves. With Smart Cruise Control Vision on, Vision handles
-      curves instead and this setting has no effect. Default on.
+    description: When openpilot controls gas and brakes, it adds a gentle extra ease-off (up to about 0.5 m/s2) when it
+      predicts a sharp bend ahead, such as a tight ramp or turn. Off removes only this extra ease-off. The driving model
+      still slows for curves on its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control
+      Vision on, Vision handles curves and this setting has no effect. Default on.
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param

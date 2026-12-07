@@ -110,8 +110,10 @@ class TestStockPlannerContract(unittest.TestCase):
       return [ast.unparse(n.value) for n in ast.walk(self.update)
               if isinstance(n, ast.Assign) and any(ast.unparse(t) == name for t in n.targets)]
     # r71 (comma #39307 curve slowdown, #39248 per-personality boost): the action plus a curve offset that is 0 or
-    # negative (CurveSpeed clips its target to [-MAX_ACCEL_OFFSET, 0]), then the boost, which adds gas only on a clear
-    # road and nothing while the curve offset is active. Still the model's own action, never neutered.
+    # negative (CurveSpeed clips its target to [-MAX_ACCEL_OFFSET, 0]), then the boost. comma's adds gas only on a clear
+    # road and nothing while the curve offset is active; the sunnypilot boost r73 restores (AccelBoostSP, on by default)
+    # adds up to 0.40/0.25/0.10, fading out between -0.2 and -0.7 of model braking (accel_boost.py). Either way it only
+    # ever adds to the model's own action, never neuters it, and the Stop Assist entry is a separate candidate.
     assert values("output_a_target_e2e") == [
       "sm['modelV2'].action.desiredAcceleration + curve_offset",
       "self.accel_boost.update(sm, output_a_target_e2e, curve_offset)",
