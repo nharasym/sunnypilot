@@ -14,12 +14,11 @@ Per selfdrived frame, called from CarSpecificEventsSP (Toyota branch) before the
            events so far or the last frame's), openpilot coming back some other way, the PCM leaving the hold without a
            grant within GRANT_WAIT_FRAMES, or no hold within 1 s of arming.
   WINDOW   a grant opens a 0.5 s window. Inside it, with the brake up and cruise on, pcmEnable is added only when a
-           pandaStates received after the grant frame (and after the last brake press) shows every non-silent panda
-           allowed, at least one such panda exists, and a pandaStates since arming showed the panda NOT allowed (so the
-           confirmation is the panda's fresh grant, not a stale true). Any brake press, cruise off or blocking NO_ENTRY
-           closes the window; a grant with a blocking NO_ENTRY present opens none. Blocking NO_ENTRY: any NO_ENTRY event
-           other than pedalPressed, in this frame's events so far or the last frame's (the stock state machine would
-           refuse the engage anyway).
+           pandaStates received after the grant frame shows every non-silent panda allowed, at least one such panda
+           exists, and a pandaStates since arming showed the panda NOT allowed (so the confirmation is the panda's fresh
+           grant, not a stale true). Any brake press, cruise off or blocking NO_ENTRY closes the window; a grant with a
+           blocking NO_ENTRY present opens none. Blocking NO_ENTRY: any NO_ENTRY event other than pedalPressed, in this
+           frame's events so far or the last frame's (the stock state machine would refuse the engage anyway).
   READY    published as selfdriveStateSP.brakeHoldReady (-> CarControlSP.brakeHoldReady): true only while armed or while
            the window is open. The car controller holds the cancel back only while it is set (and its own checks agree),
            so any stand-down here (a disarm, DisengageOnAccelerator, a NO_ENTRY at the grant) gives today's cancel.
@@ -76,11 +75,11 @@ class BrakeHoldResume:
     self.panda_off_seen = False
     self.exit_frame: int | None = None
     self.window = 0
+    self.window_final = False  # the one extra frame after a pcmEnable on the window's last frame
     self.grant_frame = 0
     self.pcm_enable_sent = False
     self.resumed_frames = 0
     self.brake_prev = False
-    self.brake_frame = -1
     self.standstill_frame: int | None = None
     self.warning = 0  # 0 none, 1 press brake, 2 press brake now (for the log)
     self.ready = False  # published (published_ready): selfdriveStateSP.brakeHoldReady -> CarControlSP.brakeHoldReady
@@ -104,6 +103,7 @@ class BrakeHoldResume:
       self._log("end", reason=reason, armed=self.armed, window=self.window, pcm_enable_sent=self.pcm_enable_sent)
     self.armed = False
     self.window = 0
+    self.window_final = False
     self.exit_frame = None
     self.pcm_enable_sent = False
 
@@ -113,8 +113,8 @@ class BrakeHoldResume:
     return len(states) > 0 and all(ps.controlsAllowed for ps in states)
 
   def _panda_confirms(self) -> bool:
-    recv = self.sd.sm.recv_frame['pandaStates']
-    return self.panda_off_seen and self._pandas_allowed() and recv > self.grant_frame and recv > self.brake_frame
+    # a brake press after the grant closes the window, so a report newer than the grant is newer than every press
+    return self.panda_off_seen and self._pandas_allowed() and self.sd.sm.recv_frame['pandaStates'] > self.grant_frame
 
   def _present(self, events: Events) -> set[int]:
     """this frame's events so far (car, DM, startup: added before this hook) and the last frame's full list (the
@@ -159,8 +159,6 @@ class BrakeHoldResume:
 
     brake_edge = CS.brakePressed and not self.brake_prev
     self.brake_prev = CS.brakePressed
-    if CS.brakePressed:
-      self.brake_frame = frame
 
     # D2: the 150 s warning counts from the first standstill frame of this stop, engaged or not
     if CS.vEgo > STOP_END_SPEED:
@@ -215,6 +213,7 @@ class BrakeHoldResume:
           self.armed = False
           self.exit_frame = None
           self.window = WINDOW_FRAMES
+          self.window_final = False
           self.grant_frame = frame
           self._log("grant", gas=CS.gasPressed)
       else:
@@ -227,6 +226,7 @@ class BrakeHoldResume:
         self._log("resumed", wait_frames=frame - self.grant_frame)
         self.resumed_frames = RESUMED_FRAMES
         self.window = 0
+        self.window_final = False
         self.pcm_enable_sent = False
       elif CS.brakePressed:
         self._end("brake")
@@ -237,13 +237,21 @@ class BrakeHoldResume:
       elif blocking:
         self._log("no_entry", events=[int(e) for e in blocking])
         self._end("no_entry")
+      elif self.window_final:
+        self._end("window_timeout", force_log=True)  # the pcmEnable on the last frame did not engage
       else:
+        added = False
         if self._panda_confirms():
           events.add(EventName.pcmEnable)
           self.pcm_enable_sent = True
+          added = True
         self.window -= 1
         if self.window == 0:
-          self._end("window_timeout" if self.panda_off_seen else "window_timeout_no_panda_revoke", force_log=True)
+          if added:
+            self.window = 1  # one more frame to see the engage this pcmEnable starts (its cue, its log line)
+            self.window_final = True
+          else:
+            self._end("window_timeout" if self.panda_off_seen else "window_timeout_no_panda_revoke", force_log=True)
 
   def _update_cues(self, CS, events: Events, events_sp: EventsSP, frame: int, pcm_hold: bool, blocking: list[int]) -> None:
     sd = self.sd

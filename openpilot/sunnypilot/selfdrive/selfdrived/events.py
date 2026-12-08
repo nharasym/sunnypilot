@@ -12,6 +12,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
   NoEntryAlert, ImmediateDisableAlert, EngagementAlert, AlertCallbackType, wrong_car_mode_alert, NormalPermanentAlert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
+from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -103,12 +104,33 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
     Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleLow, .1)
 
 
-# HL-FEAT(brake-hold): the comma four (mici) gets shorter strings
+# HL-FEAT(brake-hold): keyed by IS_MICI, the comma four (mici) gets shorter strings. "waiting_gas": cars without the RES
+# hand-back (angle-control LTA and the others res_hand_back_supported() rules out) must not be told to press Resume
 BRAKE_HOLD_TEXT = {
-  "waiting": ("Holding: Resume or Gas",) if IS_MICI else ("Holding: press Resume or accelerator",),
-  "press": ("Press Brake", "Hold may end soon") if IS_MICI else ("Press the Brake", "The car's hold may end soon"),
-  "press_now": ("Press Brake Now", "Car may creep") if IS_MICI else ("PRESS THE BRAKE NOW", "The car may stop holding and creep"),
+  True: {
+    "waiting": ("Holding: Resume or Gas",),
+    "waiting_gas": ("Holding: Press Gas",),
+    "press": ("Press Brake", "Hold may end soon"),
+    "press_now": ("Press Brake Now", "Car may creep"),
+  },
+  False: {
+    "waiting": ("Holding: press Resume or accelerator",),
+    "waiting_gas": ("Holding: press the accelerator",),
+    "press": ("Press the Brake", "The car's hold may end soon"),
+    "press_now": ("PRESS THE BRAKE NOW", "The car may stop holding and creep"),
+  },
 }
+
+
+def brake_hold_waiting_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int,
+                             personality) -> Alert:
+  # HL-FEAT(brake-hold): silent and LOWER, it stays up for the whole hold
+  key = "waiting" if res_hand_back_supported(CP) else "waiting_gas"
+  return Alert(
+    BRAKE_HOLD_TEXT[IS_MICI][key][0],
+    "",
+    AlertStatus.normal, AlertSize.small,
+    Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2)
 
 
 class EventsSP(EventsBase):
@@ -323,13 +345,9 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # HL-FEAT(brake-hold): Toyota standstill hold after the driver's brake press at an openpilot stop
   # (openpilot/sunnypilot/selfdrive/car/brake_hold_resume.py). ET.PERMANENT: openpilot is disengaged during the hold, and
   # warnings only show while engaged. No NO_ENTRY on any of them: they must never block the hand-back they describe.
-  # Waiting: silent and LOWER, it stays up for the whole hold.
+  # Waiting: silent and LOWER, it stays up for the whole hold; its text depends on the car's hand-back (RES or gas only).
   EventNameSP.brakeHoldWaiting: {
-    ET.PERMANENT: Alert(
-      BRAKE_HOLD_TEXT["waiting"][0],
-      "",
-      AlertStatus.normal, AlertSize.small,
-      Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
+    ET.PERMANENT: brake_hold_waiting_alert,
   },
 
   # Resumed: text only (owner decision J2), re-added for 2 s by the hook, once per hand-back
@@ -346,14 +364,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # promptRepeat and warningSoft both play in Quiet Mode (quiet_mode.ALERTS_ALWAYS_PLAY).
   EventNameSP.brakeHoldPressBrake: {
     ET.PERMANENT: Alert(
-      *BRAKE_HOLD_TEXT["press"],
+      *BRAKE_HOLD_TEXT[IS_MICI]["press"],
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.MID, VisualAlert.none, AudibleAlert.promptRepeat, .2),
   },
 
   EventNameSP.brakeHoldPressBrakeNow: {
     ET.PERMANENT: Alert(
-      *BRAKE_HOLD_TEXT["press_now"],
+      *BRAKE_HOLD_TEXT[IS_MICI]["press_now"],
       AlertStatus.critical, AlertSize.mid,
       Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, .2),
   },

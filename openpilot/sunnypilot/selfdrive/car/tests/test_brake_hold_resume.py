@@ -9,7 +9,6 @@ with selfdrived's carControl and brakeHoldReady arriving 1-3 frames late, to see
 unittest.TestCase with setUp only (runs under the on-device shim too); no Params writes: CarSpecificEventsSP gets a fake
 params object.
 """
-import importlib
 import sys
 import types
 import unittest
@@ -32,13 +31,13 @@ except (ImportError, OSError):  # OSError: ctypes dlopen of libparams_c fails on
   _stub_native("msgq._ipc")
 
 from opendbc.car import structs
+from opendbc.car.structs import car
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.toyota.carcontroller import CRUISE_CANCEL_DELAY_FRAMES
-from opendbc.car.toyota.values import ToyotaFlags
+from opendbc.car.toyota.values import ToyotaFlags, ToyotaSafetyFlags
 from opendbc.sunnypilot.car.toyota.brake_hold import BRAKE_HOLD_GRANT_WAIT_FRAMES
 from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP, ToyotaSafetyFlagsSP
 from openpilot.cereal import custom, log
-from openpilot.common.hardware import HARDWARE
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
@@ -62,6 +61,23 @@ ACC_CONTROL_ADDR = 0x343  # CANCEL_REQ = data[3] & 0x01
 LKAS_HUD_ADDR = 0x412     # TWO_BEEPS = data[1] bit 4
 LAGS = (1, 2, 3)          # selfdrived frame -> carControl / carControlSP in card: 1-3 frames
 GRANT_LAG_MAX = 16        # the panda's latest RES grant: 5 PCM_CRUISE frames (<= 33 ms) after the exit, in 10 ms updates
+
+
+def toyota_cp(extra_safety_param=0):
+  """the capnp CarParams selfdrived passes to alert callbacks"""
+  CP = car.CarParams.new_message(brand="toyota", openpilotLongitudinalControl=True)
+  cfg = CP.init("safetyConfigs", 1)
+  cfg[0].safetyModel = SafetyModel.toyota
+  cfg[0].safetyParam = 73 | int(extra_safety_param)
+  return CP
+
+
+def alert(name, CP=None):
+  """the PERMANENT alert of an EVENTS_SP entry, through its callback if it has one"""
+  a = ev_sp.EVENTS_SP[name][ET.PERMANENT]
+  if isinstance(a, ev_sp.Alert):
+    return a
+  return a(CP if CP is not None else toyota_cp(), None, None, False, 0, None)  # ty: ignore[invalid-argument-type]
 
 
 class FakeParams:
@@ -816,6 +832,45 @@ class TestCues(HookTest):
     self.assertEqual([], d.events_named(EventNameSP.brakeHoldWaiting, "sp"))
 
 
+class TestLastFrame(HookTest):
+  def last_window_frame(self, d):
+    d.engaged_stop()
+    d.brake_into_hold(3.0)
+    d.panda.latency = 10 ** 9  # no panda report until the test delivers one
+    d.panda.inflight.clear()
+    d.exit_hold(gas=False)
+    while d.hook.window != 1:
+      d.step(pcm=8)
+    self.assertFalse(any(r["hook_pcm_enable"] for r in d.log))
+    d.panda.inflight.append((d.sm.frame + 1, True))  # the panda's report lands on the window's last frame
+
+  def test_hand_back_on_the_window_last_frame(self):
+    # REVIEW FIXES item 6 (openpilot #4): the cue and the log line must not be lost
+    d = Drive()
+    self.last_window_frame(d)
+    rec = d.step(pcm=8)
+    self.assertTrue(rec["hook_pcm_enable"] and rec["enabled"])
+    d.run(3 * SEC, pcm=8)
+    self.assertTrue(d.sd.enabled)
+    self.assertTrue("resumed" in self.actions())
+    self.assertFalse([a for a in self.actions() if a.startswith("end:window_timeout")])
+    self.assertEqual(bhr.RESUMED_FRAMES, len(d.events_named(EventNameSP.brakeHoldResumed, "sp")))
+    self.assertEqual(dict.fromkeys(LAGS), self.first_cancels(d))
+
+  def test_refused_on_the_last_frame_ends_the_next_frame(self):
+    d = Drive()
+    self.last_window_frame(d)
+    with patch.object(d.state_machine, "update", return_value=(False, False)):  # refused: openpilot stays off
+      rec = d.step(pcm=8)
+    self.assertTrue(rec["hook_pcm_enable"])
+    nxt = d.step(pcm=8)
+    self.assertFalse(nxt["ready"])
+    d.run(SEC, pcm=8)
+    self.assertEqual(1, sum(r["hook_pcm_enable"] for r in d.log), "no second pcmEnable")
+    self.assertEqual("end:window_timeout", self.actions()[-1])
+    self.assertFalse(d.sd.enabled)
+
+
 class TestBrakeRepress(HookTest):
   """REVIEW FIXES item 3: the logs (25 holds, 303 s) show 3 re-presses inside a hold, the PCM stays in 7 through each,
   and never a 7 -> x -> 7 bounce. A re-press keeps the hand-back armed; the hand-back after it works either way."""
@@ -876,32 +931,55 @@ class TestEventsAndSchema(unittest.TestCase):
     for name in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow"):
       entry = ev_sp.EVENTS_SP[getattr(EventNameSP, name)]
       self.assertEqual({ET.PERMANENT}, set(entry), name)
-    sounds = {n: int(ev_sp.EVENTS_SP[getattr(EventNameSP, n)][ET.PERMANENT].audible_alert)
+    sounds = {n: int(alert(getattr(EventNameSP, n)).audible_alert)
               for n in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow")}
     self.assertEqual({"brakeHoldWaiting": int(AudibleAlert.none), "brakeHoldResumed": int(AudibleAlert.none),
                       "brakeHoldPressBrake": int(AudibleAlert.promptRepeat),
                       "brakeHoldPressBrakeNow": int(AudibleAlert.warningSoft)}, sounds)
 
   def test_alerts_render_in_the_disabled_state(self):
+    # through selfdrived's create_alerts with its callback arguments (the waiting cue is a callback)
     events = ev_sp.EventsSP()
     for name in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow"):
       events.add(getattr(EventNameSP, name))
-    alerts = events.create_alerts([ET.PERMANENT])
+    alerts = events.create_alerts([ET.PERMANENT], [toyota_cp(), None, None, False, 0, None])
     self.assertEqual(4, len(alerts))
 
   def test_mici_strings(self):
-    with patch.object(HARDWARE, "get_device_type", return_value="mici"):
-      mod = importlib.reload(ev_sp)
-    try:
-      t = {n: mod.EVENTS_SP[getattr(EventNameSP, n)][ET.PERMANENT]
-           for n in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow")}
-      self.assertEqual(("Holding: Resume or Gas", ""), (t["brakeHoldWaiting"].alert_text_1, t["brakeHoldWaiting"].alert_text_2))
-      self.assertEqual("openpilot resumed", t["brakeHoldResumed"].alert_text_1)
-      self.assertEqual(("Press Brake", "Hold may end soon"), (t["brakeHoldPressBrake"].alert_text_1, t["brakeHoldPressBrake"].alert_text_2))
-      self.assertEqual(("Press Brake Now", "Car may creep"),
-                       (t["brakeHoldPressBrakeNow"].alert_text_1, t["brakeHoldPressBrakeNow"].alert_text_2))
-    finally:
-      importlib.reload(ev_sp)
+    # no module reload (it would leave other test modules holding a stale EVENTS_SP): the tables are keyed by IS_MICI
+    t = ev_sp.BRAKE_HOLD_TEXT[True]
+    self.assertEqual(("Holding: Resume or Gas",), t["waiting"])
+    self.assertEqual(("Holding: Press Gas",), t["waiting_gas"])
+    self.assertEqual(("Press Brake", "Hold may end soon"), t["press"])
+    self.assertEqual(("Press Brake Now", "Car may creep"), t["press_now"])
+    self.assertEqual(set(t), set(ev_sp.BRAKE_HOLD_TEXT[False]))
+    # the static entries use this device's table, the waiting callback picks it at call time
+    for key, name in (("press", "brakeHoldPressBrake"), ("press_now", "brakeHoldPressBrakeNow")):
+      a = alert(getattr(EventNameSP, name))
+      self.assertEqual(ev_sp.BRAKE_HOLD_TEXT[ev_sp.IS_MICI][key], (a.alert_text_1, a.alert_text_2))
+    for mici in (True, False):
+      with patch.object(ev_sp, "IS_MICI", mici):
+        a = alert(EventNameSP.brakeHoldWaiting)
+      self.assertEqual((ev_sp.BRAKE_HOLD_TEXT[mici]["waiting"][0], ""), (a.alert_text_1, a.alert_text_2))
+    self.assertEqual("openpilot resumed", alert(EventNameSP.brakeHoldResumed).alert_text_1)
+
+  def test_waiting_cue_without_the_res_hand_back_never_says_resume(self):
+    # angle-control (LTA) cars get the accelerator path only (no STANDSTILL_BRAKE_HOLD_RES): the cue must not offer RES
+    for mici in (True, False):
+      with patch.object(ev_sp, "IS_MICI", mici):
+        res = alert(EventNameSP.brakeHoldWaiting, toyota_cp())
+        gas_only = alert(EventNameSP.brakeHoldWaiting, toyota_cp(ToyotaSafetyFlags.LTA))
+        empty = alert(EventNameSP.brakeHoldWaiting, car.CarParams.new_message())
+      self.assertTrue("Resume" in res.alert_text_1)
+      self.assertEqual(ev_sp.BRAKE_HOLD_TEXT[mici]["waiting_gas"][0], gas_only.alert_text_1)
+      self.assertNotIn("resume", gas_only.alert_text_1.lower())
+      self.assertEqual(res.alert_text_1, empty.alert_text_1, "no safety config: the helper must not raise")
+
+  def test_events_sp_is_never_reloaded(self):
+    # the reload in an earlier version of test_mici_strings broke the MADS tests run after it in the same session
+    import openpilot.sunnypilot.selfdrive.selfdrived.events as current
+    self.assertIs(current, ev_sp)
+    self.assertIs(current.EVENTS_SP, ev_sp.EVENTS_SP)
 
   def test_ready_crosses_controlsd_and_card(self):
     # selfdriveStateSP -> controlsd (CarControlSP) -> card (convert_carControlSP); an unpublished message reads False
