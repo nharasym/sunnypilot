@@ -165,3 +165,26 @@ sections:
     - type: param
       key: StopAssistLights
       equals: true
+  - key: ToyotaStandstillBrakeHold
+    # HL-FEAT(brake-hold): latched at car start in every layer (car controller, carstate, selfdrived, panda), so it is
+    # only editable with the car off
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Brake to Hold at Stops
+    description: 'Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake
+      no longer cancels cruise with a double chime: the car keeps holding the stop even after you lift your foot. Press Resume
+      or the accelerator to go and openpilot takes over again ("openpilot resumed"). Works at any stop, behind a car or not.
+      After 2.5 minutes stopped, a repeating alert asks you to press the brake, because the car''s own hold may time out.
+      Needs Disengage on Accelerator off. Takes effect at the next car start.'
+    enablement:
+    - $ref: '#/macros/offroad'
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: ToyotaEnforceStockLongitudinal
+      equals: false
+    - type: param
+      key: DisengageOnAccelerator
+      equals: false
+    - type: capability
+      field: toyota_tss2
+      equals: true
