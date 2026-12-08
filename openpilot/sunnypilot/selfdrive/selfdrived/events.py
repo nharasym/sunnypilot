@@ -105,17 +105,20 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
 
 
 # HL-FEAT(brake-hold): keyed by IS_MICI, the comma four (mici) gets shorter strings. "waiting_gas": cars without the RES
-# hand-back (angle-control LTA and the others res_hand_back_supported() rules out) must not be told to press Resume
+# hand-back (angle-control LTA and the others res_hand_back_supported() rules out) must not be told to press Resume.
+# "unavailable": the hold goes on but a NO_ENTRY event would refuse openpilot's return (e.g. driver monitoring's lockout)
 BRAKE_HOLD_TEXT = {
   True: {
     "waiting": ("Holding: Resume or Gas",),
     "waiting_gas": ("Holding: Press Gas",),
+    "unavailable": ("Holding: drive manually",),
     "press": ("Press Brake", "Hold may end soon"),
     "press_now": ("Press Brake Now", "Car may creep"),
   },
   False: {
     "waiting": ("Holding: press Resume or accelerator",),
     "waiting_gas": ("Holding: press the accelerator",),
+    "unavailable": ("Holding: openpilot unavailable, drive manually",),
     "press": ("Press the Brake", "The car's hold may end soon"),
     "press_now": ("PRESS THE BRAKE NOW", "The car may stop holding and creep"),
   },
@@ -348,6 +351,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # Waiting: silent and LOWER, it stays up for the whole hold; its text depends on the car's hand-back (RES or gas only).
   EventNameSP.brakeHoldWaiting: {
     ET.PERMANENT: brake_hold_waiting_alert,
+  },
+
+  # Unavailable: in place of Waiting while a NO_ENTRY event would refuse the hand-back (final round N2): RES or the
+  # accelerator then only resumes the PCM briefly before today's cancel. Silent and LOWER like Waiting; it blocks nothing.
+  EventNameSP.brakeHoldUnavailable: {
+    ET.PERMANENT: Alert(
+      BRAKE_HOLD_TEXT[IS_MICI]["unavailable"][0],
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   # Resumed: text only (owner decision J2), re-added for 2 s by the hook, once per hand-back
