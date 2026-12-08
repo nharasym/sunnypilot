@@ -4,8 +4,9 @@ dm_warning chime. Three places must agree and this guards all of them: the SP en
 custom.capnp, soundd's table (file, infinite loop, the format soundd asserts when it loads) and the
 mici alert table (distracted speaks, "Touch Steering Wheel" keeps the chime).
 """
-import importlib
+import importlib.util
 import os
+import sys
 import unittest
 import wave
 from unittest.mock import patch
@@ -24,6 +25,18 @@ AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert
 VOICE = AudibleAlertSP.promptDistractedVoice
 SOUNDS = os.path.join(BASEDIR, "openpilot/selfdrive/assets/sounds")
 LOOP_PERIOD_MAX_S = 2.4   # soundd finishes the running loop before it stops: keep the silence after a clear short
+
+
+def _events_as_built_on(device_type):
+  """the stock events module as it is built on `device_type`, as a private copy. Reloading the real module instead left
+  every module that had imported its names (EVENTS, Events, ...) holding the old objects, and test_state_machine failed
+  when it ran after this file in the same session."""
+  spec = importlib.util.spec_from_file_location("_events_as_built_on_" + device_type, events_mod.__file__)
+  assert spec is not None and spec.loader is not None
+  mod = importlib.util.module_from_spec(spec)
+  with patch.object(HARDWARE, "get_device_type", return_value=device_type):
+    spec.loader.exec_module(mod)
+  return mod
 
 
 def _read(path):
@@ -63,16 +76,16 @@ class TestDmVoicePrompt(unittest.TestCase):
 
   def test_mici_distracted_speaks_and_unresponsive_keeps_the_chime(self):
     # the mici alert table is applied at import time behind HARDWARE.get_device_type()
-    with patch.object(HARDWARE, "get_device_type", return_value="mici"):
-      mod = importlib.reload(events_mod)
-    try:
-      distracted = mod.EVENTS[mod.EventName.driverDistracted2][ET.PERMANENT]
-      unresponsive = mod.EVENTS[mod.EventName.driverUnresponsive2][ET.PERMANENT]
-      assert distracted.alert_text_1 == "Pay Attention"
-      assert int(distracted.audible_alert) == int(VOICE)
-      assert int(unresponsive.audible_alert) == int(AudibleAlert.promptDistracted)
-    finally:
-      importlib.reload(events_mod)
+    events_before = events_mod.EVENTS
+    mod = _events_as_built_on("mici")
+    distracted = mod.EVENTS[mod.EventName.driverDistracted2][ET.PERMANENT]
+    unresponsive = mod.EVENTS[mod.EventName.driverUnresponsive2][ET.PERMANENT]
+    assert distracted.alert_text_1 == "Pay Attention"
+    assert int(distracted.audible_alert) == int(VOICE)
+    assert int(unresponsive.audible_alert) == int(AudibleAlert.promptDistracted)
+    # the real module is untouched: same object in sys.modules, same EVENTS dict
+    assert sys.modules[events_mod.__name__] is events_mod
+    assert events_mod.EVENTS is events_before
 
   def test_quiet_mode_still_plays_the_voice(self):
     # Quiet Mode keeps upstream's distracted prompt audible; the voice that replaces it must be audible too
