@@ -9,29 +9,39 @@ then re-engages openpilot through stock pcmEnable, but only once the panda repor
 
 Per selfdrived frame, called from CarSpecificEventsSP (Toyota branch) before the state machine:
   ARM      on the driver's brake press at a standstill that ends an engaged openpilot with PCM cruise on. Nothing else
-           arms it: a fault, door, belt or cruise-off disengagement keeps today's behaviour.
-  DISARM   on cruise off, door, belt, park brake, a gear out of D, any soft or immediate disable event, openpilot
-           coming back some other way, the PCM leaving the hold without a grant, or no hold within 1 s of arming.
+           arms it: a fault, door, belt or cruise-off disengagement keeps today's behavior.
+  DISARM   on cruise off, door, belt, park brake, a gear out of D, any soft or immediate disable event (this frame's
+           events so far or the last frame's), openpilot coming back some other way, the PCM leaving the hold without a
+           grant within GRANT_WAIT_FRAMES, or no hold within 1 s of arming.
   WINDOW   a grant opens a 0.5 s window. Inside it, with the brake up and cruise on, pcmEnable is added only when a
            pandaStates received after the grant frame (and after the last brake press) shows every non-silent panda
            allowed, at least one such panda exists, and a pandaStates since arming showed the panda NOT allowed (so the
-           confirmation is the panda's fresh grant, not a stale true). Any brake press or cruise off closes the window.
-           Never with a NO_ENTRY event present.
-  CUES     brakeHoldWaiting (silent) replaces resumeRequired while armed in the hold; brakeHoldResumed once per hand-back;
-           from 150 s after the stop's FIRST standstill frame, with the brake up: brakeHoldPressBrake (repeating
-           prompt), from 165 s brakeHoldPressBrakeNow (repeating critical). The car's own hold may time out (Toyota's
-           manual: about 3 minutes, unmeasured here); the warning is silent while the brake is pressed and ends with
-           the hold or the hand-back.
-  INERT    whenever selfdrived's live DisengageOnAccelerator is on (the panda's grant is then the harmless side: the car
-           controller's fallback cancel ends cruise ~0.8 s after the exit).
+           confirmation is the panda's fresh grant, not a stale true). Any brake press, cruise off or blocking NO_ENTRY
+           closes the window; a grant with a blocking NO_ENTRY present opens none. Blocking NO_ENTRY: any NO_ENTRY event
+           other than pedalPressed, in this frame's events so far or the last frame's (the stock state machine would
+           refuse the engage anyway).
+  READY    published as selfdriveStateSP.brakeHoldReady (-> CarControlSP.brakeHoldReady): true only while armed or while
+           the window is open. The car controller holds the cancel back only while it is set (and its own checks agree),
+           so any stand-down here (a disarm, DisengageOnAccelerator, a NO_ENTRY at the grant) gives today's cancel.
+  CUES     brakeHoldWaiting (silent) replaces resumeRequired while armed in the hold, hidden while a blocking NO_ENTRY is
+           present; brakeHoldResumed once per hand-back; whenever the PCM holds in 7 with openpilot off and the brake
+           up (armed or not), from 150 s after the stop's FIRST standstill frame brakeHoldPressBrake (repeating prompt),
+           from 165 s brakeHoldPressBrakeNow (repeating critical). The car's own hold may time out (Toyota's manual:
+           about 3 minutes, unmeasured here).
+  INERT    whenever selfdrived's live DisengageOnAccelerator is on, except for the Press Brake warnings (the panda's
+           grant is then the harmless side: with ready down the car controller's cancel ends cruise ~0.2 s after the
+           exit).
 Every attempt is logged with cloudlog.event("brake_hold", ...) and the reason it ended.
 """
+from typing import Any
+
 from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.events import ET, EVENTS, Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from opendbc.sunnypilot.car.toyota.brake_hold import BRAKE_HOLD_GRANT_WAIT_FRAMES
 from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP
 
 EventName = log.OnroadEvent.EventName
@@ -46,7 +56,7 @@ DISARM_EVENT_TYPES = (ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE)
 
 WINDOW_FRAMES = int(0.5 / DT_CTRL)          # re-engage window after a grant
 HOLD_ENTRY_FRAMES = int(1.0 / DT_CTRL)      # the PCM enters 7 within 30-60 ms of the press (logged)
-GRANT_WAIT_FRAMES = int(0.15 / DT_CTRL)     # carStateSP can trail carState: wait this long for the grant after an exit
+GRANT_WAIT_FRAMES = BRAKE_HOLD_GRANT_WAIT_FRAMES  # the RES grant can come this long after the exit (same as the car controller)
 RESUMED_FRAMES = int(2.0 / DT_CTRL)         # "openpilot resumed" stays up this long
 PRESS_BRAKE_FRAMES = int(150. / DT_CTRL)    # from the stop's first standstill frame
 PRESS_BRAKE_NOW_FRAMES = int(165. / DT_CTRL)
@@ -57,7 +67,7 @@ class BrakeHoldResume:
   def __init__(self, CP: car.CarParams, CP_SP: custom.CarParamsSP):
     self.enabled = (CP.brand == 'toyota' and CP.openpilotLongitudinalControl and
                     bool(CP_SP.flags & ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD))
-    self.sd = None  # selfdrived, attached after it builds CarSpecificEventsSP
+    self.sd: Any = None  # selfdrived, attached after it builds CarSpecificEventsSP
 
     self.armed = False
     self.arm_frame = 0
@@ -68,15 +78,21 @@ class BrakeHoldResume:
     self.window = 0
     self.grant_frame = 0
     self.pcm_enable_sent = False
-    self.no_entry_logged = False
     self.resumed_frames = 0
     self.brake_prev = False
     self.brake_frame = -1
     self.standstill_frame: int | None = None
     self.warning = 0  # 0 none, 1 press brake, 2 press brake now (for the log)
+    self.ready = False  # published (published_ready): selfdriveStateSP.brakeHoldReady -> CarControlSP.brakeHoldReady
+    self.ready_frame = -1
 
   def attach(self, selfdrived) -> None:
     self.sd = selfdrived
+
+  def published_ready(self, frame: int) -> bool:
+    """selfdriveStateSP.brakeHoldReady: this frame's decision only. selfdrived skips the car events (and this hook) on a
+    frame with invalid CAN; that frame then reads as not ready, and the next one disarms on canError."""
+    return self.ready and self.ready_frame == frame
 
   # ---------------------------------------------------------------------------------------------------- helpers
 
@@ -100,7 +116,17 @@ class BrakeHoldResume:
     recv = self.sd.sm.recv_frame['pandaStates']
     return self.panda_off_seen and self._pandas_allowed() and recv > self.grant_frame and recv > self.brake_frame
 
-  def _disarm_reason(self, CS, frame: int) -> str | None:
+  def _present(self, events: Events) -> set[int]:
+    """this frame's events so far (car, DM, startup: added before this hook) and the last frame's full list (the
+    process, comm and other checks selfdrived adds after this hook)"""
+    return set(events.names) | set(self.sd.events_prev)
+
+  @staticmethod
+  def _blocking_no_entry(present: set[int]) -> list[int]:
+    """NO_ENTRY events that would refuse the engage; pedalPressed is the brake press that started all this"""
+    return sorted(e for e in present if e != EventName.pedalPressed and ET.NO_ENTRY in EVENTS.get(e, {}))
+
+  def _disarm_reason(self, CS, frame: int, present: set[int]) -> str | None:
     if not CS.cruiseState.enabled:
       return "cruise_off"
     if CS.doorOpen:
@@ -111,7 +137,7 @@ class BrakeHoldResume:
       return "park_brake"
     if CS.gearShifter not in DRIVE_GEARS:
       return "gear"
-    if any(any(et in EVENTS.get(e, {}) for et in DISARM_EVENT_TYPES) for e in self.sd.events_prev):
+    if any(any(et in EVENTS.get(e, {}) for et in DISARM_EVENT_TYPES) for e in present):
       return "disable_event"
     if self.off_seen and self.sd.enabled:
       return "reengaged_otherwise"
@@ -125,9 +151,11 @@ class BrakeHoldResume:
 
   def update(self, CS, CS_SP, events: Events, events_sp: EventsSP) -> None:
     if not self.enabled or self.sd is None:
+      self.ready = False
       return
     sd = self.sd
     frame = sd.sm.frame
+    self.ready_frame = frame
 
     brake_edge = CS.brakePressed and not self.brake_prev
     self.brake_prev = CS.brakePressed
@@ -140,12 +168,22 @@ class BrakeHoldResume:
     elif CS.standstill and self.standstill_frame is None:
       self.standstill_frame = frame
 
+    pcm_hold = CS.cruiseState.enabled and CS.cruiseState.standstill
+    blocking: list[int] = []
     if sd.disengage_on_accelerator:
       self._end("disengage_on_accelerator")
       self.resumed_frames = 0
-      return
+    else:
+      present = self._present(events)
+      blocking = self._blocking_no_entry(present)
+      self._update_hand_back(CS, CS_SP, events, frame, brake_edge, pcm_hold, present, blocking)
 
-    pcm_hold = CS.cruiseState.enabled and CS.cruiseState.standstill
+    self._update_cues(CS, events, events_sp, frame, pcm_hold, blocking)
+    self.ready = self.armed or self.window > 0
+
+  def _update_hand_back(self, CS, CS_SP, events: Events, frame: int, brake_edge: bool, pcm_hold: bool,
+                        present: set[int], blocking: list[int]) -> None:
+    sd = self.sd
     grant = CS_SP is not None and CS_SP.brakeHoldExitGrant
 
     # ARM: the driver's own brake press ends an engaged openpilot at a standstill with PCM cruise on. sd.enabled is
@@ -158,7 +196,6 @@ class BrakeHoldResume:
       self.panda_off_seen = False
       self.exit_frame = None
       self.pcm_enable_sent = False
-      self.no_entry_logged = False
       self._log("armed", standstill_s=round((frame - (self.standstill_frame or frame)) * DT_CTRL, 2))
 
     if self.armed:
@@ -170,13 +207,18 @@ class BrakeHoldResume:
         self.exit_frame = frame
 
       if grant and self.hold_seen and not CS.brakePressed:
-        self.armed = False
-        self.exit_frame = None
-        self.window = WINDOW_FRAMES
-        self.grant_frame = frame
-        self._log("grant", gas=CS.gasPressed)
+        if blocking:
+          # the state machine would refuse the engage: stand down now, so the car controller cancels as today
+          self._log("no_entry", events=[int(e) for e in blocking])
+          self._end("no_entry_at_grant")
+        else:
+          self.armed = False
+          self.exit_frame = None
+          self.window = WINDOW_FRAMES
+          self.grant_frame = frame
+          self._log("grant", gas=CS.gasPressed)
       else:
-        reason = self._disarm_reason(CS, frame)
+        reason = self._disarm_reason(CS, frame, present)
         if reason is not None:
           self._end(reason)
 
@@ -192,39 +234,39 @@ class BrakeHoldResume:
         self._end("cruise_off")
       elif sd.enabled:
         self._end("reengaged_otherwise")
+      elif blocking:
+        self._log("no_entry", events=[int(e) for e in blocking])
+        self._end("no_entry")
       else:
         if self._panda_confirms():
-          if events.contains(ET.NO_ENTRY):
-            if not self.no_entry_logged:
-              self._log("no_entry", events=[int(e) for e in events.names])
-              self.no_entry_logged = True
-          else:
-            events.add(EventName.pcmEnable)
-            self.pcm_enable_sent = True
+          events.add(EventName.pcmEnable)
+          self.pcm_enable_sent = True
         self.window -= 1
         if self.window == 0:
           self._end("window_timeout" if self.panda_off_seen else "window_timeout_no_panda_revoke", force_log=True)
 
-    # CUES
-    in_armed_hold = self.armed and pcm_hold and not sd.enabled
+  def _update_cues(self, CS, events: Events, events_sp: EventsSP, frame: int, pcm_hold: bool, blocking: list[int]) -> None:
+    sd = self.sd
+    # Press Brake: whenever the PCM holds with openpilot off and the brake up, armed or not (belt and braces: the hold
+    # should only last while armed, but the car's own hold can time out whatever openpilot thinks)
     warning = 0
-    if in_armed_hold and not CS.brakePressed and self.standstill_frame is not None:
+    if pcm_hold and not sd.enabled and not CS.brakePressed and self.standstill_frame is not None:
       stopped = frame - self.standstill_frame
       warning = 2 if stopped >= PRESS_BRAKE_NOW_FRAMES else 1 if stopped >= PRESS_BRAKE_FRAMES else 0
     if warning != self.warning:
       if warning > self.warning:
-        self._log("press_brake_warning", level=warning)
+        self._log("press_brake_warning", level=warning, armed=self.armed)
       self.warning = warning
 
-    if in_armed_hold:
-      if events.has(EventName.resumeRequired):
-        events.remove(EventName.resumeRequired)
-      if warning == 2:
-        events_sp.add(EventNameSP.brakeHoldPressBrakeNow)
-      elif warning == 1:
-        events_sp.add(EventNameSP.brakeHoldPressBrake)
-      else:
-        events_sp.add(EventNameSP.brakeHoldWaiting)
+    in_armed_hold = self.armed and pcm_hold and not sd.enabled
+    if in_armed_hold and events.has(EventName.resumeRequired):
+      events.remove(EventName.resumeRequired)
+    if warning == 2:
+      events_sp.add(EventNameSP.brakeHoldPressBrakeNow)
+    elif warning == 1:
+      events_sp.add(EventNameSP.brakeHoldPressBrake)
+    elif in_armed_hold and not blocking:
+      events_sp.add(EventNameSP.brakeHoldWaiting)
 
     if self.resumed_frames > 0:
       if sd.enabled and not CS.brakePressed:

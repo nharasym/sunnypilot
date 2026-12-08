@@ -71,6 +71,8 @@ struct SelfdriveStateSP @0x81c2f05a394cf4af {
   intelligentCruiseButtonManagement @1 :IntelligentCruiseButtonManagement;
   buttonsPressed @2 :UInt16;
   buttonsReleaseToggle @3 :UInt16;
+  # HL-FEAT(brake-hold): the hand-back hook is armed or its re-engage window is open (brake_hold_resume.py)
+  brakeHoldReady @4 :Bool;
 
   enum AudibleAlert {
     none @0;
@@ -449,6 +451,8 @@ struct CarControlSP @0xa5cd762cd951a455 {
   leadOne @2 :LeadData;
   leadTwo @3 :LeadData;
   intelligentCruiseButtonManagement @4 :IntelligentCruiseButtonManagement;
+  # HL-FEAT(brake-hold): selfdriveStateSP.brakeHoldReady; the Toyota car controller holds its cancel back only while set
+  brakeHoldReady @5 :Bool;
 
   struct Param {
     key @0 :Text;

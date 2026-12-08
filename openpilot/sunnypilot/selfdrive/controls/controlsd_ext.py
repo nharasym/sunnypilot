@@ -104,6 +104,9 @@ class ControlsExt(ModelStateBase):
     CC_SP.intelligentCruiseButtonManagement.sendButton = icbm_src.sendButton
     CC_SP.intelligentCruiseButtonManagement.vTarget = icbm_src.vTarget
 
+    # HL-FEAT(brake-hold): the hand-back hook's state for the Toyota car controller's cancel
+    CC_SP.brakeHoldReady = sm['selfdriveStateSP'].brakeHoldReady
+
     return CC_SP
 
   @staticmethod
