@@ -96,7 +96,7 @@ class FakeParams:
     return self.on
 
 
-T_PLAN = [float(x) for x in ModelConstants.T_IDXS]  # the plan's times, position.t (the plan gate reads t[-1] = 10 s)
+T_PLAN = [float(x) for x in ModelConstants.T_IDXS]  # the plan's times, position.t (the plan gate integrates velocity.x over them)
 
 
 def _plan(v_ego, stop_at=None, v_floor=0.0):
@@ -225,7 +225,7 @@ class TestAccelBoostRestore(unittest.TestCase):
     for p in PERSONALITIES:
       sm = _sm(p, v_ego=1.6, stop_at=7.0)
       self.assertIsNotNone(planned_stop(sm['modelV2'].position.x, sm['modelV2'].velocity.x))
-      self.assertGreaterEqual(plan_ahead(sm['modelV2'].position, 1.6), -1.0)
+      self.assertGreaterEqual(plan_ahead(sm['modelV2'].position, sm['modelV2'].velocity, 1.6), -1.0)
       self.assertEqual(_settled(sm), 0.0, p)
 
   def test_a_stop_ahead_releases_the_boost_at_one_m_per_s3(self):
@@ -284,7 +284,8 @@ class TestAccelBoostRestore(unittest.TestCase):
 
   def test_the_slowing_plan_has_no_stop(self):
     self.assertIsNone(planned_stop(*self.SLOWING))
-    self.assertAlmostEqual(plan_ahead(SimpleNamespace(x=self.SLOWING[0], t=T_PLAN), 13.0), -4.789, places=3)
+    # measured along the path: the speeds integrated over the plan's times (the kink at 6.3 s falls between two samples)
+    self.assertAlmostEqual(plan_ahead(SimpleNamespace(t=T_PLAN), SimpleNamespace(x=self.SLOWING[1]), 13.0), -4.786, places=3)
 
   def test_a_planned_slowdown_releases_the_boost_at_one_m_per_s3(self):
     # (a) the filter crosses -1.0 m/s on the second frame (0.68, then 1.27 m/s behind); from there the normal release
@@ -357,19 +358,30 @@ class TestAccelBoostRestore(unittest.TestCase):
         self.assertEqual(boost.update(self._slowing(p), 0.0, 0.0), 0.0, (name, p))
 
   def test_a_bad_plan_end_never_sticks(self):
-    # (f) a non-finite plan end, or one with no positive time, zeroes the boost for that frame and never enters the
-    # filter: on a clear road the next good frame builds from zero and the cap comes back; in a slowdown the gate stays
-    # shut (a NaN or inf held in the filter would open it for good; a 0 time would raise in plannerd)
+    # (f) a non-finite plan speed or time, times that do not increase, or lengths that differ zero the boost for that
+    # frame and never enter the filter: on a clear road the next good frame builds from zero and the cap comes back; in a
+    # slowdown the gate stays shut (a NaN or inf held in the filter would open it for good; a 0 time would raise in plannerd)
     nan, inf = float("nan"), float("inf")
     flat_x, flat_v = _plan(13.0)
-    bad_ends = {"x nan": (nan, 10.0), "x inf": (inf, 10.0), "x -inf": (-inf, 10.0), "t nan": (130.0, nan), "t inf": (130.0, inf),
-                "t zero": (130.0, 0.0), "t negative": (130.0, -10.0), "t tiny": (130.0, 5e-324)}
-    for name, (x_end, t_end) in bad_ends.items():
-      bad = (flat_x[:-1] + [x_end], flat_v)
+
+    def speed_at(i, value):
+      return flat_v[:i] + [value] + flat_v[i + 1:]
+
+    def time_at(i, value):
+      return T_PLAN[:i] + [value] + T_PLAN[i + 1:]
+
+    bad_plans = {"v end nan": (speed_at(-1, nan), T_PLAN), "v mid nan": (speed_at(16, nan), T_PLAN),
+                 "v end inf": (speed_at(32, inf), T_PLAN), "v mid -inf": (speed_at(8, -inf), T_PLAN),
+                 "t end nan": (flat_v, time_at(32, nan)), "t end inf": (flat_v, time_at(32, inf)),
+                 "t end zero": (flat_v, time_at(32, 0.0)), "t end negative": (flat_v, time_at(32, -10.0)),
+                 "t end tiny": (flat_v, time_at(32, 5e-324)), "t mid repeated": (flat_v, time_at(10, T_PLAN[9])),
+                 "v one short": (flat_v[:-1], T_PLAN)}
+    for name, (bad_v, bad_t) in bad_plans.items():
+      bad = (flat_x, bad_v)
       for p in PERSONALITIES:
         cap = get_boost_max(p)
         boost = self._cruising(p)
-        self.assertEqual(boost.update(_sm(p, v_ego=13.0, plan=bad, t=T_PLAN[:-1] + [t_end]), 0.0, 0.0), 0.0, (name, p))
+        self.assertEqual(boost.update(_sm(p, v_ego=13.0, plan=bad, t=bad_t), 0.0, 0.0), 0.0, (name, p))
         self.assertEqual((boost.boost, boost.total_boost), (0.0, 0.0), (name, p))
         self.assertTrue(math.isfinite(boost.plan_ahead_filter.x), (name, p))
         outs = [boost.update(_sm(p, v_ego=13.0), 0.0, 0.0) for _ in range(60)]
@@ -377,9 +389,27 @@ class TestAccelBoostRestore(unittest.TestCase):
         boost = AccelBoostSP()
         for _ in range(100):
           boost.update(self._slowing(p), 0.0, 0.0)
-        boost.update(_sm(p, v_ego=13.0, plan=bad, t=T_PLAN[:-1] + [t_end]), 0.0, 0.0)
+        boost.update(_sm(p, v_ego=13.0, plan=bad, t=bad_t), 0.0, 0.0)
         for _ in range(100):
           self.assertEqual(boost.update(self._slowing(p), 0.0, 0.0), 0.0, (name, p))
+
+  def test_a_bend_ahead_is_no_slowdown(self):
+    # HL-FIX(boost-plan-gate): the plan gate measures the plan's distance along the path. A bend held at a steady speed,
+    # or a loop on-ramp the model accelerates through, keeps the boost; comma's straight-ahead x[-1] / t[-1] reads both as
+    # slowdowns (below -1.0 m/s here), which on the owner's drives cut the boost through highway curves and merges
+    def bend(v0, lat, accel=0.0):
+      radius = v0 ** 2 / lat
+      s = [v0 * k + 0.5 * accel * k * k for k in T_PLAN]
+      return [radius * math.sin(d / radius) for d in s], [v0 + accel * k for k in T_PLAN]
+
+    cases = {"highway 1.5 m/s2": bend(30.0, 1.5), "highway 2.0 m/s2": bend(30.0, 2.0), "ramp 2.5 m/s2": bend(25.0, 2.5),
+             "town 1.5 m/s2": bend(11.0, 1.5), "loop on-ramp, speeding up": bend(11.0, 2.12, accel=0.5)}
+    for name, (x, v) in cases.items():
+      self.assertLess(x[-1] / T_PLAN[-1] - v[0], sp_accel_boost.PLAN_SLOW_GATE, name)  # what comma's formula would read
+      self.assertGreaterEqual(plan_ahead(SimpleNamespace(t=T_PLAN), SimpleNamespace(x=v), v[0]), 0.0, name)
+      for p in PERSONALITIES:
+        # the car is not in the bend yet (no curvature now): only the plan can see it
+        self.assertAlmostEqual(_settled(_sm(p, v_ego=v[0], plan=(x, v))), get_boost_max(p), places=9, msg=f"{name} {p}")
 
   def test_no_boost_while_the_curve_slowdown_eases_off(self):
     # HL-FIX(boost-curve-gate): comma's boost does the same; off, the boost cancelled up to 0.40 of the 0.5 ease-off
