@@ -16,12 +16,13 @@ Per selfdrived frame, called from CarSpecificEventsSP (Toyota branch) before the
   WINDOW   a grant opens a 0.5 s window. Inside it, with the brake up and cruise on, pcmEnable is added only when a
            pandaStates received after the grant frame shows every non-silent panda allowed, at least one such panda
            exists, and a pandaStates since arming showed the panda NOT allowed (so the confirmation is the panda's fresh
-           grant, not a stale true). Any brake press, cruise off or blocking NO_ENTRY closes the window; a grant with a
-           blocking NO_ENTRY present opens none. Blocking NO_ENTRY: any NO_ENTRY event other than pedalPressed, in this
-           frame's events so far or the last frame's (the stock state machine would refuse the engage anyway).
+           grant, not a stale true). Any brake press, cruise off or blocking NO_ENTRY closes the window. The PCM's exit
+           from the hold with a blocking NO_ENTRY present ends the hand-back on that frame (no window, whenever the grant
+           comes). Blocking NO_ENTRY: any NO_ENTRY event other than pedalPressed, in this frame's events so far or the
+           last frame's (the stock state machine would refuse the engage anyway).
   READY    published as selfdriveStateSP.brakeHoldReady (-> CarControlSP.brakeHoldReady): true only while armed or while
            the window is open. The car controller holds the cancel back only while it is set (and its own checks agree),
-           so any stand-down here (a disarm, DisengageOnAccelerator, a NO_ENTRY at the grant) gives today's cancel.
+           so any stand-down here (a disarm, DisengageOnAccelerator, a NO_ENTRY at the exit) gives today's cancel.
   CUES     brakeHoldWaiting (silent) replaces resumeRequired while armed in the hold, hidden while a blocking NO_ENTRY is
            present; brakeHoldResumed once per hand-back; whenever the PCM holds in 7 with openpilot off and the brake
            up (armed or not), from 150 s after the stop's FIRST standstill frame brakeHoldPressBrake (repeating prompt),
@@ -204,18 +205,20 @@ class BrakeHoldResume:
       if self.hold_seen and not pcm_hold and self.exit_frame is None:
         self.exit_frame = frame
 
-      if grant and self.hold_seen and not CS.brakePressed:
-        if blocking:
-          # the state machine would refuse the engage: stand down now, so the car controller cancels as today
-          self._log("no_entry", events=[int(e) for e in blocking])
-          self._end("no_entry_at_grant")
-        else:
-          self.armed = False
-          self.exit_frame = None
-          self.window = WINDOW_FRAMES
-          self.window_final = False
-          self.grant_frame = frame
-          self._log("grant", gas=CS.gasPressed)
+      granted = grant and self.hold_seen and not CS.brakePressed
+      if blocking and (self.exit_frame is not None or granted):
+        # the PCM left its hold while the state machine would refuse the engage: stand down on the exit frame itself, before
+        # any grant (the RES grant can trail the exit by up to GRANT_WAIT_FRAMES), so the car controller never starts its
+        # grace and its cancel counts from the exit as today
+        self._log("no_entry", events=[int(e) for e in blocking])
+        self._end("no_entry_at_grant" if granted else "no_entry_at_exit")
+      elif granted:
+        self.armed = False
+        self.exit_frame = None
+        self.window = WINDOW_FRAMES
+        self.window_final = False
+        self.grant_frame = frame
+        self._log("grant", gas=CS.gasPressed)
       else:
         reason = self._disarm_reason(CS, frame, present)
         if reason is not None:

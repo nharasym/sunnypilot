@@ -718,24 +718,45 @@ class TestCarControllerAgrees(HookTest):
     self.assertEqual(s, self.stand_down_frame(d, s - 1))
     self.assert_todays_cancel(d, s)
 
-  def test_no_entry_at_the_grant(self):
-    # e.g. driver monitoring's lockout: the hold goes on, but the exit gets no grace: the cancel ~0.2 s after the exit
+  def test_no_entry_at_the_exit(self):
+    # e.g. driver monitoring's lockout: the hold goes on, but the exit gets no grace. FINAL ROUND N1: the hook stands down
+    # on the exit frame, so a grant arriving later (RES pending path) can no longer restart the grace: the cancel counts from
+    # the exit as r73's does. Only a grant that reaches card before the stand-down does (within the selfdrived -> card lag
+    # of the exit: the gas path, RES before the exit) still holds it back until then: exit + 20 + lag
     for gas in (False, True):
-      with self.subTest(gas=gas):
-        self.cloudlog.reset_mock()
-        d = Drive()
-        self.sit_in_hold(d)
-        d.extra_events = [EventName.tooDistracted]
-        d.run(10, pcm=7)
-        self.assertTrue(d.log[-1]["ready"], "armed: the hold itself is not cut short")
-        x = d.exit_hold(gas=gas)
-        d.run(2 * SEC, pcm=8, gasPressed=gas)
-        self.assertFalse(any(r["hook_pcm_enable"] for r in d.log))
-        self.assertTrue("end:no_entry_at_grant" in self.actions())
-        down = self.stand_down_frame(d, x)
-        self.assertEqual(x + 1, down, "the frame the grant shows in carStateSP")
-        self.assert_todays_cancel(d, down)
-        self.assertLessEqual(max(self.first_cancels(d).values()) - x, CRUISE_CANCEL_DELAY_FRAMES + 4)
+      for grant_lag in (0, 1, 5, 13, GRANT_LAG_MAX):
+        with self.subTest(gas=gas, grant_lag=grant_lag):
+          self.cloudlog.reset_mock()
+          d = Drive()
+          self.sit_in_hold(d)
+          d.extra_events = [EventName.tooDistracted]
+          d.run(10, pcm=7)
+          self.assertTrue(d.log[-1]["ready"], "armed: the hold itself is not cut short")
+          x = d.exit_hold(gas=gas, grant_lag=grant_lag)
+          d.run(2 * SEC, pcm=8, gasPressed=gas)
+          self.assertFalse(any(r["hook_pcm_enable"] for r in d.log))
+          self.assertTrue("end:no_entry_at_exit" in self.actions())
+          self.assertEqual(x, self.stand_down_frame(d, x - 1), "on the exit frame")
+          expected = {lag: x + CRUISE_CANCEL_DELAY_FRAMES + (lag if grant_lag < lag else 0) for lag in LAGS}
+          self.assertEqual(expected, self.first_cancels(d))
+
+  def test_no_entry_after_the_exit_before_a_late_grant(self):
+    # the NO_ENTRY shows up while the hook waits for a RES grant: stand down then, the cancel still counts from the exit
+    d = Drive()
+    self.sit_in_hold(d)
+    x = d.exit_hold(gas=False, grant=False)
+    d.run(4, pcm=8)
+    self.assertTrue(d.log[-1]["ready"], "waiting for the grant")
+    d.extra_events = [EventName.tooDistracted]
+    n = d.step(pcm=8)["frame"]
+    d.run(7, pcm=8)
+    d.grant_frames = 10  # carstate grants 12 updates after the exit (carStateSP shows it at 13)
+    d.run(2 * SEC, pcm=8)
+    self.assertTrue(any(r["grant_new"] for r in d.log if r["frame"] > n))
+    self.assertFalse(any(r["hook_pcm_enable"] for r in d.log))
+    self.assertTrue("end:no_entry_at_exit" in self.actions())
+    self.assertEqual(n, self.stand_down_frame(d, x))
+    self.assertEqual(dict.fromkeys(LAGS, x + CRUISE_CANCEL_DELAY_FRAMES), self.first_cancels(d))
 
   def test_no_entry_arriving_with_the_grant(self):
     # a NO_ENTRY added before the hook on the very frame the grant shows: no window at all, same-frame stand-down
