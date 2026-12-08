@@ -280,6 +280,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StopAssistLightsOffsetFt", {PERSISTENT | BACKUP, INT, "10"}},
     // HL-FEAT(curve-slowdown-toggle): upstream's gentle slowdown before sharp curves (#39307); default ON = stock
     {"CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // HL-FEAT(brake-hold): Toyota, brake at an openpilot stop keeps the car's own hold; accelerator or RES hands back.
+    // Latched at car start (CarParamsSP flags + panda safety param); default OFF
+    {"ToyotaStandstillBrakeHold", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
