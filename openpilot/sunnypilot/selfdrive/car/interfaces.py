@@ -128,6 +128,8 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "ToyotaStopAndGoHack",
     "ToyotaTSS2Smooth",
     "ToyotaStockHudLatOff",  # HL-FEAT(stock-hud-lat-off)
+    "ToyotaStandstillBrakeHold",  # HL-FEAT(brake-hold)
+    "DisengageOnAccelerator",  # HL-FEAT(brake-hold): the hand-back is never set up with it on
   ])
 
   return [{k: params.get(k, return_default=True)} for k in keys]

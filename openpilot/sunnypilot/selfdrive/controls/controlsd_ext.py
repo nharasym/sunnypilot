@@ -108,8 +108,11 @@ class ControlsExt(ModelStateBase):
       'vTarget': icbm_src.vTarget,
     }
 
+    # HL-FEAT(brake-hold): the hand-back hook's state for the Toyota car controller's cancel. Written every 100 Hz frame
+    # (outside the radarState-rate lead cache above); a never-received selfdriveStateSP reads False (SubMaster default).
     return custom.CarControlSP.new_message(leadOne=self._leads[0], leadTwo=self._leads[1], mads=mads,
-                                           intelligentCruiseButtonManagement=icbm)
+                                           intelligentCruiseButtonManagement=icbm,
+                                           brakeHoldReady=bool(sm['selfdriveStateSP'].brakeHoldReady))
 
   @staticmethod
   def publish_ext(CC_SP: custom.CarControlSP, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:

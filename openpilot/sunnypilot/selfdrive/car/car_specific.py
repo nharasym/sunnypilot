@@ -11,6 +11,7 @@ from opendbc.car import structs
 from opendbc.car.chrysler.values import RAM_DT
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.sunnypilot.selfdrive.car.brake_hold_resume import BrakeHoldResume
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
 EventName = log.OnroadEvent.EventName
@@ -43,6 +44,14 @@ class CarSpecificEventsSP:
     # start re-armed so the first approach of a drive chimes
     self.bsm_clear_frames = {"left": BSM_REARM_FRAMES, "right": BSM_REARM_FRAMES}
 
+    # HL-FEAT(brake-hold): inert unless the car start latched ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD
+    self.brake_hold = BrakeHoldResume(CP, CP_SP)
+
+  def attach_selfdrived(self, selfdrived) -> None:
+    """HL-FEAT(brake-hold): the hand-back reads selfdrived's state (enabled, pandaStates, events_prev, live
+    DisengageOnAccelerator)"""
+    self.brake_hold.attach(selfdrived)
+
   def update(self, CS: structs.CarState, CS_SP, events: Events):
     events_sp = EventsSP()
 
@@ -70,6 +79,9 @@ class CarSpecificEventsSP:
         if CS.cruiseState.standstill and not CS.brakePressed and self.CP_SP.enableGasInterceptor:
           if events.has(EventName.resumeRequired):
             events.remove(EventName.resumeRequired)
+
+      # HL-FEAT(brake-hold): hand-back from the PCM's standstill hold, see brake_hold_resume.py
+      self.brake_hold.update(CS, CS_SP, events, events_sp)
 
       # HL-FEAT(bsm-approaching): audible alert when the driver signals toward a side where the
       # factory BSM radar flags a fast-APPROACHING vehicle (closing from the rear quarter, not
