@@ -194,7 +194,8 @@ def longitudinal_maneuver_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
 
 def personality_changed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   personality = str(personality).title()
-  return NormalPermanentAlert(f"Driving Personality: {personality}", duration=1.5)
+  # HL-FEAT(personality-alert): the wording this fork had before the 2026-11 sync (upstream now says "Driving Personality")
+  return NormalPermanentAlert(f"Following Distance: {personality}", duration=1.5)
 
 
 def invalid_lkas_setting_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -902,7 +903,8 @@ if HARDWARE.get_device_type() == 'mici':
       ET.USER_DISABLE: UserImmediateDisableAlert("Reverse"),
       ET.NO_ENTRY: NoEntryAlert("Reverse"),
     },
-    EventName.personalityChanged: {},
+    # HL-FEAT(personality-alert): upstream #39327 blanked personalityChanged here; this fork keeps the base table's
+    # "Following Distance: <name>" alert on the comma four, so no override
   })
 
 

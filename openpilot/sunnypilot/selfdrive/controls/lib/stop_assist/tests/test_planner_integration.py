@@ -9,20 +9,29 @@ See the LICENSE.md file in the root directory for more details.
 # real planner import later in the same process (the on-device shim) is unaffected. This is the r20 crash class
 # (plannerd crash-looped on an enum mismatch inside update()): update() and publish() run here in every state.
 # Stop Assist always gets FakeParams, never the device's real params. unittest.TestCase, setUp only.
+# r73: the restored Acceleration Boost and the Curve Slowdown setting are pinned ON with fakes too, and every frame
+# carries the model's brake/gas press probabilities, so the boost is live in these runs (it never was before: the empty
+# disengagePredictions sent it down its early return, and the Mac Params stub read both settings as off).
 import importlib
+import math
 import random
 import sys
 import types
 import unittest
 
+from unittest.mock import patch
+
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 from openpilot.selfdrive.modeld.constants import index_function
+from openpilot.sunnypilot.selfdrive.controls.lib import accel_boost as sp_accel_boost
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   FakeParams, T_IDXS, plan_cruise, plan_parked, plan_standstill_go, plan_stop, quiet_faults,
 )
@@ -138,8 +147,12 @@ class FakePM:
               'events': events}
 
 
+# the worst case for Stop Assist: the model sees no brake press coming and a likely gas press, so the boost wants its cap
+BOOST_PROBS = (0.05, 0.9)  # brake, gas press probability (the boost reads index 1 of each)
+
+
 def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False, engaged=True, lead=None, big=False,
-               v_cruise_kph=60.0) -> FakeSM:
+               v_cruise_kph=60.0, boost_probs=BOOST_PROBS, yaw_rate=1e-4) -> FakeSM:
   sm = FakeSM()
   sm.logMonoTime['modelV2'] = int(t_ns)
   cs = messaging.new_message('carState').carState
@@ -160,11 +173,13 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   md.position.x = [float(e) for e in plan[0]]
   md.position.t = [float(e) for e in T_IDXS]  # r71: upstream's accel boost and curve slowdown read the plan's times
   md.velocity.x = [float(e) for e in plan[1]]
-  md.orientationRate.z = [1e-4] * len(T_IDXS)
+  md.orientationRate.z = [float(yaw_rate)] * len(T_IDXS)  # a sharp bend ahead triggers the stock curve slowdown
   md.action.desiredAcceleration = float(a_model)
   md.action.shouldStop = bool(model_stop)
   md.timestampEof = max(int(t_ns) - 55_000_000, 0)
   md.big = bool(big)
+  md.meta.disengagePredictions.brakePressProbs = [float(boost_probs[0])] * 6
+  md.meta.disengagePredictions.gasPressProbs = [float(boost_probs[1])] * 6
   sm['modelV2'] = md
   rs = messaging.new_message('radarState').radarState
   if lead is not None:
@@ -173,10 +188,24 @@ def make_frame(t_ns, v_ego, plan, a_model, model_stop, *, gas=False, brake=False
   return sm
 
 
-def new_planner(lights: bool, offset_ft=3):
+class PlannerSettings:
+  """The two r73 planner settings, both at their declared default (on)."""
+
+  def __init__(self, boost=True, curve=True):
+    self.d = {"AccelBoostSP": boost, "CurveSlowdown": curve}
+
+  def get_bool(self, key, block=False):
+    return bool(self.d[key])
+
+  def get(self, key, block=False, return_default=False):
+    return self.d[key]
+
+
+def new_planner(lights: bool, offset_ft=3, boost=True, curve=True):
   CP = car.CarParams.new_message(openpilotLongitudinalControl=True, brand="toyota", longitudinalActuatorDelay=0.15)
   planner = LP.LongitudinalPlanner(CP, custom.CarParamsSP.new_message())
   planner.stop_assist.params = FakeParams(lights, offset_ft)  # before the first update: never the real params
+  planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   return planner
 
 
@@ -201,6 +230,7 @@ class Drive:
     self.p, self.pm, self.spy = planner, FakePM(), spy(planner)
     self.t, self.x, self.v, self.stop_at = 10 ** 9, 0.0, float(v0), stop_at
     self.green, self.lead, self.gas = False, None, False
+    self.yaw = 1e-4
     self.log: list[dict] = []
 
   def step(self):
@@ -211,7 +241,7 @@ class Drive:
       d = self.stop_at - (self.x - 0.055 * self.v)
       plan, a_model = (plan_stop(self.v, d), -0.8 * self.v ** 2 / (2 * d)) if self.v > 0.05 and d > 0.05 else (plan_parked(), -0.3)
     model_stop = self.v < 0.3 and a_model < 0.1
-    sm = make_frame(self.t, self.v, plan, a_model, model_stop, lead=self.lead, gas=self.gas)
+    sm = make_frame(self.t, self.v, plan, a_model, model_stop, lead=self.lead, gas=self.gas, yaw_rate=self.yaw)
     self.p.update(sm)
     self.p.publish(sm, self.pm)
     a = -2.0 if (self.p.output_should_stop and self.v < 0.3) else float(self.p.output_a_target)
@@ -250,6 +280,117 @@ def _outputs(planner, pm):
 
 
 class TestPlannerIntegration(unittest.TestCase):
+  # r73 tests: each runs inside OpenpilotPrefix (fresh, empty params) so the device's stored settings cannot change the
+  # verdict: with SmartCruiseControlVision=1 stored, Smart Cruise Control swapped the curve slowdown out (final review M-SCCV)
+  def test_the_restored_boost_is_live_in_these_runs(self):
+    with OpenpilotPrefix():
+      self._boost_is_live()
+
+  def _boost_is_live(self):
+    drive = Drive(new_planner(lights=True), v0=10.0, stop_at=None)
+    for _ in range(100):
+      rec = drive.step()
+    assert drive.p.accel_boost is drive.p.accel_boost_sp
+    e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
+    assert e2e > 0.8 + 0.2, e2e  # the model asks 0.8; the boost adds its cap on top (Aggressive 0.4: capnp's default personality)
+    assert drive.p.accel_boost_sp.total_boost > 0.2
+
+  def test_the_boost_steps_aside_for_the_curve_slowdown(self):
+    with OpenpilotPrefix():
+      self._boost_steps_aside_for_the_curve()
+
+  def _boost_steps_aside_for_the_curve(self):
+    # HL-FIX(boost-curve-gate): cruising with the boost at its cap, then the plan shows a sharp bend (stock CurveSpeed's
+    # 2.8 m/s2 trigger); the model's own curvature stays 0, so only the curve gate can take the boost away
+    drive = Drive(new_planner(lights=False), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    assert boost.total_boost > 0.2, boost.total_boost
+    drive.yaw = 3.0 / drive.v  # 3 m/s2 sideways ahead
+    cap = boost.boost
+    prev = None
+    for k in range(20):
+      rec = drive.step()
+      offset = drive.p.curve_speed.accel_offset
+      e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
+      assert offset < 0.0
+      if k == 0:
+        assert abs(boost.boost - (cap - 1.0 * DT)) < 1e-9, (cap, boost.boost)  # the release starts on the first offset frame
+      if prev is not None:
+        assert e2e <= prev + 1e-9, (k, e2e, prev)  # the request only goes down while the slowdown builds
+      prev = e2e
+    assert boost.boost == 0.0 and abs(e2e - (0.8 + offset)) < 1e-6, (boost.boost, e2e, offset)  # the full ease-off applies
+    drive.yaw = 1e-4
+    for _ in range(40):
+      drive.step()
+    assert drive.p.curve_speed.accel_offset == 0.0 and boost.boost > 0.0  # past the bend: the boost builds back
+
+  def test_the_boost_is_gone_before_stop_assist_acts(self):
+    with OpenpilotPrefix():
+      self._boost_gone_before_stop_assist()
+
+  def _boost_gone_before_stop_assist(self):
+    # HL-FIX(boost-stop-gate): cruising with the boost at its cap (about 22 mph after 5 s), then a red light appears in the
+    # plan 60 m ahead
+    drive = Drive(new_planner(lights=True), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    cap = boost.boost
+    assert cap > 0.2 and boost.total_boost > 0.2, (cap, boost.total_boost)
+    drive.stop_at = drive.x + 60.0
+    n0, frames = len(drive.log), 0
+    while boost.boost > 0.0:
+      drive.step()
+      frames += 1
+      assert frames <= math.ceil(cap / DT) + 1, boost.boost  # released at 1.0 m/s3 from the first frame with the stop
+    assert drive.p.stop_assist.state not in (State.APPROACH, State.FINAL, State.HOLD)
+    zero_from = len(drive.log)
+    drive.until(State.HOLD)
+    acting = [r for r in drive.log[n0:] if r['state'] in (State.APPROACH, State.FINAL, State.HOLD)]
+    assert acting and all(drive.log.index(r) >= zero_from for r in acting)  # Stop Assist only ever acted with no boost left
+    assert boost.boost == 0.0 and boost.total_boost == 0.0
+
+  def test_the_boost_is_gone_before_a_far_light_is_in_the_plan(self):
+    with OpenpilotPrefix():
+      self._boost_gone_before_the_stop_is_in_the_plan()
+
+  def _far_light(self, plan_gate: bool):
+    """Cruise with the boost at its cap (about 12.6 m/s after 5 s), then a red light 120 m ahead: the model's plan eases
+    toward it (about 3 m/s below the car's speed on average) but ends near 6 m/s, so for the next ~6 s the stop lies
+    beyond the 10 s plan. Returns per frame after the light: (boost, the plan holds a stop), until the stop is in it."""
+    drive = Drive(new_planner(lights=True), v0=8.0, stop_at=None)
+    for _ in range(100):
+      drive.step()
+    boost = drive.p.accel_boost_sp
+    assert abs(boost.boost - 0.4) < 1e-9 and boost.total_boost > 0.2, (boost.boost, boost.total_boost)
+    models, update = [], drive.p.update
+    drive.p.update = lambda sm: (models.append(sm['modelV2']), update(sm))
+    drive.stop_at = drive.x + 120.0
+    out = []
+    with patch.object(sp_accel_boost, "PLAN_SLOW_GATE", sp_accel_boost.PLAN_SLOW_GATE if plan_gate else -math.inf):
+      for _ in range(400):
+        drive.step()
+        in_plan = planned_stop(models[-1].position.x, models[-1].velocity.x) is not None
+        out.append((boost.boost, in_plan))
+        if in_plan:
+          return out
+    raise AssertionError("the stop never entered the plan")
+
+  def _boost_gone_before_the_stop_is_in_the_plan(self):
+    # HL-FIX(boost-plan-gate), r73 final review BG-1: the stop gate sees the light only once the 10 s plan reaches it;
+    # the plan gate takes the boost away while the light is still beyond the plan
+    gated = self._far_light(plan_gate=True)
+    gone = next(k for k, (b, _) in enumerate(gated) if b == 0.0)
+    assert not any(in_plan for _, in_plan in gated[:gone + 1])  # only the plan gate could have acted
+    assert gone <= math.ceil(0.4 / DT) + 3, gone  # the 0.3 s filter crosses -1.0 m/s, then the 1.0 m/s3 release
+    assert all(b == 0.0 for b, _ in gated[gone:]), gated[gone:]  # and it stays off until the stop is in the plan
+    assert len(gated) - gone > 100, (gone, len(gated))  # 5 s and more before the stop gate could see the light
+    # without the plan gate the boost is still at its cap there, and still lifts the easing when the stop enters the plan
+    ungated = self._far_light(plan_gate=False)
+    assert ungated[gone][0] == 0.4 and ungated[-1][0] > 0.3, (ungated[gone], ungated[-1])
+
   def test_setting_off_is_bit_identical_to_no_hook(self):
     off, ref = new_planner(lights=False), new_planner(lights=False)
     ref.stop_assist.update = lambda sm, candidates: []
