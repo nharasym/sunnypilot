@@ -669,6 +669,19 @@
               ]
             },
             {
+              "key": "AccelBoostSP",
+              "widget": "toggle",
+              "title": "Acceleration Boost",
+              "description": "Adds a small push on top of the driving model's acceleration: up to 0.40 m/s2 in Aggressive, 0.25 in Standard, 0.10 in Relaxed. It fades out as the model brakes (none at 0.7 m/s2 of braking), when the model expects you to brake, and in curves, and it stays off while the model plans to slow down (a red light, a stop sign, a stopped car or slower traffic ahead) or while Curve Slowdown eases off before a sharp bend. Never goes past your set speed, and lead-car following still comes first. Off: openpilot's own boost instead (none in Relaxed).",
+              "enablement": [
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "IntelligentCruiseButtonManagement",
               "widget": "toggle",
               "title": "Intelligent Cruise Button Management (ICBM) (Alpha)",
@@ -2439,6 +2452,24 @@
               "type": "capability",
               "field": "has_bsm",
               "equals": true
+            }
+          ]
+        },
+        {
+          "key": "CurveSlowdown",
+          "widget": "toggle",
+          "title": "Curve Slowdown",
+          "description": "When openpilot controls gas and brakes, it adds a gentle extra ease-off (up to about 0.5 m/s2) when it predicts a sharp bend ahead, such as a tight ramp or turn. Off removes only this extra ease-off. The driving model still slows for curves on its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control Vision on, Vision handles curves and this setting has no effect. Default on.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
             }
           ]
         },
