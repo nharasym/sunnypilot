@@ -4,6 +4,7 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
@@ -47,6 +48,10 @@ class LongControl:
     self.pid = PIDController(0.0, (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
+    # HL-FEAT(brake-hold): engaging at a standstill (the RES or accelerator hand-back from Toyota's hold, or any engage
+    # while stopped) goes straight to stopAccel instead of ramping down from 0 at 1 m/s^3: a hybrid creeps at
+    # ACCEL_CMD ~0 once the PCM is back in state 8
+    self.brake_hold = CP.brand == 'toyota' and bool(CP_SP.flags & ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD)
 
   def reset(self):
     self.pid.reset()
@@ -56,6 +61,7 @@ class LongControl:
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
+    long_control_state_prev = self.long_control_state
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        should_stop, CS.brakePressed,
                                                        CS.cruiseState.standstill)
@@ -65,6 +71,8 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
+      if self.brake_hold and long_control_state_prev == LongCtrlState.off and CS.standstill:  # HL-FEAT(brake-hold)
+        output_accel = self.CP.stopAccel
       if output_accel > self.CP.stopAccel:
         output_accel = min(output_accel, 0.0)
         # TODO: can we just go straight to stopAccel?

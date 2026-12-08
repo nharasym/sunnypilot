@@ -2493,6 +2493,38 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaStandstillBrakeHold",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Brake to Hold at Stops",
+          "description": "Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake no longer cancels cruise with a double chime: the car keeps holding the stop even after you lift your foot. Press Resume or the accelerator to go and openpilot takes over again (\"openpilot resumed\"). Works at any stop, behind a car or not. After 2.5 minutes stopped, a repeating alert asks you to press the brake, because the car's own hold may time out. Needs Disengage on Accelerator off. Takes effect at the next car start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "param",
+              "key": "DisengageOnAccelerator",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
         }
       ]
     }

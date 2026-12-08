@@ -169,7 +169,7 @@ class DeviceLayoutSP(DeviceLayout):
 
   @staticmethod
   def _handle_always_offroad():
-    if ui_state.engaged:
+    if ui_state.always_offroad_blocked:  # HL-FIX(offroad-park): MADS paused in Park no longer blocks
       gui_app.push_widget(alert_dialog(tr("Disengage to Enter Always Offroad Mode")))
       return
 
@@ -184,7 +184,7 @@ class DeviceLayoutSP(DeviceLayout):
                         tr("Are you sure you want to enter Always Offroad mode?")
 
     def _set_always_offroad(result: int):
-      if result == DialogResult.CONFIRM and not ui_state.engaged:
+      if result == DialogResult.CONFIRM and not ui_state.always_offroad_blocked:  # HL-FIX(offroad-park)
         ui_state.params.put_bool("OffroadMode", not _offroad_mode_state)
 
     gui_app.push_widget(ConfirmDialog(_offroad_mode_str, tr("Confirm"), callback=lambda result: _set_always_offroad(result)))
