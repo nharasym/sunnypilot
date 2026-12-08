@@ -103,6 +103,14 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
     Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleLow, .1)
 
 
+# HL-FEAT(brake-hold): the comma four (mici) gets shorter strings
+BRAKE_HOLD_TEXT = {
+  "waiting": ("Holding: Resume or Gas",) if IS_MICI else ("Holding: press Resume or accelerator",),
+  "press": ("Press Brake", "Hold may end soon") if IS_MICI else ("Press the Brake", "The car's hold may end soon"),
+  "press_now": ("Press Brake Now", "Car may creep") if IS_MICI else ("PRESS THE BRAKE NOW", "The car may stop holding and creep"),
+}
+
+
 class EventsSP(EventsBase):
   def __init__(self):
     super().__init__()
@@ -310,5 +318,43 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # must exist: selfdrived indexes EVENTS_SP by the raw event number, and a missing one is a KeyError there.
   EventNameSP.stopAssist: {
     ET.WARNING: stop_assist_alert,
+  },
+
+  # HL-FEAT(brake-hold): Toyota standstill hold after the driver's brake press at an openpilot stop
+  # (openpilot/sunnypilot/selfdrive/car/brake_hold_resume.py). ET.PERMANENT: openpilot is disengaged during the hold, and
+  # warnings only show while engaged. No NO_ENTRY on any of them: they must never block the hand-back they describe.
+  # Waiting: silent and LOWER, it stays up for the whole hold.
+  EventNameSP.brakeHoldWaiting: {
+    ET.PERMANENT: Alert(
+      BRAKE_HOLD_TEXT["waiting"][0],
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # Resumed: text only (owner decision J2), re-added for 2 s by the hook, once per hand-back
+  EventNameSP.brakeHoldResumed: {
+    ET.PERMANENT: Alert(
+      "openpilot resumed",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # From 150 s after the stop began, brake up: the car's own hold may time out. Repeats until the brake is pressed, the
+  # hold ends or openpilot takes over (owner decision D2), escalating at 165 s like the driver-monitoring ladder.
+  # promptRepeat and warningSoft both play in Quiet Mode (quiet_mode.ALERTS_ALWAYS_PLAY).
+  EventNameSP.brakeHoldPressBrake: {
+    ET.PERMANENT: Alert(
+      *BRAKE_HOLD_TEXT["press"],
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.promptRepeat, .2),
+  },
+
+  EventNameSP.brakeHoldPressBrakeNow: {
+    ET.PERMANENT: Alert(
+      *BRAKE_HOLD_TEXT["press_now"],
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, .2),
   },
 }

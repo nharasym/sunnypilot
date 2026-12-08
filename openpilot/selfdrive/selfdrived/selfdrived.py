@@ -182,6 +182,7 @@ class SelfdriveD:
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
 
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
+    self.car_events_sp.attach_selfdrived(self)  # HL-FEAT(brake-hold)
 
     self.button_state_tracker = ButtonStateTracker()
 
