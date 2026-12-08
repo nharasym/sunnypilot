@@ -90,8 +90,9 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
   def _handle_always_offroad(self, enable: bool):
 
+    # HL-FIX(offroad-park): always_offroad_blocked, not engaged: MADS paused in Park no longer blocks
     def _set_offroad_status(status: bool):
-      if not ui_state.engaged:
+      if not ui_state.always_offroad_blocked:  # re-checked at confirm time
         ui_state.params.put_bool("OffroadMode", status)
         ui_state.always_offroad = status
 
@@ -99,7 +100,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
       dlg = BigConfirmationDialog(tr("slide to exit always offroad"), self.icon_offroad_slider, red=False,
                                   confirm_callback=lambda: _set_offroad_status(False))
     else:
-      if ui_state.engaged:
+      if ui_state.always_offroad_blocked:
         gui_app.push_widget(BigDialog(tr("disengage to enable always offroad"), "", ))
         return
 
