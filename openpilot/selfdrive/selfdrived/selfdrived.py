@@ -649,6 +649,7 @@ class SelfdriveD:
     icbm.vTarget = self.icbm.v_target
 
     self.button_state_tracker.publish(ss_sp)
+    ss_sp.brakeHoldReady = self.car_events_sp.brake_hold.published_ready(self.sm.frame)  # HL-FEAT(brake-hold)
 
     self.pm.send('selfdriveStateSP', ss_sp_msg)
 
