@@ -23,11 +23,11 @@ Per selfdrived frame, called from CarSpecificEventsSP (Toyota branch) before the
   READY    published as selfdriveStateSP.brakeHoldReady (-> CarControlSP.brakeHoldReady): true only while armed or while
            the window is open. The car controller holds the cancel back only while it is set (and its own checks agree),
            so any stand-down here (a disarm, DisengageOnAccelerator, a NO_ENTRY at the exit) gives today's cancel.
-  CUES     brakeHoldWaiting (silent) replaces resumeRequired while armed in the hold, hidden while a blocking NO_ENTRY is
-           present; brakeHoldResumed once per hand-back; whenever the PCM holds in 7 with openpilot off and the brake
-           up (armed or not), from 150 s after the stop's FIRST standstill frame brakeHoldPressBrake (repeating prompt),
-           from 165 s brakeHoldPressBrakeNow (repeating critical). The car's own hold may time out (Toyota's manual:
-           about 3 minutes, unmeasured here).
+  CUES     brakeHoldWaiting (silent) replaces resumeRequired while armed in the hold, brakeHoldUnavailable ("drive
+           manually", silent) in its place while a blocking NO_ENTRY is present; brakeHoldResumed once per hand-back;
+           whenever the PCM holds in 7 with openpilot off and the brake up (armed or not), from 150 s after the stop's
+           FIRST standstill frame brakeHoldPressBrake (repeating prompt), from 165 s brakeHoldPressBrakeNow (repeating
+           critical). The car's own hold may time out (Toyota's manual: about 3 minutes, unmeasured here).
   INERT    whenever selfdrived's live DisengageOnAccelerator is on, except for the Press Brake warnings (the panda's
            grant is then the harmless side: with ready down the car controller's cancel ends cruise ~0.2 s after the
            exit).
@@ -276,8 +276,8 @@ class BrakeHoldResume:
       events_sp.add(EventNameSP.brakeHoldPressBrakeNow)
     elif warning == 1:
       events_sp.add(EventNameSP.brakeHoldPressBrake)
-    elif in_armed_hold and not blocking:
-      events_sp.add(EventNameSP.brakeHoldWaiting)
+    elif in_armed_hold:
+      events_sp.add(EventNameSP.brakeHoldUnavailable if blocking else EventNameSP.brakeHoldWaiting)
 
     if self.resumed_frames > 0:
       if sd.enabled and not CS.brakePressed:

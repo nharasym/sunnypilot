@@ -422,6 +422,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     brakeHoldResumed @30;
     brakeHoldPressBrake @31;
     brakeHoldPressBrakeNow @32;
+    brakeHoldUnavailable @33;
   }
 }
 

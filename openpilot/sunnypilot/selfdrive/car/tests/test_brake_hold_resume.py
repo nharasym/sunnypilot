@@ -55,6 +55,7 @@ AudibleAlert = log.SelfdriveState.AudibleAlert
 GearShifter = structs.CarState.GearShifter
 SafetyModel = structs.CarParams.SafetyModel
 HOLD_FLAGS = ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD | ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD_RES
+BRAKE_HOLD_EVENTS = ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow", "brakeHoldUnavailable")
 SEC = int(1 / DT_CTRL)
 CAR = "TOYOTA_HIGHLANDER_TSS2"
 ACC_CONTROL_ADDR = 0x343  # CANCEL_REQ = data[3] & 0x01
@@ -791,24 +792,67 @@ class TestCarControllerAgrees(HookTest):
 
 
 class TestCues(HookTest):
-  def test_waiting_hidden_while_a_no_entry_blocks(self):
+  def test_unavailable_in_place_of_waiting_while_a_no_entry_blocks(self):
+    # FINAL ROUND N2: the hold goes on, but RES or the accelerator would only resume the PCM briefly before the cancel
     d = Drive()
     d.engaged_stop()
     d.brake_into_hold(1.0)
     self.assertTrue(EventNameSP.brakeHoldWaiting in d.log[-1]["sp"])
+    self.assertNotIn(EventNameSP.brakeHoldUnavailable, d.log[-1]["sp"])
     d.extra_events = [EventName.tooDistracted]
     d.run(5, pcm=7)
-    self.assertNotIn(EventNameSP.brakeHoldWaiting, d.log[-1]["sp"])
+    self.assertEqual([EventNameSP.brakeHoldUnavailable], d.log[-1]["sp"])
     self.assertNotIn(EventName.resumeRequired, d.log[-1]["events"])
     self.assertTrue(d.hook.armed)
     d.extra_events = []
     d.run(2, pcm=7)
-    self.assertTrue(EventNameSP.brakeHoldWaiting in d.log[-1]["sp"])
-    d.late_events = [EventName.selfdriveInitializing]  # NO_ENTRY only, added after the hook: hidden from the next frame
+    self.assertEqual([EventNameSP.brakeHoldWaiting], d.log[-1]["sp"])
+    d.late_events = [EventName.selfdriveInitializing]  # NO_ENTRY only, added after the hook: swapped from the next frame
     d.run(2, pcm=7)
     d.late_events = []
-    self.assertNotIn(EventNameSP.brakeHoldWaiting, d.log[-1]["sp"])
+    self.assertEqual([EventNameSP.brakeHoldUnavailable], d.log[-1]["sp"])
     self.assertTrue(d.hook.armed)
+
+  def test_unavailable_changes_nothing_but_the_cue(self):
+    # a persistent NO_ENTRY through a 30 s hold: armed and ready every frame (the car controller keeps the hold), the
+    # cue every frame, nothing else; the exit then stands down as before (no pcmEnable), and no NO_ENTRY in the entry
+    self.assertNotIn(ET.NO_ENTRY, ev_sp.EVENTS_SP[EventNameSP.brakeHoldUnavailable])
+    d = Drive()
+    d.engaged_stop()
+    d.brake_into_hold(3.0)
+    d.extra_events = [EventName.tooDistracted]
+    start = d.sm.frame + 1
+    d.run(30 * SEC, pcm=7)
+    hold = [r for r in d.log if r["frame"] >= start]
+    self.assertTrue(all(r["ready"] for r in hold))
+    self.assertTrue(all(r["sp"] == [EventNameSP.brakeHoldUnavailable] for r in hold))
+    self.assertEqual(dict.fromkeys(LAGS), self.first_cancels(d))
+    x = d.exit_hold(gas=False)
+    d.run(SEC, pcm=8)
+    self.assertFalse(any(r["hook_pcm_enable"] for r in d.log))
+    self.assertTrue("end:no_entry_at_exit" in self.actions())
+    self.assertFalse([r for r in d.log if r["frame"] >= x and EventNameSP.brakeHoldUnavailable in r["sp"]])
+
+  def test_press_brake_warnings_take_its_place(self):
+    d = Drive()
+    d.engaged_stop(seconds=10.0)
+    d.brake_into_hold(1.0)
+    d.extra_events = [EventName.tooDistracted]
+    d.run(int(145 * SEC), pcm=7)
+    self.assertEqual([EventNameSP.brakeHoldPressBrake], d.log[-1]["sp"])
+    d.run(int(20 * SEC), pcm=7)
+    self.assertEqual([EventNameSP.brakeHoldPressBrakeNow], d.log[-1]["sp"])
+
+  def test_never_without_a_blocking_no_entry(self):
+    d = Drive()
+    d.engaged_stop()
+    d.brake_into_hold(2.0)
+    d.run(20, brakePressed=True, pcm=7)  # a re-press: pedalPressed is not blocking
+    d.run(SEC, brakePressed=False, pcm=7)
+    d.exit_hold(gas=True)
+    d.run(60, pcm=8, gasPressed=True)
+    self.assertTrue(d.sd.enabled)
+    self.assertEqual([], d.events_named(EventNameSP.brakeHoldUnavailable, "sp"))
 
   def test_pedal_pressed_never_hides_or_blocks(self):
     # the brake press that started the hold, and any re-press, is a NO_ENTRY event: never counted as blocking
@@ -940,7 +984,8 @@ class TestTimings(unittest.TestCase):
 
 class TestEventsAndSchema(unittest.TestCase):
   def test_ordinals(self):
-    names = {"brakeHoldWaiting": 29, "brakeHoldResumed": 30, "brakeHoldPressBrake": 31, "brakeHoldPressBrakeNow": 32}
+    names = {"brakeHoldWaiting": 29, "brakeHoldResumed": 30, "brakeHoldPressBrake": 31, "brakeHoldPressBrakeNow": 32,
+             "brakeHoldUnavailable": 33}
     for name, value in names.items():
       self.assertEqual(value, int(getattr(EventNameSP, name)))
       self.assertEqual(name, ev_sp.EVENT_NAME_SP[value])
@@ -949,28 +994,31 @@ class TestEventsAndSchema(unittest.TestCase):
     self.assertEqual(5, custom.CarControlSP.schema.fields['brakeHoldReady'].proto.ordinal.explicit)
 
   def test_entries_are_permanent_only_and_never_block(self):
-    for name in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow"):
+    for name in BRAKE_HOLD_EVENTS:
       entry = ev_sp.EVENTS_SP[getattr(EventNameSP, name)]
       self.assertEqual({ET.PERMANENT}, set(entry), name)
-    sounds = {n: int(alert(getattr(EventNameSP, n)).audible_alert)
-              for n in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow")}
+    sounds = {n: int(alert(getattr(EventNameSP, n)).audible_alert) for n in BRAKE_HOLD_EVENTS}
     self.assertEqual({"brakeHoldWaiting": int(AudibleAlert.none), "brakeHoldResumed": int(AudibleAlert.none),
                       "brakeHoldPressBrake": int(AudibleAlert.promptRepeat),
-                      "brakeHoldPressBrakeNow": int(AudibleAlert.warningSoft)}, sounds)
+                      "brakeHoldPressBrakeNow": int(AudibleAlert.warningSoft),
+                      "brakeHoldUnavailable": int(AudibleAlert.none)}, sounds)
+    self.assertEqual(alert(EventNameSP.brakeHoldWaiting).priority, alert(EventNameSP.brakeHoldUnavailable).priority)
 
   def test_alerts_render_in_the_disabled_state(self):
     # through selfdrived's create_alerts with its callback arguments (the waiting cue is a callback)
     events = ev_sp.EventsSP()
-    for name in ("brakeHoldWaiting", "brakeHoldResumed", "brakeHoldPressBrake", "brakeHoldPressBrakeNow"):
+    for name in BRAKE_HOLD_EVENTS:
       events.add(getattr(EventNameSP, name))
     alerts = events.create_alerts([ET.PERMANENT], [toyota_cp(), None, None, False, 0, None])
-    self.assertEqual(4, len(alerts))
+    self.assertEqual(len(BRAKE_HOLD_EVENTS), len(alerts))
 
   def test_mici_strings(self):
     # no module reload (it would leave other test modules holding a stale EVENTS_SP): the tables are keyed by IS_MICI
     t = ev_sp.BRAKE_HOLD_TEXT[True]
     self.assertEqual(("Holding: Resume or Gas",), t["waiting"])
     self.assertEqual(("Holding: Press Gas",), t["waiting_gas"])
+    self.assertEqual(("Holding: drive manually",), t["unavailable"])
+    self.assertEqual(("Holding: openpilot unavailable, drive manually",), ev_sp.BRAKE_HOLD_TEXT[False]["unavailable"])
     self.assertEqual(("Press Brake", "Hold may end soon"), t["press"])
     self.assertEqual(("Press Brake Now", "Car may creep"), t["press_now"])
     self.assertEqual(set(t), set(ev_sp.BRAKE_HOLD_TEXT[False]))
@@ -978,6 +1026,8 @@ class TestEventsAndSchema(unittest.TestCase):
     for key, name in (("press", "brakeHoldPressBrake"), ("press_now", "brakeHoldPressBrakeNow")):
       a = alert(getattr(EventNameSP, name))
       self.assertEqual(ev_sp.BRAKE_HOLD_TEXT[ev_sp.IS_MICI][key], (a.alert_text_1, a.alert_text_2))
+    a = alert(EventNameSP.brakeHoldUnavailable)
+    self.assertEqual((ev_sp.BRAKE_HOLD_TEXT[ev_sp.IS_MICI]["unavailable"][0], ""), (a.alert_text_1, a.alert_text_2))
     for mici in (True, False):
       with patch.object(ev_sp, "IS_MICI", mici):
         a = alert(EventNameSP.brakeHoldWaiting)
