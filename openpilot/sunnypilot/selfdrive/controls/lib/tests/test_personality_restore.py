@@ -80,6 +80,8 @@ class StoredParams:
     self.personality = personality
 
   def get(self, key, return_default=False):
+    if key == "ChestnutActive":  # read by the thread since comma #39527 (r75); not written in this store
+      return None
     assert key == "LongitudinalPersonality", key
     return self.personality
 
