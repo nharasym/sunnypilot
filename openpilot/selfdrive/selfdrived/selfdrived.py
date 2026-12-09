@@ -206,8 +206,13 @@ class SelfdriveD:
       # HL-FEAT(ready-to-drive): the ready chime only when the big model actually loaded. modeld writes
       # ChestnutActive before it clears ChestnutLoading, and on a timeout/exception it still clears the
       # loading flag, so the bare edge also fired the chime on a failed load (bigModelFailed is silent).
-      # r75: read the value the params thread cached (comma #39527), in the order modeld writes it.
-      if self.chestnut_active is True:
+      # r75: read the value the params thread cached (comma #39527), in the order modeld writes it. The thread
+      # reads loading then active a few hundred microseconds apart, so this edge can land between the two with the
+      # cache still None (ChestnutActive was removed at modeld start): one blocking read then, once per load.
+      active = self.chestnut_active
+      if active is None:
+        active = self.params.get("ChestnutActive")
+      if active is True:
         self.events_sp.add(custom.OnroadEventSP.EventName.bigModelReady)
     self.big_model_loading = loading
     if self.big_model_loading:

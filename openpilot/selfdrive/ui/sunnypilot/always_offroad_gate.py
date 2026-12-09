@@ -15,7 +15,7 @@ See the LICENSE.md file in the root directory for more details.
 # standstill. Everything else keeps upstream's refusal, and a stale or missing carState also refuses.
 from opendbc.car.structs import car
 
-GEAR_PARK = car.CarState.GearShifter.park  # same import as mici/onroad/status.py
+GEAR_PARK = car.CarState.GearShifter.park  # from opendbc.car.structs, as the rest of the UI does (status.py dropped its alias in #39528)
 
 
 def always_offroad_blocked(started: bool, op_enabled: bool, mads_enabled: bool, mads_active: bool,
