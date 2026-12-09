@@ -187,9 +187,6 @@ class NativeTinygradAdapter(BaseModelAdapter):
     self.frames = self.packed_input[offsets['frames']:].reshape(2, -1)
 
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in self.jits['output_specs'].items()}
-    for name, next_name in self.state_pairs.items():
-      state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
 
   def copy_frames(self, bufs):
     for i, key in enumerate(self._vision_input_names):
@@ -216,6 +213,9 @@ class NativeTinygradAdapter(BaseModelAdapter):
 
   def run(self):
     self.run_model(host=self.host, **self.input_queues, **self.frame_inputs, output_buffers=self.outputs)
+    # HL-SYNC(#39534) comma e335ebf4cc: the model reads each state while it writes the next, so they can't share a buffer; swap them every run
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     return self.outputs['outputs']
 
 
