@@ -21,6 +21,10 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# HL-FIX(personality-popup): comma #39554/#39567 show the new personality in the set-speed box on every change (also when
+# disengaged). This fork already shows "Following Distance: <name>" (HL-FEAT(personality-alert), events.py) on the same
+# button press, so the popup stays off until the owner picks one; True restores upstream's popup unchanged.
+PERSONALITY_POPUP = False
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -142,7 +146,7 @@ class HudRenderer(Widget):
     """Update HUD state based on car state and controls state."""
     sm = ui_state.sm
     personality = str(sm['selfdriveState'].personality) if ui_state.received_since_started("selfdriveState") else ''
-    if self._personality and personality != self._personality:
+    if PERSONALITY_POPUP and self._personality and personality != self._personality:
       self._set_speed_changed_time = rl.get_time()
       self._show_personality = True
     self._personality = personality
