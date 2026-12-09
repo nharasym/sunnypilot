@@ -39,7 +39,7 @@ from opendbc.sunnypilot.car.toyota.brake_hold import BRAKE_HOLD_GRANT_WAIT_FRAME
 from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP, ToyotaSafetyFlagsSP
 from openpilot.cereal import custom, log
 from openpilot.common.realtime import DT_CTRL
-from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
+from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -1053,15 +1053,20 @@ class TestEventsAndSchema(unittest.TestCase):
     self.assertIs(current.EVENTS_SP, ev_sp.EVENTS_SP)
 
   def test_ready_crosses_controlsd_and_card(self):
-    # selfdriveStateSP -> controlsd (CarControlSP) -> card (convert_carControlSP); an unpublished message reads False
+    # selfdriveStateSP -> controlsd (one CarControlSP.new_message per 100 Hz frame since sunnypilot #2146, the leads cached per
+    # radarState frame) -> card hands the capnp reader straight to CI.apply (convert_carControlSP is gone); an unpublished
+    # message reads False
+    class FakeSM(dict):
+      recv_frame = {'radarState': 1}
     for ready in (True, False):
       ss = custom.SelfdriveStateSP.new_message(brakeHoldReady=ready)
-      sm = {'radarState': log.RadarState.new_message(), 'selfdriveStateSP': ss}
-      ext = NS(get_lead_data=controlsd_ext.ControlsExt.get_lead_data)
+      sm = FakeSM({'radarState': log.RadarState.new_message(), 'selfdriveStateSP': ss})
+      ext = NS(get_lead_data=controlsd_ext.ControlsExt.get_lead_data, _lead_frame=-1, _leads=({}, {}))
       cc_sp = controlsd_ext.ControlsExt.state_control_ext(ext, sm)  # ty: ignore[invalid-argument-type]
       self.assertEqual(ready, cc_sp.brakeHoldReady)
-      self.assertEqual(ready, convert_carControlSP(cc_sp.as_reader()).brakeHoldReady)
-    self.assertFalse(convert_carControlSP(custom.CarControlSP.new_message().as_reader()).brakeHoldReady)
+      self.assertEqual(ready, cc_sp.as_reader().brakeHoldReady)
+      self.assertEqual(1, ext._lead_frame)  # the lead cache took this radarState frame
+    self.assertFalse(custom.CarControlSP.new_message().as_reader().brakeHoldReady)
     self.assertFalse(structs.CarControlSP().brakeHoldReady)
 
   def test_car_params_sp_with_both_flags_converts(self):
