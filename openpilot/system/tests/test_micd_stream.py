@@ -40,7 +40,7 @@ class TestOpenStreamRetrying(unittest.TestCase):
     assert sleeps == [STREAM_RETRY_DELAY_S] * 6
 
   def test_last_attempt_of_the_old_budget_still_flags_nothing_if_it_opens(self):
-    out, fn, _, flags = _run(STREAM_UNAVAILABLE_ATTEMPTS - 1)
+    _out, fn, _, flags = _run(STREAM_UNAVAILABLE_ATTEMPTS - 1)
     assert fn.calls == STREAM_UNAVAILABLE_ATTEMPTS and flags == []
 
   def test_no_dock_boot_keeps_retrying_and_flags_every_retry_past_the_budget(self):

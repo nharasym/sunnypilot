@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 # HL-FEAT(stop-assist): the state machine driven through whole stops on a closed-loop sim with numpy inputs.
 # unittest.TestCase, setUp only (runs under the on-device shim too). Every scenario also checks the entry invariants.
+import itertools
 import math
 import random
 import unittest
@@ -120,7 +121,7 @@ class TestFullStop(_Base):
   def test_offset_moves_the_stop_point(self):
     rests = {}
     for ft in (0, 10):
-      sa, ev, _ = new_sa(offset_ft=ft)
+      sa, _ev, _ = new_sa(offset_ft=ft)
       sim = Sim(sa, v0=12.0, stop_at=70.0)  # room for the full 10 ft within COMFORT_DECEL, braking build-up included
       sim.run_until(lambda r: r['state'] == State.HOLD)
       rests[ft] = sim.x
@@ -502,7 +503,7 @@ class TestArming(_Base):
     self.sim.a_model_override = -0.2
     self._never()
     # above ARM_V_MAX every stop within 100 m is also too late, so check that the speed gate is the one that fired
-    sa, ev, _ = new_sa()
+    sa, _ev, _ = new_sa()
     sim = Sim(sa, v0=C.ARM_V_MAX + 0.5, stop_at=90.0)
     sim.a_model_override = -0.2
     for _ in range(20):
@@ -593,7 +594,7 @@ class TestComfortOffset(unittest.TestCase):
 
   def test_full_offset_when_there_is_room(self):
     for ft in (3, 10, 20):
-      sa, sim, offsets, telemetry = self._drive(ft, 12.0, 80.0)
+      _sa, sim, offsets, telemetry = self._drive(ft, 12.0, 80.0)
       assert sim.records[-1]['state'] == State.HOLD, ft
       assert all(o == ft * C.FT_TO_M for o in offsets), (ft, set(offsets))
       assert all(abs(o - ft * C.FT_TO_M) < 1e-6 for o in telemetry), ft  # offsetM logs the offset in use
@@ -602,7 +603,7 @@ class TestComfortOffset(unittest.TestCase):
 
   def test_late_light_shrinks_the_offset_and_holds_it(self):
     # 12 m/s with the model's point 55 m ahead: 20 ft is not reachable at COMFORT_DECEL by the time it confirms
-    sa, sim, offsets, telemetry = self._drive(20, 12.0, 55.0)
+    _sa, sim, offsets, telemetry = self._drive(20, 12.0, 55.0)
     assert sim.records[-1]['state'] == State.HOLD
     off = offsets[0]
     assert 0.5 < off < 20 * C.FT_TO_M - 0.5, off
@@ -768,7 +769,7 @@ class TestClampSlew(_Base):
 
   def _steps(self, a0, recs):
     seq = [a0] + [r['entries'][0][0] for r in recs if r['entries']]
-    return [b - a for a, b in zip(seq[:-1], seq[1:], strict=True)]
+    return [b - a for a, b in itertools.pairwise(seq)]
 
   def test_green_jump_rises_at_most_0_2_per_frame(self):
     a0 = self._deep()
@@ -831,7 +832,7 @@ class TestLowSpeedGreen(_Base):
     t_go, recs = self._green(sim)
     assert (recs[-1]['t'] - t_go) / 1e9 <= C.LOW_V_GO_S + C.GO_CONFIRM_S + 0.05 + EPS, (recs[-1]['t'] - t_go) / 1e9
     seq = [a_go] + [r['entries'][0][0] for r in recs if r['entries']]
-    assert all(b >= a - EPS for a, b in zip(seq[:-1], seq[1:], strict=True)), seq  # never brakes harder after the go
+    assert all(b >= a - EPS for a, b in itertools.pairwise(seq)), seq  # never brakes harder after the go
     assert any(r['state'] == State.RAMP_OUT and r['reason'] == Reason.GREEN for r in recs)
     assert not any(r['state'] == State.HOLD for r in recs)
 
@@ -876,7 +877,7 @@ class TestLowSpeedGreen(_Base):
       n += 1
       worst = max(worst, (recs[-1]['t'] - t_go) / 1e9)
       moving = [r for r in recs if r['state'] != State.HOLD and r['entries']]
-      assert all(b['entries'][0][0] >= a['entries'][0][0] - EPS for a, b in zip(moving[:-1], moving[1:], strict=True))
+      assert all(b['entries'][0][0] >= a['entries'][0][0] - EPS for a, b in itertools.pairwise(moving))
       if v_at >= 0.7 and a_at >= -2.0:  # slower or deeper, the car's own lag stops it whatever the entry does
         assert min(r['v'] for r in recs) > 0.0, (v_at, a_at)
     assert n >= 60, n
@@ -1026,7 +1027,7 @@ class TestInvariantsRandom(unittest.TestCase):
   def test_random_frames_never_raise_and_entries_are_valid(self):
     rng = random.Random(1126)
     for _episode in range(30):
-      sa, ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10, 20]))
+      sa, _ev, params = new_sa(lights=rng.random() < 0.8, offset_ft=rng.choice([0, 3, 10, 20]))
       t = 10 ** 9
       v = rng.uniform(0.0, 22.0)
       for _ in range(200):

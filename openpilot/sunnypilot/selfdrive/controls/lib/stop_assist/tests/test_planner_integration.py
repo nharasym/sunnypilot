@@ -414,7 +414,7 @@ class TestPlannerIntegration(unittest.TestCase):
       a, src, stop = rec['entries'][0]
       assert type(a) is float and type(src) is int and type(stop) is bool and src == SOURCE_E2E
       e2e = min(c[0] for c in rec['candidates'] if c[1] == Source.e2e)
-      a_target, should_stop, source, _, _ = rec['plan']
+      a_target, _should_stop, source, _, _ = rec['plan']
       assert a_target <= e2e + 1e-6
       assert rec['sp']['state'] in (State.APPROACH, State.FINAL) and rec['sp']['active']
       assert (EVENT, True, False) in rec['sp']['events']
