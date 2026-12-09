@@ -146,6 +146,49 @@ def short_model_name(display_name: str) -> str:
   return re.sub(r"\s+", " ", name).strip()
 
 
+# HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched (Nick 2026-12-09)
+def resolve_model_names(dock: bool, big_bundle_name: str | None, small_bundle_name: str | None,
+                        default_big: str, default_small: str) -> tuple[str, str]:
+  """(big, small) names for the ready drum, matched to the ONE model runner the manager starts
+  (process_config.py: stock modeld under is_stock_model, modeld_tinygrad under is_tinygrad_model, keyed on
+  the bundle in the slot the dock state selects, with no cross-slot fallback). A slot with no bundle
+  ("Default" on the Models page) is None or "" here; the default_* names are the built-in models' display
+  names ("Fairy Tale Model v1.1 (Default)", "Crumbly Cheddar (Default)"), passed in so this stays pure.
+
+  (a) dock, no big bundle -> (default_big, default_small): the eGPU slot on Default puts the STOCK runner
+      up, which loads the built-in big model onto the card and the built-in small model as its fallback
+      standby (modeld.py: small_model is always built when CHESTNUT). It never reads the model manager's
+      slots, so the small slot's pick (Smoked Cheddar on 2026-12-09) is NOT running and must not be named.
+      This is the boot Nick saw on 2026-12-09: the drum said only "small Smoked Cheddar" and no big name,
+      because the empty eGPU slot read as "" and was dropped.
+  (b) dock, a big bundle -> (big bundle name, small bundle name or default_small): a sunnypilot bundle on
+      the eGPU slot puts the tinygrad runner up with that bundle as the big side and the small slot's
+      bundle as its small side (modeld_v2.py: ModelState(chestnut=False) reads the qcom slot). An empty
+      small slot under a big bundle is transient: the models manager queues the Crumbly Cheddar bundle
+      into it (models/manager.py main_thread: DEFAULT_MODEL_REF whenever the chestnut slot is set and
+      the qcom slot is None, 1 Hz, needs the catalog), and until that lands modeld_v2 asserts on the empty
+      slot (it has no built-in pkl of its own), so the default_small label is the only honest one.
+      INHERITED, NOT FIXED HERE (r76 review): in that same window a dock that enumerates AFTER the onroad
+      edge leaves the manager's one-shot runner choice on the empty qcom slot (helpers.get_active_model_runner
+      caches ModelRunnerTypeCache for the session, cleared at the edge and recomputed in the same tick) =
+      the STOCK runner, whose cable heuristic (modeld.py: "a cable is a chestnut on its way") loads the
+      built-in big; its first frame is big=True, so the rail reads the slots with dock=True and this case
+      names the eGPU bundle while Fairy Tale drives. Pre-r76 showed the same big tag and no small tag, so
+      r76 only improves the small tag there. To make "runner-matched" literal, a later cut can take the
+      runner the manager actually launched (ui_state.active_runner_tinygrad, from ModelRunnerTypeCache,
+      refreshed every 0.2 s) and return (default_big, default_small) whenever it is stock.
+  (c) no dock -> ("", small bundle name or default_small): the dock state selects the small slot, so
+      the eGPU slot's pick is not running whatever it holds, and the big tag stays empty (the drum drops
+      it). The small slot's bundle runs on the tinygrad runner; a Default small slot puts the stock runner
+      up with the built-in small, hence default_small."""
+  small = small_bundle_name or default_small
+  if not dock:
+    return "", small
+  if not big_bundle_name:
+    return default_big, default_small
+  return big_bundle_name, small
+
+
 class RailMode(Enum):
   HIDDEN = "hidden"       # offroad: draw nothing, forget everything
   STARTING = "starting"

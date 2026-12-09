@@ -25,7 +25,7 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import (
   BALL_LANE_PX, STEPS, STEPS_NO_DOCK, TIMED_STEPS, DeadProcessTracker, RailInputs, RailMode, RailState, StartupPhases,
-  audio_streams_running,
+  audio_streams_running, resolve_model_names,
 )
 from openpilot.selfdrive.ui.ui_state import ChestnutState, UIStatus, ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -97,23 +97,37 @@ class StartupRail(Widget):
 
   @staticmethod
   def _read_model_names(dock: bool = True) -> tuple[str, str]:
-    """(big, small) display names of the active bundles, "" for a slot with no bundle: the
-    position is what the drum tags "big"/"small", so a missing big model must not promote the
-    small one. Without the dock the big slot stays empty: the selected big bundle is not running.
-    Read once per session at the first model frame (two small param reads, never per frame);
-    never raises inside the render loop."""
-    names = ["", ""]
-    for slot, chestnut in enumerate((True, False)):
-      if chestnut and not dock:
-        continue
-      try:
-        from openpilot.sunnypilot.models.helpers import get_active_bundle
+    """(big, small) display names of the models that drive this session, "" for the big slot when
+    it is not running (no dock): the position is what the drum tags "big"/"small", so a missing big
+    model must not promote the small one. The two slot bundles are read here (two small param reads,
+    once per session at the first model frame, never per frame); resolve_model_names (pure, tested)
+    turns them into runner-matched names. Never raises inside the render loop; a bundle read that fails
+    names nothing ("", "", the pre-r76 look): an unknown slot is not a Default slot, so a params failure
+    never asserts the built-in names over a bundle that may be driving. (A startup_rail-level test would
+    need raylib, so this rule is pinned by the glue check in the build notes, not in the pure test module.)
+    HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched (Nick 2026-12-09):
+    a slot with no bundle used to read as "" and be dropped, so the first r75 boot with the eGPU slot on
+    Default named only the small slot's pick ("small Smoked Cheddar"), which was not even running; the
+    stock runner had the built-in big model on the card and the built-in small as its standby. The
+    built-in names come from model_info.default_model_name, the same strings the Models page shows."""
+    names: list[str | None] = [None, None]
+    try:
+      from openpilot.sunnypilot.models.helpers import get_active_bundle
+      for slot, chestnut in enumerate((True, False)):
+        if chestnut and not dock:
+          continue
         b = get_active_bundle(ui_state.params, chestnut=chestnut)
         if b is not None and b.displayName:
           names[slot] = str(b.displayName)
-      except Exception:
-        pass
-    return names[0], names[1]
+    except Exception:
+      return "", ""        # unknown is not Default: a failed read names nothing (pre-r76 look)
+    try:
+      # already loaded in the UI process by the Models page (mici/layouts/models.py); no side effects on import
+      from openpilot.selfdrive.ui.sunnypilot.model_info import default_model_name
+      default_big, default_small = default_model_name("chestnut"), default_model_name("qcom")
+    except Exception:
+      default_big = default_small = ""        # pre-r76 look: an unnamed slot is dropped from the drum
+    return resolve_model_names(dock, names[0], names[1], default_big, default_small)
 
   def _inputs(self, t: float) -> RailInputs:
     sm = ui_state.sm
