@@ -46,6 +46,10 @@ class Blendful:
       if self.curvature or self.trust:
         self.__init__()
       return 0.0
+    # HL-FIX(blendful-finite-guard) 2026-12-09: one non-finite input latched curvature and smooth at NaN for the rest of the drive; reset, sit the frame out
+    if not self._inputs_finite(model_output, v_ego, model_curvature):
+      self.__init__()
+      return 0.0
     fading = not active or v_ego < MIN_SPEED
     if fading:
       self.trust = self.line_trust = 0.0
@@ -58,7 +62,22 @@ class Blendful:
     release = (0.5 if fading else 2.0) / max(v_ego, 1.0) ** 2 * DT_MDL  # lets go fast, but past zero it builds like any other pull
     k = self.curvature
     self.curvature = float(np.clip(target, max(k - release, -build) if k > 0 else k - build, min(k + release, build) if k < 0 else k + build))
+    # HL-FIX(blendful-finite-guard) 2026-12-09: finite inputs can still divide 0/0 in _target; a non-finite result or state must not survive the frame
+    if not self._state_finite():
+      self.__init__()
+      return 0.0
     return self.curvature
+
+  # HL-FIX(blendful-finite-guard) 2026-12-09: the two checks behind the resets above: only what update reads (lines 1 and 2, their probabilities, plan x and y)
+  def _inputs_finite(self, model_output: dict[str, np.ndarray], v_ego: float, model_curvature: float) -> bool:
+    return bool(np.isfinite(v_ego) and np.isfinite(model_curvature)
+                and np.isfinite(model_output['lane_lines'][0, 1:3, :, 0]).all() and np.isfinite(model_output['lane_lines_stds'][0, 1:3, :, 0]).all()
+                and np.isfinite(model_output['lane_lines_prob'][0, 1::2][1:3]).all() and np.isfinite(model_output['plan'][0, :, :2]).all())
+
+  def _state_finite(self) -> bool:
+    return bool(np.isfinite([self.curvature, self.smooth, self.trust, self.line_trust, self.dk, self.l_prob, self.r_prob, self.since_turning,
+                             self.model_curvature, self.lane_width.x, self.usual_offset.x,
+                             *self.line_gone.x, *self.line_probs_slow.x, *self.line_probs.x]).all())
 
   def _target(self, model_output: dict[str, np.ndarray], v_ego: float, model_curvature: float) -> float:
     lookahead = max(v_ego * LOOKAHEAD_TIME, MIN_LOOKAHEAD)
