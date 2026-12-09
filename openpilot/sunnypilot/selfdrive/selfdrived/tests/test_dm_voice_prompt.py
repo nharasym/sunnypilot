@@ -65,7 +65,7 @@ class TestDmVoicePrompt(unittest.TestCase):
       assert len(x) > 0, filename
 
   def test_voice_clip_shape(self):
-    fmt, x = _read(os.path.join(SOUNDS, "hihy/pay_attention.wav"))
+    _fmt, x = _read(os.path.join(SOUNDS, "hihy/pay_attention.wav"))
     assert len(x) / soundd.SAMPLE_RATE <= LOOP_PERIOD_MAX_S
     peak = float(np.abs(x).max())
     assert 0.6 <= peak <= 0.98, peak           # dm_warning peaks at 0.84; no clipping, not quiet

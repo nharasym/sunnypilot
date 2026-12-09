@@ -89,7 +89,7 @@ class Reason:
 
 class _Frame:
   """One model frame's inputs as plain Python values."""
-  __slots__ = ('t', 'dt', 'gap', 'v', 's', 'standstill', 'gas', 'brake', 'long_active', 'enabled', 'force_decel',
+  __slots__ = ('t', 'dt', 'gap', 'v', 's', 'standstill', 'gas', 'brake', 'long_active', 'enabled', 'force_decel',  # noqa: RUF023 grouped by meaning
                'a_model', 'model_stop', 'big', 'switched', 'lead_present', 'lead_drel', 'lead_vrel', 'd_raw', 's_raw', 'x_end')
 
 

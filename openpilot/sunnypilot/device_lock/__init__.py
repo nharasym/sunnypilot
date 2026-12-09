@@ -17,14 +17,14 @@ from openpilot.sunnypilot.device_lock.constants import (
 )
 
 __all__ = [
-  "DeviceLock",
-  "PinError",
-  "validate_pin",
-  "hash_pin",
-  "check_pin",
+  "OFFROAD_ALERT_LOCKED",
   "PARAM_LOCKED",
   "PARAM_PIN_HASH",
-  "OFFROAD_ALERT_LOCKED",
-  "PIN_MIN_LENGTH",
   "PIN_MAX_LENGTH",
+  "PIN_MIN_LENGTH",
+  "DeviceLock",
+  "PinError",
+  "check_pin",
+  "hash_pin",
+  "validate_pin",
 ]
