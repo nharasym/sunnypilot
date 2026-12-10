@@ -129,6 +129,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "ToyotaTSS2Smooth",
     "ToyotaStockHudLatOff",  # HL-FEAT(stock-hud-lat-off)
     "ToyotaStandstillBrakeHold",  # HL-FEAT(brake-hold)
+    "ToyotaBrakeHoldDashPrompt",  # HL-FEAT(brake-hold-dash)
     "DisengageOnAccelerator",  # HL-FEAT(brake-hold): the hand-back is never set up with it on
   ])
 

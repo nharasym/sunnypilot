@@ -2538,6 +2538,43 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaBrakeHoldDashPrompt",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Brake to Hold: Dash Resume Prompt",
+          "description": "While the car holds a stop and your foot is on the brake, openpilot sends the car the same \"stay stopped\" signal Toyota's own cruise sends at a stop, so the dash can show Toyota's \"Push Cruise Control Switch or Press Accelerator to Resume\" message (not yet confirmed on this car). Lift your foot off the brake before pressing Resume. Resume and the accelerator work as before. Takes effect at the next car start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaStandstillBrakeHold",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "param",
+              "key": "DisengageOnAccelerator",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
         }
       ]
     }
