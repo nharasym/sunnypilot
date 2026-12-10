@@ -9,6 +9,8 @@ See the LICENSE.md file in the root directory for more details.
 # switch to Blendful.set_low_speed in its 60-frame params read, and update() compares v_ego with the instance's min_speed. These tests pin
 # the floor both ways, that the resets inside update (disabled path, finite guard) keep the runner's choice, that a fresh instance keeps
 # the upstream floor, the runner wiring (read as text: the runner module is never imported), the param and the sunnylink entry.
+# The band guards (TestBlendfulLowSpeedBand, after the r78 review and the narrow-road study): below MIN_SPEED Blendful acts only on a lane
+# measured from both lines, and a switch-on partway around an obstacle yields instead of pulling back toward it.
 # Synthetic frames only: no Params, no messaging, no raylib; runs under the on-device gate shim (unittest.TestCase with setUp).
 import ast
 import itertools
@@ -42,9 +44,9 @@ def _read(path):
     return f.read()
 
 
-def frame(center=0.4, probs=(0.9, 0.9), stds=(0.1, 0.1), width=3.6):
+def frame(center=0.4, probs=(0.9, 0.9), stds=(0.1, 0.1), width=3.6, plan_y=0.0):
   """A straight road in the parser's shapes (float32): lane lines at `center` +- the half width (+y = right), so the car sits `center`
-  metres from the lane centre; the plan straight ahead at y = 0."""
+  metres from the lane centre; the plan straight ahead at y = plan_y (0: where the car is)."""
   lines = np.zeros((1, 4, 33, 2), dtype=np.float32)
   lane_stds = np.ones((1, 4, 33, 2), dtype=np.float32)
   for i, off in enumerate((-1.5 * width, -width / 2, width / 2, 1.5 * width)):
@@ -54,7 +56,17 @@ def frame(center=0.4, probs=(0.9, 0.9), stds=(0.1, 0.1), width=3.6):
   lane_probs[0, 3], lane_probs[0, 5] = probs
   plan = np.zeros((1, 33, 15), dtype=np.float32)
   plan[0, :, 0] = X
+  plan[0, :, 1] = plan_y
   return {'lane_lines': lines, 'lane_lines_stds': lane_stds, 'lane_lines_prob': lane_probs, 'plan': plan}
+
+
+def road(car=0.0, plan=0.0, **kw):
+  """The car `car` metres right of the lane centre, the plan `plan` metres right of the car: the plan sits car + plan from the centre."""
+  return frame(center=-car, plan_y=plan, **kw)
+
+
+def run(b, mo, v, n):
+  return [b.update(mo, v, True, 0.0) for _ in range(n)]
 
 
 def drive(b, v, n=SETTLE, center=0.4, active=True, enabled=True):
@@ -129,13 +141,103 @@ class TestBlendfulLowSpeedFloor(unittest.TestCase):
   def test_the_floor_is_read_in_one_place(self):
     tree = ast.parse(_read(BLENDFUL))
     names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "MIN_SPEED"]
-    self.assertEqual(len(names), 3)  # the constant, the class default, set_low_speed's off value (code only, comments not counted)
+    # the constant, the class default, set_low_speed's off value + the band: switch_on, the recheck arming, the lines guard, the recheck
+    self.assertEqual(len(names), 7)  # code only, comments not counted
+    compares = sorted(ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Compare) and "MIN_SPEED" in ast.unparse(n))
+    self.assertEqual(compares, ["self.min_speed < MIN_SPEED"] + ["v_ego < MIN_SPEED"] * 3)  # the band is below the stock floor, nothing else
     attrs = [type(n.ctx).__name__ for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "min_speed"]
-    self.assertEqual(sorted(attrs), ["Load", "Store"])  # set_low_speed writes it, update reads it
+    self.assertEqual(sorted(attrs), ["Load", "Load", "Store"])  # set_low_speed writes it, update reads it (fading, switch_on)
     update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update")
     self.assertIn("fading = not active or v_ego < self.min_speed", ast.unparse(update))
+    self.assertIn("switch_on = self.min_speed < MIN_SPEED", ast.unparse(update))
     init = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "__init__")
     self.assertNotIn("min_speed", ast.unparse(init))  # the resets (self.__init__()) must not touch it
+
+
+class TestBlendfulLowSpeedBand(unittest.TestCase):
+  """The band guards (switch on, 3-5 m/s): a lane measured from both lines only; a switch-on partway around something yields."""
+  def setUp(self):
+    self.b = Blendful()
+    self.b.set_low_speed(True)
+
+  def test_band_holds_off_without_both_lines(self):
+    weak = frame(center=0.4, stds=(0.5, 0.1))  # the left (centre) line too uncertain to measure: l_prob 0.225, l * r 0.20
+    self.assertEqual(run(self.b, weak, BETWEEN, SETTLE), [0.0] * SETTLE)
+    self.assertEqual(self.b.trust, 0.0)
+    self.assertLessEqual(self.b.l_prob * self.b.r_prob, 0.5)
+    above = Blendful()
+    above.set_low_speed(True)
+    self.assertNotEqual(run(above, weak, 6.0, SETTLE)[-1], 0.0)  # at 13 mph upstream as ever: one line + the remembered width
+    self.assertNotEqual(run(self.b, frame(center=0.4), BETWEEN, SETTLE)[-1], 0.0)  # both lines back: it centres again
+
+  def test_band_never_aims_off_a_narrow_lane_with_a_faded_centre_line(self):
+    narrow = frame(center=0.0, stds=(0.5, 0.1), width=2.6)  # car in the middle of a 2.6 m lane, centre line faded
+    self.assertEqual(run(self.b, narrow, BETWEEN, SETTLE), [0.0] * SETTLE)
+    above = Blendful()
+    self.assertLess(run(above, narrow, 6.0, SETTLE)[-1], 0.0)  # upstream at 13 mph: the 3.6 m default aims left of the real middle
+
+  def test_band_hold_off_learns_nothing(self):
+    run(self.b, frame(center=0.4), BETWEEN, SETTLE)
+    kept = (self.b.usual_offset.x, self.b.usual_offset.initialized, self.b.lane_width.x)
+    run(self.b, frame(center=0.4, stds=(0.5, 0.1)), BETWEEN, 40)
+    self.assertEqual((self.b.usual_offset.x, self.b.usual_offset.initialized, self.b.lane_width.x), kept)
+    self.assertTrue(self.b.recheck)
+
+  def test_switch_on_partway_around_an_obstacle_yields(self):
+    run(self.b, road(), BETWEEN, SETTLE)  # the approach, centred: 'usual' learned
+    run(self.b, road(), 0.0, 40)  # stopped behind it: a fade only for speed keeps 'usual'
+    self.assertTrue(self.b.usual_offset.initialized)
+    alongside = road(car=-1.0)  # pulling out: already 1 m left of the lane centre, the plan following the car
+    out = run(self.b, alongside, 3.5, SETTLE)
+    self.assertTrue(self.b.going_around)
+    self.assertEqual(max(abs(c) for c in out), 0.0)
+    # control: the same switch-on with the upstream reset (no kept spot, no recheck) pulls back toward the obstacle
+    ctl = Blendful()
+    ctl.set_low_speed(True)
+    run(ctl, road(), BETWEEN, SETTLE)
+    run(ctl, road(), 0.0, 40)
+    ctl.usual_offset.initialized, ctl.recheck = False, False
+    self.assertGreater(max(run(ctl, alongside, 3.5, SETTLE)), 0.005)  # + = right, toward the lane centre and the obstacle
+
+  def test_first_switch_on_of_a_drive_partway_around_yields(self):
+    run(self.b, road(car=-1.0), 0.0, 40)  # nothing learned yet: the lane centre stands in
+    out = run(self.b, road(car=-1.0), 3.5, SETTLE)
+    self.assertTrue(self.b.going_around)
+    self.assertEqual(max(abs(c) for c in out), 0.0)
+
+  def test_a_dip_below_the_floor_keeps_the_yield(self):
+    run(self.b, road(), BETWEEN, SETTLE)  # centred, 'usual' learned, since_turning > 2 s
+    run(self.b, road(plan=-1.0), BETWEEN, 20)  # the model starts around something on the right: the plan leads the car
+    self.assertTrue(self.b.going_around)
+    alongside = road(car=-1.0)
+    out = run(self.b, alongside, BETWEEN, 20) + run(self.b, alongside, 2.5, 20) + run(self.b, alongside, BETWEEN, SETTLE)
+    self.assertTrue(self.b.going_around)
+    self.assertLess(max(abs(c) for c in out), 1e-6)
+
+  def test_a_deeper_queue_lean_still_centres(self):
+    run(self.b, road(car=0.15), BETWEEN, SETTLE)  # a queue lean, learned
+    run(self.b, road(car=0.15), 1.5, 200)  # a 10 s creep below the floor while the lean deepens
+    out = run(self.b, road(car=0.5), BETWEEN, SETTLE)
+    self.assertFalse(self.b.going_around)
+    self.assertLess(out[-1], 0.0)  # pulls left, toward the centre
+    self.assertGreater(self.b.trust, 0.5)
+    fresh = Blendful()
+    fresh.set_low_speed(True)
+    run(fresh, road(car=0.5), 0.0, 40)
+    self.assertLess(run(fresh, road(car=0.5), BETWEEN, SETTLE)[-1], 0.0)  # nothing learned: 0.5 m is a lean, not a go-around
+    self.assertFalse(fresh.going_around)
+
+  def test_switch_off_is_upstream_in_the_band(self):
+    b = Blendful()  # switch off: every fade clears what was learned, nothing is rechecked
+    for mo, v, n in ((road(), BETWEEN, 40), (road(), 6.0, SETTLE), (road(), 0.0, 40), (road(car=-1.0), 6.0, 40),
+                     (frame(center=0.4, stds=(0.5, 0.1)), BETWEEN, 40), (road(car=-1.0), 3.5, 40)):
+      for _ in range(n):
+        b.update(mo, v, True, 0.0)
+        self.assertFalse(b.recheck)
+        if v < MIN_SPEED:  # fading below the stock floor, exactly as upstream
+          self.assertEqual(b.trust, 0.0)
+          self.assertFalse(b.usual_offset.initialized)
+          self.assertFalse(b.going_around)
 
 
 class TestBlendfulLowSpeedWiring(unittest.TestCase):
