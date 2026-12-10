@@ -125,6 +125,16 @@ class TestBlendfulReadout(unittest.TestCase):
     self._show(self.r._pull_display.x)
     self.assertEqual(self._text(), "9")
 
+  def test_the_real_renderers_build_it_that_way(self):
+    # the comma four gets the box only through its init order: mici ModelRenderer.__init__ runs super().__init__() (the 3X
+    # mixin builds readout=False), then the comma four mixin, which rebuilds it with the box on. Build the real ones.
+    from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer as MiciModelRenderer
+    from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer as TiciModelRenderer
+    mici = MiciModelRenderer().blendful
+    self.assertTrue(mici._readout, "comma four renderer built without the number box")
+    self.assertTrue(mici._rect_relative)
+    self.assertFalse(TiciModelRenderer().blendful._readout)
+
   def test_comma_3x_renderer_never_draws_the_box(self):
     tici = blendful.BlendfulRenderer(readout=False)
     self._blendful(curvature=2e-4)

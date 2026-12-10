@@ -2544,7 +2544,7 @@
           "widget": "toggle",
           "needs_onroad_cycle": true,
           "title": "Brake to Hold: Dash Resume Prompt",
-          "description": "While the car holds a stop and your foot is on the brake, openpilot sends the car the same \"stay stopped\" signal Toyota's own cruise sends at a stop, so the dash can show Toyota's \"Push Cruise Control Switch or Press Accelerator to Resume\" message (not yet confirmed on this car). Lift your foot off the brake before pressing Resume. Resume and the accelerator work as before. Takes effect at the next car start.",
+          "description": "While the car holds a stop and your foot is on the brake, openpilot sends the car the same \"stay stopped\" signal Toyota's own cruise sends at a stop, so the dash can show Toyota's \"Push Cruise Control Switch or Press Accelerator to Resume\" message (not yet confirmed on this car). Lift your foot off the brake before pressing Resume. With your foot off the brake, Resume and the accelerator work as before. A Resume press with your foot still down may end the hold without openpilot resuming: cruise then cancels with a double chime about 1.7 s after you lift your foot, and the car creeps as it does with cruise off, so be ready to brake. Takes effect at the next car start.",
           "enablement": [
             {
               "type": "offroad_only"
