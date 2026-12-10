@@ -24,6 +24,12 @@ class DesireHelper:
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.prev_one_blinker = False
+    # HL-SYNC(#39549): a wheel already held when lateral control comes back is not a lane-change nudge until it is released and
+    # pressed again (comma 8201ea4179). On this car lateral control comes back at every 20 mph crossing with a blinker on (blinker
+    # pause, the owner's 20 mph minimum = the lane-change minimum), so a wheel still held through a turn exit started a lane change
+    # toward the turn side about 3 times per engaged hour
+    self.prev_steering_pressed = False
+    self.steering_pressed = False
     self.desire = log.Desire.none
     self.alc = AutoLaneChangeController(self)
     self.lane_turn_controller = LaneTurnController(self)
@@ -41,6 +47,10 @@ class DesireHelper:
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+
+    # HL-SYNC(#39549): only steering presses that start after engaging count
+    self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
+    self.prev_steering_pressed = carstate.steeringPressed
 
     # Lane turn controller update
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
@@ -62,7 +72,7 @@ class DesireHelper:
         # Update lane change direction
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
-        torque_applied = carstate.steeringPressed and \
+        torque_applied = self.steering_pressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
 
