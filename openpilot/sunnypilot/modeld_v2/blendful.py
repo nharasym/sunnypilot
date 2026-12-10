@@ -28,7 +28,8 @@ X_IDXS = np.array(ModelConstants.X_IDXS)
 
 
 class Blendful:
-  # HL-FEAT(blendful-low-speed): set by the runner's 60-frame params read; a class attribute on purpose, so the self.__init__() resets keep it
+  # HL-FEAT(blendful-low-speed): the class default keeps the upstream floor on a fresh instance; set_low_speed (the runner's 60-frame params
+  # read) writes the instance attribute, which __init__ never touches, so the self.__init__() resets keep the runner's choice
   min_speed = MIN_SPEED
 
   def __init__(self):
@@ -50,6 +51,8 @@ class Blendful:
     self.recheck = False  # HL-FEAT(blendful-low-speed): set while held off in the low band, cleared by the go-around recheck in _target
 
   def set_low_speed(self, on: bool) -> None:
+    if on and self.min_speed == MIN_SPEED:  # the off -> on edge (the first read too): the first band frame rechecks for a go-around under way
+      self.recheck = True
     self.min_speed = LOW_SPEED_FLOOR if on else MIN_SPEED
 
   def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True) -> float:
@@ -113,7 +116,8 @@ class Blendful:
     self.l_prob, self.r_prob = l_prob, r_prob
     # HL-FEAT(blendful-low-speed): below MIN_SPEED (reached only with the switch on) Blendful acts only on a lane measured from both lines
     # this frame (the width test below) and once the both-lines-gone filter has let go after a turn or an intersection. Any other frame is
-    # HELD: no pull, nothing learned, the go-around recheck stays armed. On a faded centre line the remembered width (or the 3.6 m default)
+    # HELD: no pull, nothing learned about the usual spot or the fit (the lane width still updates when both lines measure), the go-around
+    # recheck stays armed. On a faded centre line the remembered width (or the 3.6 m default)
     # aims left of a narrow lane's middle, toward oncoming traffic; acting inside the gone window, the relearn below would drop a yield on
     # the very next frame. A held frame still runs upstream's go-around test (set only, never cleared, below): a parked car hides the line
     # on its own side before the model plans around it, and the yield must not wait for that line to come back
@@ -183,7 +187,7 @@ class Blendful:
     lane_curvature = 2.0 * np.polyfit(x, center, 2)[0]
     inside_curve = abs(lane_curvature) * lookahead ** 2 / 2 > 0.1 and (offset - usual) * lane_curvature > 0
     self.since_turning = 0.0 if abs(model_curvature) * lookahead ** 2 / 2 > 0.5 else self.since_turning + DT_MDL
-    if held:  # HL-FEAT(blendful-low-speed): upstream's latch test only (set, never cleared here), then no pull and nothing learned
+    if held:  # HL-FEAT(blendful-low-speed): upstream's latch test only (set, never cleared here), then no pull; the usual spot and the fit stay
       if self.usual_offset.initialized and not inside_curve and away > YIELD[0] and self.since_turning > 2.0:
         self.going_around = True
       self.trust = self.line_trust = 0.0

@@ -7,8 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 # HL-SYNC(#39549) 2026-12-09: comma 8201ea4179 "lane change: don't count a wheel pressed through engage". A steering press is the
 # lane-change nudge only if it began after lateral control engaged; a wheel already held when lateral comes back is ignored until it is
 # released and pressed again. On this car lateral control comes back at every 20 mph crossing with a blinker on (blinker pause at the
-# owner's 20 mph minimum = the lane-change minimum), so a wheel still held through a turn exit started a lane change toward the turn side
-# about 3 times per engaged hour (44 of 458 starts in 13.5 h of logs, Oct-Dec 2026; the driver fought half of them).
+# owner's 20 mph minimum = the lane-change minimum), so a wheel still held through the re-engage started a lane change about 3 times per
+# engaged hour (44 of 458 starts in 13.5 h of logs, Oct-Dec 2026, 27 of them at turn exits toward the turn side; the driver fought half).
 # These tests drive the REAL DesireHelper frame by frame with a fake CarState. The sunnypilot controllers inside it read params at
 # construction and every 50 frames: the owner's modes (nudge, no BSM delay, lane turn off) are pinned on the INSTANCES, never by patching
 # a module (the on-device gate runs every module in one process and stops no patcher), so nothing is written and the result does not
