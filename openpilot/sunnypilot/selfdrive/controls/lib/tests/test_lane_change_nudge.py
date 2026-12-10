@@ -100,6 +100,23 @@ class TestLaneChangeNudge(unittest.TestCase):
         self.assertEqual(self.dh.desire, Desire.laneChangeLeft if side == "left" else Desire.laneChangeRight)
         self.assertEqual(self.step(cs(), n=12), State.off)  # blinker off: over once the 0.5 s start window has run, as before
 
+  def test_a_press_from_before_a_pause_must_be_renewed(self):
+    pressed = cs(pressed=True, torque=200.0)  # no blinker: a press that began while engaged counts, and asks for nothing
+    self.assertEqual(self.step(cs(), n=20), State.off)
+    self.assertEqual(self.step(pressed, n=10), State.off)
+    self.assertTrue(self.dh.steering_pressed)
+    self.assertEqual(self.step(pressed, lateral_active=False, n=10), State.off)  # under 20 mph: paused, the wheel still held
+    self.assertFalse(self.dh.steering_pressed)  # the pause ends the press's standing; it is not renewed by holding on
+    self.assertEqual({self.step(cs(**HELD_LEFT)) for _ in range(20)}, {State.preLaneChange})  # back up with the blinker on: no nudge
+
+  def test_a_release_ends_the_press(self):
+    self.assertEqual(self.step(cs(), n=20), State.off)
+    self.assertEqual(self.step(cs(pressed=True, torque=200.0), n=10), State.off)  # a press while engaged, no blinker
+    self.assertEqual(self.step(cs(), n=2), State.off)  # released
+    self.assertFalse(self.dh.steering_pressed)
+    hands_resting = cs("left", pressed=False, torque=40.0)  # blinker on, a little same-side torque under the press threshold
+    self.assertEqual({self.step(hands_resting) for _ in range(20)}, {State.preLaneChange})  # the earlier press is spent: no nudge
+
   def test_source_contract(self):
     with open(DESIRE_HELPER) as f:
       src = f.read()
