@@ -272,6 +272,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneTurnDesire", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"LaneTurnValue", {PERSISTENT | BACKUP, FLOAT, "19.0"}},
     {"Blendful", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(blendful-low-speed): Blendful keeps centring down to 3 m/s (6.7 mph) instead of 5 m/s (11.2); read by the runner every
+    // 3 s, so it takes effect while driving; sunnylink Steering page; default ON (owner, 2026-12-09)
+    {"BlendfulLowSpeed", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"PlanplusControl", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     // HL-FEAT(stock-hud-lat-off): Toyota cluster mirrors stock-LTA-off while lateral is off; default ON
     {"ToyotaStockHudLatOff", {PERSISTENT | BACKUP, BOOL, "1"}},

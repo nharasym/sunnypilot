@@ -280,3 +280,19 @@ sections:
       key: AutoLaneChangeTimer
       op: '>'
       value: 0
+# HL-FEAT(blendful-low-speed): Blendful's low-speed floor. On this page because the Models page is not remotely configurable. No
+# offroad rule: the runner reads it every 3 s, so it can be flipped while driving.
+- id: blendful_low_speed
+  title: Blendful
+  description: Lane centering on top of the driving model (Blendful itself is switched on the device, Models page)
+  items:
+  - key: BlendfulLowSpeed
+    widget: toggle
+    title: 'Blendful: Keep Centering Below 11 mph'
+    description: Keeps Blendful's gentle pull toward the lane center working down to about 7 mph. Stock Blendful lets go below
+      11 mph. Meant for slow traffic queues, where the car tends to ride right of center. Below 7 mph it still lets go. Takes
+      effect within a few seconds, even while driving. Default on.
+    enablement:
+    - type: param
+      key: Blendful
+      equals: true
