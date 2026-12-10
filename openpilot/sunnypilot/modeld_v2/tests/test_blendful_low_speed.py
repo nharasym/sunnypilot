@@ -160,12 +160,13 @@ class TestBlendfulLowSpeedFloor(unittest.TestCase):
   def test_the_floor_is_read_in_one_place(self):
     tree = ast.parse(_read(BLENDFUL))
     names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "MIN_SPEED"]
-    # the constant, the class default, set_low_speed's off value + the band: switch_on, the recheck arming, held, the recheck, the kept yield
-    self.assertEqual(len(names), 8)  # code only, comments not counted
+    # the constant, the class default, set_low_speed's off value and its edge test + the band: switch_on, the recheck arming, held, the
+    # recheck, the kept yield
+    self.assertEqual(len(names), 9)  # code only, comments not counted
     compares = sorted(ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Compare) and "MIN_SPEED" in ast.unparse(n))
-    self.assertEqual(compares, ["self.min_speed < MIN_SPEED"] + ["v_ego < MIN_SPEED"] * 4)  # the band is below the stock floor, nothing else
+    self.assertEqual(compares, ["self.min_speed < MIN_SPEED", "self.min_speed == MIN_SPEED"] + ["v_ego < MIN_SPEED"] * 4)  # below the stock floor only
     attrs = [type(n.ctx).__name__ for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "min_speed"]
-    self.assertEqual(sorted(attrs), ["Load", "Load", "Store"])  # set_low_speed writes it, update reads it (fading, switch_on)
+    self.assertEqual(sorted(attrs), ["Load", "Load", "Load", "Store"])  # set_low_speed tests and writes it, update reads it (fading, switch_on)
     update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update")
     self.assertIn("fading = not active or v_ego < self.min_speed", ast.unparse(update))
     self.assertIn("switch_on = self.min_speed < MIN_SPEED", ast.unparse(update))
@@ -312,6 +313,16 @@ class TestBlendfulLowSpeedBand(unittest.TestCase):
       out = run(b, curve(k, car=-1.0), 3.5, SETTLE, k)
       self.assertTrue(b.going_around, k)
       self.assertLess(max(abs(c) for c in out), 1e-6)
+
+  def test_switching_on_beside_an_obstacle_rechecks(self):
+    b = Blendful()  # switch off: a centred approach at 13 mph, then alongside a parked car at 7.8 mph, where stock Blendful fades
+    run(b, road(), 6.0, SETTLE)
+    run(b, road(car=-1.0), 3.5, 40)
+    self.assertFalse(b.usual_offset.initialized)
+    b.set_low_speed(True)  # the sunnylink switch flipped on right there: the line filters are still converged, so no held frame arms a recheck
+    out = run(b, road(car=-1.0), 3.5, SETTLE)
+    self.assertTrue(b.going_around)
+    self.assertEqual(max(abs(c) for c in out), 0.0)  # without the arm on the switch-on edge: +45 deg toward the parked car
 
   def test_a_deeper_queue_lean_still_centres(self):
     run(self.b, road(car=0.15), BETWEEN, SETTLE)  # a queue lean, learned

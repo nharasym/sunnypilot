@@ -26,8 +26,8 @@ class DesireHelper:
     self.prev_one_blinker = False
     # HL-SYNC(#39549): a wheel already held when lateral control comes back is not a lane-change nudge until it is released and
     # pressed again (comma 8201ea4179). On this car lateral control comes back at every 20 mph crossing with a blinker on (blinker
-    # pause, the owner's 20 mph minimum = the lane-change minimum), so a wheel still held through a turn exit started a lane change
-    # toward the turn side about 3 times per engaged hour
+    # pause, the owner's 20 mph minimum = the lane-change minimum), so a wheel still held through the re-engage started a lane change
+    # about 3 times per engaged hour, most of them at turn exits toward the turn side
     self.prev_steering_pressed = False
     self.steering_pressed = False
     self.desire = log.Desire.none
