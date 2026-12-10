@@ -9,8 +9,10 @@ See the LICENSE.md file in the root directory for more details.
 # switch to Blendful.set_low_speed in its 60-frame params read, and update() compares v_ego with the instance's min_speed. These tests pin
 # the floor both ways, that the resets inside update (disabled path, finite guard) keep the runner's choice, that a fresh instance keeps
 # the upstream floor, the runner wiring (read as text: the runner module is never imported), the param and the sunnylink entry.
-# The band guards (TestBlendfulLowSpeedBand, after the r78 review and the narrow-road study): below MIN_SPEED Blendful acts only on a lane
-# measured from both lines, and a switch-on partway around an obstacle yields instead of pulling back toward it.
+# The band guards (TestBlendfulLowSpeedBand, after the r78 review, the narrow-road study and the go-around sims): below MIN_SPEED Blendful
+# acts only on a lane measured from both lines and not while both lines still count as gone after a turn or an intersection; a switch-on
+# partway around an obstacle yields instead of pulling back toward it; a yield latches even while the obstacle hides its own line, and
+# holds through an inside curve.
 # Synthetic frames only: no Params, no messaging, no raylib; runs under the on-device gate shim (unittest.TestCase with setUp).
 import ast
 import itertools
@@ -65,8 +67,25 @@ def road(car=0.0, plan=0.0, **kw):
   return frame(center=-car, plan_y=plan, **kw)
 
 
-def run(b, mo, v, n):
-  return [b.update(mo, v, True, 0.0) for _ in range(n)]
+def curve(k, car=0.0, plan=0.0, width=3.6):
+  """A road curving at k (1/m, + = right): the lines and the plan bend with it (k x^2 / 2); the car `car` m right of the lane centre, the
+  plan `plan` m right of the car, lane-parallel. Run it with model_curvature = k."""
+  bend = (k * X ** 2 / 2).astype(np.float32)
+  lines = np.zeros((1, 4, 33, 2), dtype=np.float32)
+  lane_stds = np.ones((1, 4, 33, 2), dtype=np.float32)
+  for i, off in enumerate((-1.5 * width, -width / 2, width / 2, 1.5 * width)):
+    lines[0, i, :, 0] = -car + off + bend
+  lane_stds[0, 1, :, 0], lane_stds[0, 2, :, 0] = 0.1, 0.1
+  lane_probs = np.zeros((1, 8), dtype=np.float32)
+  lane_probs[0, 3], lane_probs[0, 5] = 0.9, 0.9
+  path = np.zeros((1, 33, 15), dtype=np.float32)
+  path[0, :, 0] = X
+  path[0, :, 1] = plan + bend
+  return {'lane_lines': lines, 'lane_lines_stds': lane_stds, 'lane_lines_prob': lane_probs, 'plan': path}
+
+
+def run(b, mo, v, n, k=0.0):
+  return [b.update(mo, v, True, k) for _ in range(n)]
 
 
 def drive(b, v, n=SETTLE, center=0.4, active=True, enabled=True):
@@ -141,10 +160,10 @@ class TestBlendfulLowSpeedFloor(unittest.TestCase):
   def test_the_floor_is_read_in_one_place(self):
     tree = ast.parse(_read(BLENDFUL))
     names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "MIN_SPEED"]
-    # the constant, the class default, set_low_speed's off value + the band: switch_on, the recheck arming, the lines guard, the recheck
-    self.assertEqual(len(names), 7)  # code only, comments not counted
+    # the constant, the class default, set_low_speed's off value + the band: switch_on, the recheck arming, held, the recheck, the kept yield
+    self.assertEqual(len(names), 8)  # code only, comments not counted
     compares = sorted(ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Compare) and "MIN_SPEED" in ast.unparse(n))
-    self.assertEqual(compares, ["self.min_speed < MIN_SPEED"] + ["v_ego < MIN_SPEED"] * 3)  # the band is below the stock floor, nothing else
+    self.assertEqual(compares, ["self.min_speed < MIN_SPEED"] + ["v_ego < MIN_SPEED"] * 4)  # the band is below the stock floor, nothing else
     attrs = [type(n.ctx).__name__ for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "min_speed"]
     self.assertEqual(sorted(attrs), ["Load", "Load", "Store"])  # set_low_speed writes it, update reads it (fading, switch_on)
     update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update")
@@ -155,7 +174,8 @@ class TestBlendfulLowSpeedFloor(unittest.TestCase):
 
 
 class TestBlendfulLowSpeedBand(unittest.TestCase):
-  """The band guards (switch on, 3-5 m/s): a lane measured from both lines only; a switch-on partway around something yields."""
+  """The band guards (switch on, 3-5 m/s): a lane measured from both lines only, outside the both-lines-gone window; a switch-on partway
+  around something yields; a yield latches while the obstacle hides its line, and holds through an inside curve."""
   def setUp(self):
     self.b = Blendful()
     self.b.set_low_speed(True)
@@ -213,6 +233,85 @@ class TestBlendfulLowSpeedBand(unittest.TestCase):
     out = run(self.b, alongside, BETWEEN, 20) + run(self.b, alongside, 2.5, 20) + run(self.b, alongside, BETWEEN, SETTLE)
     self.assertTrue(self.b.going_around)
     self.assertLess(max(abs(c) for c in out), 1e-6)
+
+  def test_right_after_an_intersection_it_still_yields(self):
+    run(self.b, road(), BETWEEN, SETTLE)  # centred approach: 'usual' learned
+    run(self.b, road(probs=(0.05, 0.05)), BETWEEN, 40)  # into the intersection: both lines gone
+    run(self.b, road(car=-1.0, probs=(0.05, 0.05)), BETWEEN, 60)  # 5 s in all; starting around something on the right, still no lines
+    out = run(self.b, road(car=-1.0), BETWEEN, SETTLE)  # the lines back at once, the car already 1 m around it
+    self.assertTrue(self.b.going_around)
+    self.assertEqual(max(abs(c) for c in out), 0.0)  # acting inside the gone window relearned 'usual' alongside: +44 deg toward the obstacle
+
+  def test_stop_just_past_an_intersection_then_around_a_parked_car_yields(self):
+    run(self.b, road(), BETWEEN, SETTLE)
+    run(self.b, road(probs=(0.05, 0.05)), BETWEEN, 100)  # a 5 s intersection
+    run(self.b, road(probs=(0.05, 0.05)), 2.5, 20)  # slowing below the floor while still in it (the line filters freeze while faded)
+    run(self.b, road(), 0.0, 80)  # stopped behind the double-parked car
+    out = run(self.b, road(car=-1.0), 3.5, SETTLE)  # pulled out, 1 m around it
+    self.assertTrue(self.b.going_around)
+    self.assertEqual(max(abs(c) for c in out), 0.0)
+
+  def _line_hidden_by_the_obstacle(self):
+    """Centred with both lines; then a parked car half hides the right line BEFORE the model plans around it (l * r 0.45 once filtered:
+    held off); then the plan leads the car 0.5 m left, under GO_AROUND_OFFSET. Returns the weak-line frame kwargs."""
+    weak = {"probs": (0.9, 0.5)}
+    run(self.b, road(), BETWEEN, SETTLE)
+    run(self.b, road(**weak), BETWEEN, 40)
+    self.assertLessEqual(self.b.l_prob * self.b.r_prob, 0.5)
+    self.assertEqual(self.b.trust, 0.0)
+    run(self.b, road(plan=-0.5, **weak), BETWEEN, 20)
+    return weak
+
+  def test_a_yield_latches_while_the_obstacle_hides_its_line(self):
+    self._line_hidden_by_the_obstacle()
+    self.assertTrue(self.b.going_around)  # upstream latches here (the plan leads the car); a held frame must not hide that
+    self.assertEqual(self.b.trust, 0.0)
+
+  def test_line_back_alongside_no_pull_toward_the_obstacle(self):
+    self._line_hidden_by_the_obstacle()
+    out = run(self.b, road(car=-0.5), BETWEEN, SETTLE)  # out with the plan, both lines back, still in the band
+    self.assertLess(max(out), 1e-6)  # + = right, toward the lane centre and the parked car
+
+  def test_leaving_the_band_alongside_no_pull_toward_the_obstacle(self):
+    weak = self._line_hidden_by_the_obstacle()
+    out = run(self.b, road(car=-0.5, **weak), 6.0, SETTLE)  # accelerates past 11.2 mph with the line still weak: no recheck up there
+    self.assertLess(max(out), 1e-6)
+
+  def test_switch_on_partway_around_toward_the_inside_of_a_curve_yields(self):
+    k = -0.01  # a left curve, R 100 m: going around something parked on the right = toward the inside of the curve
+    run(self.b, curve(k), BETWEEN, SETTLE, k)  # the approach, centred: 'usual' learned
+    run(self.b, curve(k), 0.0, 40, k)  # stopped behind it
+    out = run(self.b, curve(k, car=-1.0), 3.5, SETTLE, k)  # pulling out, already 1 m left of the lane centre
+    self.assertTrue(self.b.going_around)
+    self.assertLess(max(abs(c) for c in out), 1e-6)  # the curved approach leaves ~1e-12 in the filters
+
+  def test_first_switch_on_of_a_drive_toward_the_inside_of_a_curve_yields(self):
+    k = -0.01
+    run(self.b, curve(k, car=-1.0), 0.0, 40, k)  # nothing learned: the lane centre stands in
+    out = run(self.b, curve(k, car=-1.0), 3.5, SETTLE, k)
+    self.assertTrue(self.b.going_around)
+    self.assertLess(max(abs(c) for c in out), 1e-6)
+
+  def test_the_band_yield_ends_in_an_inside_curve_at_the_stock_floor(self):
+    # a band switch-on cannot tell a deep corner cut from a go-around; from 11.2 mph the inside curve rules as upstream (r77 corrects it)
+    k = -0.01
+    run(self.b, curve(k), BETWEEN, SETTLE, k)
+    run(self.b, curve(k), 0.0, 40, k)
+    run(self.b, curve(k, plan=-0.8), 3.5, 20, k)  # the plan 0.8 m inside at the switch-on: a yield (go-around or cut, unknowable here)
+    self.assertTrue(self.b.going_around)
+    out = run(self.b, curve(k, plan=-0.8), 6.0, SETTLE, k)
+    self.assertFalse(self.b.going_around)
+    self.assertGreater(out[-1], 0.0)  # + = right: back toward the lane centre, as upstream at 13 mph
+
+  def test_go_around_toward_the_outside_of_a_curve_or_on_a_straight_yields(self):
+    for k in (0.0, 0.01):  # a straight; a right curve, where going around to the LEFT is toward the outside
+      b = Blendful()
+      b.set_low_speed(True)
+      run(b, curve(k), BETWEEN, SETTLE, k)
+      run(b, curve(k), 0.0, 40, k)
+      out = run(b, curve(k, car=-1.0), 3.5, SETTLE, k)
+      self.assertTrue(b.going_around, k)
+      self.assertLess(max(abs(c) for c in out), 1e-6)
 
   def test_a_deeper_queue_lean_still_centres(self):
     run(self.b, road(car=0.15), BETWEEN, SETTLE)  # a queue lean, learned

@@ -623,7 +623,7 @@
               "key": "BlendfulLowSpeed",
               "widget": "toggle",
               "title": "Blendful: Keep Centering Below 11 mph",
-              "description": "Keeps Blendful's pull toward the lane center working down to about 7 mph. Stock Blendful lets go below 11 mph. Meant for slow traffic queues, where the car tends to ride right of center. There the wheel can visibly turn toward the center, easing in over 1 to 3 seconds, usually by a few degrees and up to about 15 when the car has drifted well off center. Below 11 mph it acts only while both lane lines are clearly visible, and it holds back when the car is already going around something. Below 7 mph it still lets go. Takes effect within a few seconds, even while driving. Default on.",
+              "description": "Keeps Blendful's pull toward the lane center working down to about 7 mph. Stock Blendful lets go below 11 mph. Meant for slow traffic queues, where the car tends to ride right of center. There the wheel can visibly turn toward the center, easing in over 1 to 3 seconds, usually by a few degrees and up to about 30 when the car has drifted well off center. Below 11 mph it acts only while both lane lines are clearly visible, and it holds back while the car is going around something; a sharp swerve can still draw a pull back, as stock Blendful does above 11 mph. Below 7 mph it still lets go. Takes effect within a few seconds, even while driving. Default on.",
               "enablement": [
                 {
                   "type": "param",

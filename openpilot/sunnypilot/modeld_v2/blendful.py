@@ -21,7 +21,8 @@ LINE_STD = (0.2, 0.6)
 POINT_STD = 0.1
 YIELD = (0.2, 0.45)
 # HL-FEAT(blendful-low-speed): on a switch-on in the low band, a plan this far from the usual spot (the lane centre when none is learned
-# yet) is a go-around under way: deeper than any queue lean in the 2026-12-09 study (0.50 m)
+# yet) is a go-around under way. The car's deepest queue lean in the 2026-12-09 study was 0.50 m; the plan at the lookahead reached 0.6-0.96 m
+# in the deepest ones, so a cold recheck there yields instead of centring (no pull: the stock behaviour below 11 mph)
 GO_AROUND_OFFSET = 0.6  # m
 X_IDXS = np.array(ModelConstants.X_IDXS)
 
@@ -111,12 +112,14 @@ class Blendful:
     r_prob = float(probs[1] * np.interp(np.interp(0.5 * lookahead, X_IDXS, stds[2]), LINE_STD, [1.0, 0.0]))
     self.l_prob, self.r_prob = l_prob, r_prob
     # HL-FEAT(blendful-low-speed): below MIN_SPEED (reached only with the switch on) Blendful acts only on a lane measured from both lines
-    # this frame (the width test below), else it holds off like a lane with no lines, learning nothing: on a faded centre line the
-    # remembered width (or the 3.6 m default) aims left of a narrow lane's middle, toward oncoming traffic
-    if v_ego < MIN_SPEED and l_prob * r_prob <= 0.5:
-      self.trust = self.line_trust = 0.0
+    # this frame (the width test below) and once the both-lines-gone filter has let go after a turn or an intersection. Any other frame is
+    # HELD: no pull, nothing learned, the go-around recheck stays armed. On a faded centre line the remembered width (or the 3.6 m default)
+    # aims left of a narrow lane's middle, toward oncoming traffic; acting inside the gone window, the relearn below would drop a yield on
+    # the very next frame. A held frame still runs upstream's go-around test (set only, never cleared, below): a parked car hides the line
+    # on its own side before the model plans around it, and the yield must not wait for that line to come back
+    held = v_ego < MIN_SPEED and (l_prob * r_prob <= 0.5 or min(gone) > 0.5)
+    if held:
       self.recheck = True
-      return 0.0
     # one line steadily on its own still centers at lone_weight. a line that is disappearing gives control back to laneless
     if missing[1] > 0.8 and l_prob > 0.5:
       lane_trust = l_prob * lone_weight
@@ -129,8 +132,10 @@ class Blendful:
     if lone_weight > 0.5 and lane_trust < self.line_trust:
       lane_trust = self.line_trust + (lane_trust - self.line_trust) * DT_MDL / (lone_weight - 0.5 + DT_MDL)
     self.line_trust = lane_trust
-    if lane_trust <= 0.0:
+    if lane_trust <= 0.0 or (held and l_prob + r_prob <= 0.0):  # HL-FEAT(blendful-low-speed): held with no line at all: no centre to test
       self.trust = 0.0
+      if held:
+        self.line_trust = 0.0
       return 0.0
     if l_prob + r_prob <= 0.0:  # keep the last fit while trust lets go
       self.trust = min(self.trust, lane_trust)
@@ -159,14 +164,15 @@ class Blendful:
     center_now = (l_prob * (lines[1, 0] + hw_now) + r_prob * (lines[2, 0] - hw_now)) / (l_prob + r_prob)
     plan_y = np.interp(lookahead, model_output['plan'][0, :, 0], model_output['plan'][0, :, 1])
     offset = plan_y - np.interp(lookahead, x, center)
-    if min(gone) > 0.5:  # both lines gone: turns, intersections, relearn ideal model position
+    if min(gone) > 0.5 and not held:  # both lines gone: turns, intersections, relearn ideal model position (HL: not on a held frame)
       self.usual_offset.initialized = False
-    # HL-FEAT(blendful-low-speed): the go-around recheck on the first low-band frame Blendful acts on after holding off (a fade, or the
-    # lines test above, so both lines are measured here). Upstream takes the plan's spot as 'usual' when it switches on, so a switch-on
-    # partway around an obstacle pulled back toward it. Nothing learned yet (start of a drive, after an intersection): the lane centre
-    # stands in when the plan is GO_AROUND_OFFSET off it. Then a plan ahead of the car by the yield distance, or GO_AROUND_OFFSET from
-    # the usual spot, yields (the chain below keeps or ends it as usual). Above MIN_SPEED a pending recheck is dropped.
-    recheck, self.recheck = self.recheck and v_ego < MIN_SPEED, False
+    # HL-FEAT(blendful-low-speed): the go-around recheck on the first low-band frame Blendful acts on after holding off (a fade, or held
+    # frames, so both lines are measured here and the gone window is shut). Upstream takes the plan's spot as 'usual' when it switches on,
+    # so a switch-on partway around an obstacle pulled back toward it. Nothing learned yet (start of a drive): the lane centre stands in
+    # when the plan is GO_AROUND_OFFSET off it. Then a plan ahead of the car by the yield distance, or GO_AROUND_OFFSET from the usual
+    # spot, yields (the chain below keeps or ends it as usual). A frame above MIN_SPEED that gets here drops a pending recheck; held
+    # frames keep it pending, which can only make a later low-band frame yield, never pull.
+    recheck, self.recheck = (False, True) if held else (self.recheck and v_ego < MIN_SPEED, False)
     if recheck and not self.usual_offset.initialized and abs(offset) > GO_AROUND_OFFSET:
       self.usual_offset.x, self.usual_offset.initialized = 0.0, True
     usual = self.usual_offset.x if self.usual_offset.initialized else offset
@@ -177,7 +183,14 @@ class Blendful:
     lane_curvature = 2.0 * np.polyfit(x, center, 2)[0]
     inside_curve = abs(lane_curvature) * lookahead ** 2 / 2 > 0.1 and (offset - usual) * lane_curvature > 0
     self.since_turning = 0.0 if abs(model_curvature) * lookahead ** 2 / 2 > 0.5 else self.since_turning + DT_MDL
-    if inside_curve:
+    if held:  # HL-FEAT(blendful-low-speed): upstream's latch test only (set, never cleared here), then no pull and nothing learned
+      if self.usual_offset.initialized and not inside_curve and away > YIELD[0] and self.since_turning > 2.0:
+        self.going_around = True
+      self.trust = self.line_trust = 0.0
+      return 0.0
+    # HL-FEAT(blendful-low-speed): in the band an inside curve does not end a yield already latched (a go-around toward the inside of a
+    # curved street pulled back toward the obstacle); the yield still ends on its swerve, a fade or a reset. At MIN_SPEED and up: upstream
+    if inside_curve and not (self.going_around and v_ego < MIN_SPEED):
       self.going_around = False
     elif away > YIELD[0] and self.since_turning > 2.0:
       self.going_around = True
@@ -186,7 +199,7 @@ class Blendful:
     self.usual_offset.update_alpha(20.0 if self.going_around else 10.0)
     self.usual_offset.update(offset)
 
-    if inside_curve:
+    if inside_curve and not self.going_around:  # HL-FEAT(blendful-low-speed): a band yield kept through an inside curve is judged by its swerve
       lane_trust *= np.interp(abs(offset) - abs(center_now) - 0.25 * abs(model_curvature) * lookahead ** 2 / 2, (0.5, 1.0), [1.0, 0.0])
     else:
       lane_trust *= np.interp(swerve, (YIELD[0] / 2, YIELD[0]), [1.0, 0.0]) if self.going_around else np.interp(away, YIELD, [1.0, 0.0])
