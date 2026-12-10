@@ -15,6 +15,8 @@ LANE_WIDTH_CLIP = (2.8, 4.5)  # m
 LOOKAHEAD_TIME = 1.5  # s
 MIN_LOOKAHEAD = 10.0  # m
 MIN_SPEED = 5.0  # m/s
+# HL-FEAT(blendful-low-speed): the floor with BlendfulLowSpeed on (sunnylink Steering page, default on): 3 m/s = 6.7 mph; off = MIN_SPEED (11.2 mph)
+LOW_SPEED_FLOOR = 3.0  # m/s
 LINE_STD = (0.2, 0.6)
 POINT_STD = 0.1
 YIELD = (0.2, 0.45)
@@ -22,6 +24,9 @@ X_IDXS = np.array(ModelConstants.X_IDXS)
 
 
 class Blendful:
+  # HL-FEAT(blendful-low-speed): set by the runner's 60-frame params read; a class attribute on purpose, so the self.__init__() resets keep it
+  min_speed = MIN_SPEED
+
   def __init__(self):
     self.lane_width = FirstOrderFilter(LANE_WIDTH_DEFAULT, 10.0, DT_MDL, initialized=False)
     self.line_gone = FirstOrderFilter(np.zeros(2), 2.0, DT_MDL)
@@ -39,6 +44,9 @@ class Blendful:
     self.smooth = 0.0 # smooths the correction target below .53 lat accel
     self.curvature = 0.0
 
+  def set_low_speed(self, on: bool) -> None:
+    self.min_speed = LOW_SPEED_FLOOR if on else MIN_SPEED
+
   def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True) -> float:
     self.l_prob = self.r_prob = 0.0
     self.model_curvature = model_curvature
@@ -50,7 +58,7 @@ class Blendful:
     if not self._inputs_finite(model_output, v_ego, model_curvature):
       self.__init__()
       return 0.0
-    fading = not active or v_ego < MIN_SPEED
+    fading = not active or v_ego < self.min_speed  # HL-FEAT(blendful-low-speed): was MIN_SPEED
     if fading:
       self.trust = self.line_trust = 0.0
       self.usual_offset.initialized = False

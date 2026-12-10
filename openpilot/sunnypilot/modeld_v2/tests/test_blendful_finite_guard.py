@@ -403,7 +403,8 @@ class TestBlendfulFiniteGuard(unittest.TestCase):
     tree = ast.parse(src)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Blendful')
     methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
-    self.assertEqual(list(methods), ['__init__', 'update', '_inputs_finite', '_state_finite', '_target'])
+    # HL-FEAT(blendful-low-speed) r78: set_low_speed writes only min_speed, a class-level floor that is not state (not in __init__, not checked)
+    self.assertEqual(list(methods), ['__init__', 'set_low_speed', 'update', '_inputs_finite', '_state_finite', '_target'])
 
     body = methods['update'].body
     resets = [i for i, n in enumerate(body) if isinstance(n, ast.If) and [ast.unparse(s) for s in n.body] == ['self.__init__()', 'return 0.0']]
