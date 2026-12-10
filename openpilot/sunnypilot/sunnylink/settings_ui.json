@@ -1513,6 +1513,19 @@
                   "equals": true
                 }
               ]
+            },
+            {
+              "key": "BlendfulReadout",
+              "widget": "toggle",
+              "title": "Blendful Number Box",
+              "description": "Shows a small box at the top of the comma four driving screen while Blendful is steering. The number is how far Blendful is nudging the car's aim, in centimetres, about 1.5 seconds ahead; the lit arrow shows which way; the bar fills toward that side. Display only, steering is the same either way. Takes effect at once. Default on.",
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "Blendful",
+                  "equals": true
+                }
+              ]
             }
           ]
         },

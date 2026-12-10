@@ -64,6 +64,18 @@ sections:
     - $ref: '#/macros/hide_on_mici'
     enablement:
     - $ref: '#/macros/longitudinal'
+  # HL-FEAT(blendful-readout): sunnypilot #2172 removed the comma four's Blendful number box; restored as a display-only
+  # switch. No offroad gating: it only changes what the driving screen draws, so it can be flipped while driving.
+  - key: BlendfulReadout
+    widget: toggle
+    title: Blendful Number Box
+    description: Shows a small box at the top of the comma four driving screen while Blendful is steering. The number is
+      how far Blendful is nudging the car's aim, in centimetres, about 1.5 seconds ahead; the lit arrow shows which way;
+      the bar fills toward that side. Display only, steering is the same either way. Takes effect at once. Default on.
+    enablement:
+    - type: param
+      key: Blendful
+      equals: true
 - id: developer_ui
   title: Developer UI Info
   description: Speedometer and debug display options
