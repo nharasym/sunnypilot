@@ -288,7 +288,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ToyotaStandstillBrakeHold", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(brake-hold-dash): Toyota's at-a-stop bits on 0x343 while the foot holds the brake in the hold, so the dash can
     // show its resume message. Latched at car start with the hold (car controller only); default ON (owner, 2026-12-09)
-    {"ToyotaBrakeHoldDashPrompt", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"ToyotaBrakeHoldDashPrompt", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(blendful-readout): the comma four's Blendful number box (removed by sunnypilot #2172); display only; default ON
     {"BlendfulReadout", {PERSISTENT | BACKUP, BOOL, "1"}},
 

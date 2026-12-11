@@ -1,6 +1,6 @@
 """
 HL-FEAT(brake-hold-dash): the ToyotaBrakeHoldDashPrompt switch exists where the device and sunnylink read it: params_keys.h
-(default ON, the owner's decision of 2026-12-09), the car-start key list (an unlisted key never reaches the opendbc latch),
+(default OFF, the owner's decision of 2026-12-11: not worth the risk; it was "1" from r77 to the r79 cut), the car-start key list (an unlisted key never reaches the opendbc latch),
 the vehicle.yaml source and the compiled settings_ui.json. Source-text checks only (stdlib: PyYAML and the native Params are
 not on the device's test path), so nothing reads or writes real params. unittest.TestCase, no setUp state.
 """
@@ -60,10 +60,10 @@ def _yaml_item_block(text: str, key: str) -> str:
 
 
 class TestBrakeHoldDashSetting(unittest.TestCase):
-  def test_param_declared_once_default_on(self):
+  def test_param_declared_once_default_off(self):
     text = _read(PARAMS_KEYS_H)
     self.assertEqual(len(re.findall(rf'\{{"{KEY}",', text)), 1)
-    self.assertRegex(text, rf'\{{"{KEY}", \{{PERSISTENT \| BACKUP, BOOL, "1"\}}\}}')
+    self.assertRegex(text, rf'\{{"{KEY}", \{{PERSISTENT \| BACKUP, BOOL, "0"\}}\}}')
 
   def test_read_at_car_start_next_to_the_hold(self):
     # the car start hands opendbc only the listed keys (params.get(k, return_default=True)): unlisted, the latch stays off
