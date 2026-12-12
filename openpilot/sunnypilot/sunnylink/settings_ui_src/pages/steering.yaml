@@ -299,3 +299,27 @@ sections:
     - type: param
       key: Blendful
       equals: true
+# HL-FEAT(lane-turn-pause): Lane Turn Desire's pause while stopped. On this page because the Models page (Lane Turn Desire's own) is
+# not remotely configurable. Hidden unless Use Lane Turn Desires is on. No offroad rule: read every ~2.5 s, so it can be flipped
+# while driving.
+- id: lane_turn_pause
+  title: Lane Turn Desire
+  description: The turn hint Lane Turn Desire gives the driving model (Lane Turn Desire itself is switched on the Models page)
+  visibility:
+  - type: param
+    key: LaneTurnDesire
+    equals: true
+  items:
+  - key: LaneTurnPauseWhileStopped
+    widget: toggle
+    title: 'Lane Turn Desire: Pause While Stopped'
+    description: With the turn signal on, pauses the turn hint once the car is stopped (below about 0.7 mph) and brings it back
+      once the car rolls past about 2 mph, so the turn path shows about 1 to 2 seconds after pulling away. While paused the small
+      "Turning Left/Right" notice is hidden. It pauses at every stop, including stopping mid-intersection to yield on a left turn
+      and stop-and-go in a turn lane; openpilot then plans as if going straight until about 2 mph, and the straight path can look
+      clear when the turn path is not, so judge the gap as always. Takes effect within a few seconds, even while driving. Default
+      off.
+    visibility:
+    - type: param
+      key: LaneTurnDesire
+      equals: true
