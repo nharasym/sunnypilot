@@ -136,9 +136,17 @@ class TestPauseController(unittest.TestCase):
   def test_keeps_the_turn_while_slowing_until_stopped(self):
     dh, _ = build(pause=True)
     ctl = dh.lane_turn_controller
-    for v in (5.0, 3.0, 1.0, 0.5, 0.31):
+    for v in (5.0, 3.0, 1.0, 0.5, 0.31, LANE_TURN_PAUSE_STOPPED_SPEED):
       self.assertEqual(TurnDirection.turnLeft, step(ctl, v))
     self.assertEqual(TurnDirection.none, step(ctl, 0.29))
+
+  def test_stop_without_a_blinker_still_pauses(self):
+    # HL-FEAT(lane-turn-pause): the stop arms the pause whatever the blinker, so a signal put on while creeping stays paused
+    dh, _ = build(pause=True)
+    ctl = dh.lane_turn_controller
+    self.assertEqual(TurnDirection.none, step(ctl, 0.0, left=False))
+    self.assertEqual(TurnDirection.none, step(ctl, 0.5, left=False))
+    self.assertEqual(TurnDirection.none, step(ctl, 0.5))
 
   def test_stays_paused_while_creeping(self):
     dh, _ = build(pause=True)
