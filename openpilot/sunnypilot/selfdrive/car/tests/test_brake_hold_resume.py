@@ -1085,8 +1085,8 @@ class TestEventsAndSchema(unittest.TestCase):
 
 
 class TestLongControlStart(unittest.TestCase):
-  def make(self, flags_sp, hybrid=False, cp_flags=None, brand="toyota"):
-    CP = structs.CarParams(brand=brand, openpilotLongitudinalControl=True)
+  def make(self, flags_sp, hybrid=False, cp_flags=None, brand="toyota", long=True, interceptor=False):
+    CP = structs.CarParams(brand=brand, openpilotLongitudinalControl=long)
     CP.stopAccel = -2.5
     CP.longitudinalTuning.kiBP = [0.]
     CP.longitudinalTuning.kiV = [0.]
@@ -1094,7 +1094,7 @@ class TestLongControlStart(unittest.TestCase):
       CP.flags = int(ToyotaFlags.TSS2 | ToyotaFlags.HYBRID)
     if cp_flags is not None:
       CP.flags = int(cp_flags)
-    return LongControl(CP, structs.CarParamsSP(flags=int(flags_sp)))
+    return LongControl(CP, structs.CarParamsSP(flags=int(flags_sp), enableGasInterceptor=interceptor))
 
   def cs(self, standstill):
     return NS(brakePressed=False, cruiseState=NS(standstill=False), standstill=standstill, vEgo=0.0, aEgo=0.0)
@@ -1209,6 +1209,39 @@ class TestLongControlStart(unittest.TestCase):
     out = self.blip_then_stop(0, 25, hybrid=False, cp_flags=ToyotaFlags.TSS2 | ToyotaFlags.HYBRID, brand="honda")
     self.assertAlmostEqual(-DT_CTRL, out[0])
     self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  # HL-FIX(standstill-resnap): the rest of Brake to Hold's hardware gate (no SecOC, openpilot long, no gas interceptor)
+  def test_secoc_hybrid_keeps_the_ramp(self):
+    out = self.blip_then_stop(0, 25, hybrid=False, cp_flags=ToyotaFlags.TSS2 | ToyotaFlags.HYBRID | ToyotaFlags.SECOC)
+    self.assertFalse(self.lc.standstill_resnap)
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  def test_stock_long_keeps_the_ramp(self):
+    out = self.blip_then_stop(0, 25, long=False)
+    self.assertFalse(self.lc.standstill_resnap)
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  def test_gas_interceptor_keeps_the_ramp(self):
+    out = self.blip_then_stop(0, 25, interceptor=True)
+    self.assertFalse(self.lc.standstill_resnap)
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  def test_go_blip_rolling_at_reentry_keeps_the_ramp(self):
+    # HL-FIX(standstill-resnap): a go begun at a standstill whose wheels read speed before the stop comes back stays on
+    # the ramp: the snap needs CS.standstill on the stopping frame too, so -2.5 never lands while the car rolls
+    lc = self.make(HOLD_FLAGS, hybrid=True)
+    lc.update(False, self.cs(True), 0.0, True, (-3.5, 2.0))
+    for _ in range(3):
+      lc.update(True, self.cs(True), 0.0, True, (-3.5, 2.0))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+    for standstill in [True] * 20 + [False] * 5:
+      lc.update(True, self.cs(standstill), 0.06, False, (-3.5, 2.0))
+      self.assertEqual(LongCtrlState.pid, lc.long_control_state)
+    self.assertAlmostEqual(min(0.06, 0.0) - DT_CTRL, lc.update(True, self.cs(False), 0.0, True, (-3.5, 2.0)))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
 
 
 def go_blip_plan(blip, gap, go2):
