@@ -75,6 +75,7 @@ class UIStateSP:
     self.custom_torque_params: bool = False
     self.torque_override_enabled: bool = False
     self.blendful_readout: bool = True  # HL-FEAT(blendful-readout): default on until the params thread first reads it
+    self.log_archive_state: dict | None = None  # HL-FEAT(log-archive): the daemon's LogArchiveState, parsed on the params thread
     self._sp_initialized: bool = False
 
   def update(self) -> None:
@@ -206,10 +207,19 @@ class UIStateSP:
     self.always_offroad = self.params.get_bool("OffroadMode")
     self.screensaver_enabled = self.params.get_bool("ScreenSaverEnabled")
     self.blendful_readout = self.params.get("BlendfulReadout", return_default=True)  # HL-FEAT(blendful-readout): sunnylink switch, unset = on
+    self.log_archive_state = self._read_log_archive_state()  # HL-FEAT(log-archive): daemon status, parsed JSON or None
 
     if not self._sp_initialized:
       self._sp_initialized = True
       self.reset_onroad_sleep_timer()
+
+  def _read_log_archive_state(self) -> dict | None:
+    # HL-FEAT(log-archive): _params_refresh_worker has no guard of its own, so a bad read must never raise here
+    try:
+      state = self.params.get("LogArchiveState")
+    except Exception:
+      return None
+    return state if isinstance(state, dict) else None
 
   def _enforce_constraints(self) -> None:
     has_long = self.has_longitudinal_control

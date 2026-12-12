@@ -183,6 +183,9 @@ procs += [
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
+
+  # HL-FEAT(log-archive): pushes finished segments to the owner's server while parked on a chosen Wi-Fi; always_run with internal gating
+  PythonProcess("log_archived", "openpilot.sunnypilot.log_archive.log_archived", always_run),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

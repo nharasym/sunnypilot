@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLa
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.device_lock.lock_setup_mici import device_lock_circle_button_mici  # HL-FEAT(device-lock)
+from openpilot.sunnypilot.log_archive.page_mici import log_archive_row_mici  # HL-FEAT(log-archive)
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 
@@ -36,6 +37,12 @@ class SettingsLayoutSP(OP.SettingsLayout):
 
     device_panel = DeviceLayoutMici()
     self._scroller._items[2].set_click_callback(lambda: gui_app.push_widget(device_panel))
+    # HL-FEAT(log-archive): the archive page's row, right after the device-info card. add_widget wraps the row's touch-valid
+    # callback with the scroller's (a bare _items.insert would let the row fire during scroll and snap gestures), then the
+    # row moves from the end to index 1
+    sc = device_panel._scroller
+    sc.add_widget(log_archive_row_mici())
+    sc._items.insert(1, sc._items.pop())
 
     self.icon_offroad_enable = gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/always_offroad.png", BIG_ICON_SIZE,
                                                BIG_ICON_SIZE)
