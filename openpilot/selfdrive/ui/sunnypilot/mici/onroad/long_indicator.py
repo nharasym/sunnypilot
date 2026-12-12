@@ -23,7 +23,7 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
-from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane_px
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane_px, blind_spot_showing  # HL-FEAT(bsm-hold)
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 _X_FROM_RIGHT = 46   # upstream centred on rect.x + 46 before r71; mirror it from the right edge
@@ -48,8 +48,11 @@ class LongIndicatorSP(LongIndicator):
       # r71: upstream draws the indicator from its side panel AFTER the alerts, the HUD and the blind-spot glyphs,
       # outside the camera view's scissor, so in this corner it would sit on top of them. Before r71 they covered it.
       # Fade it out through the base alpha filter while an alert is up or the right blind-spot glyph is showing.
+      # HL-FEAT(bsm-hold): "showing" is the HUD's own predicate, not the raw carState flag: the glyph is held BSM_HOLD_S after the
+      # radar's last report, so on the raw flag this would fade back in under the still-lit glyph and re-create the overlap r71 hid.
+      # Now it returns only once the glyph is fully gone.
       sm = ui_state.sm
-      if sm['selfdriveState'].alertSize != 0 or (ui_state.blindspot and sm['carState'].rightBlindspot):
+      if sm['selfdriveState'].alertSize != 0 or blind_spot_showing(right=True):
         self._should_draw = False
     super()._render(rect)
 

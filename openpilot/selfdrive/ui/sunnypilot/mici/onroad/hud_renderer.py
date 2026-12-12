@@ -5,11 +5,13 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
+import time  # HL-FEAT(bsm-hold): the hold's clock (monotonic; ruff bans time.time, rl.get_time() needs a window)
 import raylib_nb as rl
 
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_SIZE
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
@@ -76,6 +78,44 @@ def ball_lane_px() -> float:
   return 0.0 if _navigation_layout else float(BALL_LANE_PX)
 
 
+# HL-FEAT(bsm-hold): the blind-spot glyph holds BSM_HOLD_S after the radar's last report (why, and the numbers: blind_spot_hold.py).
+# [left, right] "glyph drawn this frame", written once per frame by BlindSpotIndicatorsSP.update() and read through
+# blind_spot_showing() by the two things that hide behind the right glyph: the CPU temp line below and the bottom-right long
+# indicator (long_indicator.py). One predicate, so glyph drawn <=> CPU line hidden <=> long indicator hidden by construction, and
+# both come back only once the glyph is fully gone (the long indicator used to read the raw carState flag and crossfaded back under
+# the still-fading glyph). Fresh in the frame by draw order: augmented_road_view renders the HUD, whose update writes this, before
+# the left-panel items; the same hand-over as set_navigation_layout() / ball_lane_px() above.
+_blind_spot_showing = [False, False]
+
+
+def blind_spot_showing(right: bool) -> bool:
+  """Is that side's blind-spot glyph on screen this frame: toggle on and its held filter above render()'s 0.01 draw threshold."""
+  return _blind_spot_showing[1 if right else 0]
+
+
+class BlindSpotIndicatorsSP(BlindSpotIndicators):
+  """HL-FEAT(bsm-hold): upstream's glyphs, fed the HELD flag per side instead of the raw carState bit. update() is replaced wholesale
+  and reuses upstream's two alpha filters by name; render() is inherited untouched, so the rise and the exit fade are exactly
+  upstream's and only the start of the fade moves BSM_HOLD_S later. test_blind_spot_hold pins upstream's update()/render() bodies
+  and the filter names: a parity port that moves them fails the gate, not the UI process on its first onroad frame."""
+
+  def __init__(self):
+    super().__init__()
+    self._hold = (HeldFlag(BSM_HOLD_S), HeldFlag(BSM_HOLD_S))  # left, right: the sides are independent
+
+  def update(self) -> None:
+    CS = ui_state.sm['carState']
+    now = time.monotonic()
+    left = self._hold[0].update(bool(CS.leftBlindspot), now)
+    right = self._hold[1].update(bool(CS.rightBlindspot), now)
+    self._blind_spot_left_alpha_filter.update(1.0 if left else 0.0)
+    self._blind_spot_right_alpha_filter.update(1.0 if right else 0.0)
+    # the same test render() draws on, toggle included (Visuals > Show Blind Spot Warnings): off = nothing drawn and nothing hidden,
+    # exactly as before; the filters keep running underneath as upstream's do, so switching it on mid-drive shows the held state at once
+    _blind_spot_showing[0] = bool(ui_state.blindspot) and self._blind_spot_left_alpha_filter.x > 0.01
+    _blind_spot_showing[1] = bool(ui_state.blindspot) and self._blind_spot_right_alpha_filter.x > 0.01
+
+
 class TurnIntentSP(Widget):
   """HL-FEAT(lane-change-arrow): r70's lane-change arrow over the wheel, which comma #39317 removed. It swings in above the
   wheel while a lane change waits (preLaneChangeLeft/Right), then fades and swings away while the car moves over
@@ -127,7 +167,7 @@ class TurnIntentSP(Widget):
 class HudRendererSP(HudRenderer):
   def __init__(self):
     super().__init__()
-    self.blind_spot_indicators = BlindSpotIndicators()
+    self.blind_spot_indicators = BlindSpotIndicatorsSP()  # HL-FEAT(bsm-hold): the held glyphs
     self._sp_engaged: bool = False
     self._badge_h = 0.0  # HL-FEAT(gpu-badge): set when drawn; the temps hang off its bottom edge
     self._turn_intent = TurnIntentSP()  # HL-FEAT(lane-change-arrow)
@@ -204,13 +244,11 @@ class HudRendererSP(HudRenderer):
       self._draw_temp(right, y, "eGPU", gpu_temp, gpu_color)
 
     # hottest core, colored by the device's own verdict (see the zone note at the top).
-    # Skipped while the right blind-spot indicator shows (same test it renders on, toggle
-    # included — its filter rises with carState even when the toggle is off and nothing is
-    # drawn; getattr so an upstream rename degrades to "no gate", not a crash).
+    # HL-FEAT(bsm-hold): skipped while the right blind-spot glyph is drawn, through the HUD's own predicate (the held filter, toggle
+    # included) that the long indicator shares; before r80 this read upstream's filter by name through getattr.
     if not ui_state.sm.alive['deviceState']:
       return
-    right_bsm = getattr(self.blind_spot_indicators, "_blind_spot_right_alpha_filter", None)
-    if ui_state.blindspot and right_bsm is not None and right_bsm.x > 0.01:
+    if blind_spot_showing(right=True):
       return
     cpu_temp = max(ui_state.sm['deviceState'].cpuTempC, default=0.0)
     if cpu_temp > 0:
