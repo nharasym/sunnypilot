@@ -68,6 +68,40 @@ sections:
       label: 24h
     - value: 1800
       label: 30h (Default)
+# HL-FEAT(log-archive): the device pushes completed segments (rlog + qlog, qcamera optional) over rsync/ssh to the owner's always-on
+# server when it is parked on an allowed Wi-Fi network. Switches only here; destination, networks and the device key are set on the
+# device (Settings > Device > log archive). The two info rows are read-only remotely (blocked here AND in sunnylinkd BLOCKED_PARAMS).
+- id: log_archive
+  title: Log archive
+  description: Copy driving logs to your own server over Wi-Fi while parked
+  items:
+  - key: LogArchiveEnabled
+    widget: toggle
+    title: Archive Logs to My Server
+    description: When the car is parked with the engine on (or the device sits on power with no car) and is on one of the Wi-Fi networks
+      allowed on the device, the device copies finished driving logs to the server set on the device, oldest first, and marks them so
+      nothing is sent twice. The screen shows a banner when a transfer starts, its progress and its end. Driving stops a transfer at
+      once. Never over cellular. Default off.
+  - key: LogArchiveIncludeQcamera
+    widget: toggle
+    title: 'Archive: Include Low-Res Dashcam Video'
+    description: Also copy the low-resolution dashcam video (about 110 MB per driving hour) for segments archived from now on. HD video
+      is never copied. Default on.
+    enablement:
+    - type: param
+      key: LogArchiveEnabled
+      equals: true
+  - key: LogArchiveDestination
+    widget: info
+    blocked: true
+    title: 'Archive: Destination'
+    description: The server (user@host:/path), the allowed Wi-Fi networks and the server's trusted key are set on the device only, under
+      Settings > Device > log archive. This row shows the destination as set there.
+  - key: LogArchivePublicKey
+    widget: info
+    blocked: true
+    title: 'Archive: Device Public Key'
+    description: The public half of the device's archive key. Add this line to the server's authorized keys for the archive account.
 - id: language
   title: Language
   items:

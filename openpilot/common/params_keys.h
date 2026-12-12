@@ -294,6 +294,16 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its
     // start like RecordFront; default "1" = stock recording (C++ get has no default fallback, so it must be declared)
     {"RecordRoadVideo", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // HL-FEAT(log-archive): the log archive watcher (sunnypilot/log_archive): the two switches (BACKUP, writable from sunnylink), the
+    // destination and the device's public key (DONT_LOG: never in initData), counters, the status and the page's one-shot request.
+    // SSIDs and keys never live in a param (files under /data/hihy/log_archive). Five keys are in sunnylinkd BLOCKED_PARAMS.
+    {"LogArchiveEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"LogArchiveIncludeQcamera", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"LogArchiveDestination", {PERSISTENT | DONT_LOG, STRING}},
+    {"LogArchivePublicKey", {PERSISTENT | DONT_LOG, STRING}},
+    {"LogArchiveStats", {PERSISTENT | DONT_LOG, JSON}},
+    {"LogArchiveState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"LogArchiveRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
+import time  # HL-FEAT(log-archive): the archive pill compares the daemon's wall-clock ts
 
 import raylib_nb as rl
 
@@ -12,6 +13,8 @@ from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import HOME_BADGE_STYLE, HOME_BADGE_TEXT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.hihy_release import get_hihy_release  # HL-FEAT(release-stamp)
+from openpilot.sunnypilot.log_archive.overlay_mici import ArchivePill  # HL-FEAT(log-archive)
+from openpilot.sunnypilot.log_archive.status_text import pill_text  # HL-FEAT(log-archive)
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -83,6 +86,10 @@ class MiciHomeLayoutSP(MiciHomeLayout):
       children.remove(icon)
     children.remove(self._egpu_badge)
     children.insert(slot, self._egpu_badge)
+    # HL-FEAT(log-archive): the archive pill ("archive 3/14", "archived 14") right after the eGPU pill, hidden when idle
+    self._archive_pill = self._status_bar_layout._child(ArchivePill())
+    children.remove(self._archive_pill)
+    children.insert(children.index(self._egpu_badge) + 1, self._archive_pill)
 
   def _get_version_text(self) -> tuple[str, str, str, str] | None:
     # HL-FEAT(release-stamp): "2026.003.000 r23" -- the fork's generation after the version.
@@ -100,3 +107,4 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     usb_unknown = ui_state.usb_unknown
     self._usb_icon.set_visible(ui_state.usb_connected and usb_unknown)
     self._egpu_badge.set_state(None if usb_unknown else ui_state.chestnut_state.value)
+    self._archive_pill.set_state(pill_text(ui_state.log_archive_state, time.time()))  # noqa: TID251  HL-FEAT(log-archive): wall clock, as the daemon's ts

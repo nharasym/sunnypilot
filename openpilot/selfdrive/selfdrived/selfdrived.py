@@ -156,6 +156,9 @@ class SelfdriveD:
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     self.ignored_processes = {'mapd', }
+    # HL-FEAT(log-archive): the archive watcher never touches driving; the manager never restarts a dead PythonProcess, so without
+    # this its death would raise processNotRunning (no entry + soft disable) until the next reboot
+    self.ignored_processes.add('log_archived')
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote

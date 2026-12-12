@@ -28,6 +28,7 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_rail import StartupRail  # HL-FEAT(startup-rail)
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.long_indicator import LongIndicatorSP  # HL-FEAT(long-indicator-corner)
+  from openpilot.sunnypilot.log_archive.overlay_mici import ArchiveStrip  # HL-FEAT(log-archive)
 
 OpState = log.SelfdriveState.OpenpilotState
 CALIBRATED = log.ExtrinsicsCalibration.Status.calibrated
@@ -196,6 +197,7 @@ class AugmentedRoadView(CameraView):
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
     self._startup_rail = StartupRail() if gui_app.sunnypilot_ui() else None  # HL-FEAT(startup-rail)
+    self._archive_strip = ArchiveStrip() if gui_app.sunnypilot_ui() else None  # HL-FEAT(log-archive)
     self._offroad_label = UnifiedLabel("start the car", 46, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, 255),
                                        alignment=TextAlignment.LEFT,
@@ -314,6 +316,8 @@ class AugmentedRoadView(CameraView):
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
     elif self._startup_rail is not None:
       self._startup_rail.render(self._content_rect)  # HL-FEAT(startup-rail): top of the camera view; never over the nav panel
+      if self._archive_strip is not None:  # HL-FEAT(log-archive): banner, progress, completion, one failure line
+        self._archive_strip.render(self._content_rect)
 
     self._bookmark_icon.render(self.rect)
 
