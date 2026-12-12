@@ -287,10 +287,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Latched at car start (CarParamsSP flags + panda safety param); default OFF
     {"ToyotaStandstillBrakeHold", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(brake-hold-dash): Toyota's at-a-stop bits on 0x343 while the foot holds the brake in the hold, so the dash can
-    // show its resume message. Latched at car start with the hold (car controller only); default ON (owner, 2026-12-09)
+    // show its resume message. Latched at car start with the hold (car controller only); default OFF (owner, 2026-12-11)
     {"ToyotaBrakeHoldDashPrompt", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(blendful-readout): the comma four's Blendful number box (removed by sunnypilot #2172); display only; default ON
     {"BlendfulReadout", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its
+    // start like RecordFront; default "1" = stock recording (C++ get has no default fallback, so it must be declared)
+    {"RecordRoadVideo", {PERSISTENT | BACKUP, BOOL, "1"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

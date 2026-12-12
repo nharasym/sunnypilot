@@ -1692,6 +1692,13 @@
               "needs_onroad_cycle": true,
               "title": "Record and Upload Microphone Audio",
               "description": "Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."
+            },
+            {
+              "key": "RecordRoadVideo",
+              "widget": "toggle",
+              "needs_onroad_cycle": true,
+              "title": "Record HD Road Video",
+              "description": "Keep the full-resolution road and wide-road camera recordings (about 9 GB per driving hour) on the device. Off keeps the driving logs and the low-resolution dashcam video but stops the HD files, so the device holds many more hours of logs before it deletes the oldest. Nothing changes in what is uploaded to comma. Takes effect at the next start. Default on."
             }
           ]
         }
