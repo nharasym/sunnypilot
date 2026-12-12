@@ -199,6 +199,7 @@ class TestLoggerd(OpenpilotTestCase):
 
   def test_rotation(self):
     Params().put("RecordFront", True, block=True)
+    Params().put("RecordRoadVideo", True, block=True)  # HL-FEAT(video-toggle): the HD road files are expected below
 
     expected_files = {"rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc", "dcamera.hevc", "ecamera.hevc"}
 
