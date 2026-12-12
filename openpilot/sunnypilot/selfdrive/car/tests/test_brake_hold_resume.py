@@ -1,6 +1,7 @@
 """
 HL-FEAT(brake-hold): openpilot's side of the Toyota standstill brake hold (brake_hold_resume.py), the event table entries
 and ordinals, the car-start structs, and LongControl's start at stopAccel.
+HL-FIX(standstill-resnap): LongControl's snap back to stopAccel after a short go at a standstill, also on the wire.
 
 A small selfdrived stand-in runs the real hook (through CarSpecificEventsSP), the real Events and the real StateMachine,
 with selfdrived's own pedalPressed rule and a scripted panda that revokes on a brake press and grants on the hold exit,
@@ -1084,20 +1085,39 @@ class TestEventsAndSchema(unittest.TestCase):
 
 
 class TestLongControlStart(unittest.TestCase):
-  def make(self, flags_sp):
-    CP = structs.CarParams(brand="toyota", openpilotLongitudinalControl=True)
+  def make(self, flags_sp, hybrid=False, cp_flags=None, brand="toyota"):
+    CP = structs.CarParams(brand=brand, openpilotLongitudinalControl=True)
     CP.stopAccel = -2.5
     CP.longitudinalTuning.kiBP = [0.]
     CP.longitudinalTuning.kiV = [0.]
+    if hybrid:  # HL-FIX(standstill-resnap): the hardware the resnap is gated on
+      CP.flags = int(ToyotaFlags.TSS2 | ToyotaFlags.HYBRID)
+    if cp_flags is not None:
+      CP.flags = int(cp_flags)
     return LongControl(CP, structs.CarParamsSP(flags=int(flags_sp)))
 
   def cs(self, standstill):
     return NS(brakePressed=False, cruiseState=NS(standstill=False), standstill=standstill, vEgo=0.0, aEgo=0.0)
 
-  def first_outputs(self, flags_sp, standstill, n=3):
-    lc = self.make(flags_sp)
+  def first_outputs(self, flags_sp, standstill, n=3, hybrid=False):
+    lc = self.make(flags_sp, hybrid=hybrid)
     lc.update(False, self.cs(standstill), 0.0, True, (-3.5, 2.0))
     out = [lc.update(True, self.cs(standstill), 0.0, True, (-3.5, 2.0)) for _ in range(n)]
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+    return out
+
+  def blip_then_stop(self, flags_sp, go_frames, hybrid=True, **make_kw):
+    """HL-FIX(standstill-resnap): engaged and stopped at a standstill, `go_frames` frames of "go" (pid), then stop again.
+    Returns the first 2 outputs back in stopping; the LongControl stays in self.lc."""
+    self.lc = lc = self.make(flags_sp, hybrid=hybrid, **make_kw)
+    lc.update(False, self.cs(True), 0.0, True, (-3.5, 2.0))
+    for _ in range(3):
+      lc.update(True, self.cs(True), 0.0, True, (-3.5, 2.0))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+    for _ in range(go_frames):
+      lc.update(True, self.cs(True), 0.06, False, (-3.5, 2.0))
+      self.assertEqual(LongCtrlState.pid, lc.long_control_state)
+    out = [lc.update(True, self.cs(True), 0.0, True, (-3.5, 2.0)) for _ in range(2)]
     self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
     return out
 
@@ -1110,8 +1130,156 @@ class TestLongControlStart(unittest.TestCase):
     self.assertAlmostEqual(-2 * DT_CTRL, out[1])
 
   def test_moving_keeps_the_ramp(self):
-    out = self.first_outputs(HOLD_FLAGS, standstill=False)
+    out = self.first_outputs(HOLD_FLAGS, standstill=False, hybrid=True)  # HL-FIX(standstill-resnap): on its hardware too
     self.assertAlmostEqual(-DT_CTRL, out[0])
+
+  # HL-FIX(standstill-resnap): the stop after a short go that began at a standstill, on a TSS2 hybrid
+  def test_go_blip_at_standstill_snaps_back_to_stop_accel(self):
+    self.assertEqual([-2.5, -2.5], self.blip_then_stop(HOLD_FLAGS, 25))
+
+  def test_go_blip_snaps_back_with_brake_hold_off(self):
+    self.assertEqual([-2.5, -2.5], self.blip_then_stop(0, 25))
+
+  def test_engage_at_standstill_snaps_with_brake_hold_off(self):
+    self.assertEqual([-2.5, -2.5, -2.5], self.first_outputs(0, standstill=True, hybrid=True))
+
+  def test_engaged_going_then_stop_at_standstill_snaps(self):
+    lc = self.make(0, hybrid=True)
+    lc.update(False, self.cs(True), 0.0, False, (-3.5, 2.0))
+    for _ in range(5):
+      lc.update(True, self.cs(True), 0.1, False, (-3.5, 2.0))
+    self.assertEqual(LongCtrlState.pid, lc.long_control_state)
+    self.assertEqual(-2.5, lc.update(True, self.cs(True), 0.0, True, (-3.5, 2.0)))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+
+  def test_blip_of_45_frames_snaps(self):
+    self.assertEqual([-2.5, -2.5], self.blip_then_stop(HOLD_FLAGS, 45))
+
+  def test_long_pid_excursion_at_standstill_keeps_the_ramp(self):
+    out = self.blip_then_stop(HOLD_FLAGS, 46)
+    self.assertAlmostEqual(min(0.06, 0.0) - DT_CTRL, out[0])
+    self.assertAlmostEqual(min(0.06, 0.0) - 2 * DT_CTRL, out[1])
+
+  def test_firm_stop_reaching_standstill_in_pid_keeps_the_ramp(self):
+    lc = self.make(HOLD_FLAGS, hybrid=True)
+    lc.update(False, self.cs(False), 0.0, False, (-3.5, 2.0))
+    for _ in range(3):
+      lc.update(True, self.cs(False), -0.4, False, (-3.5, 2.0))
+    for _ in range(2):
+      lc.update(True, self.cs(True), -0.4, False, (-3.5, 2.0))
+    self.assertEqual(LongCtrlState.pid, lc.long_control_state)
+    self.assertAlmostEqual(-0.4 - DT_CTRL, lc.update(True, self.cs(True), 0.0, True, (-3.5, 2.0)))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+
+  def test_stop_entered_while_moving_keeps_the_ramp(self):
+    lc = self.make(HOLD_FLAGS, hybrid=True)
+    lc.update(False, self.cs(False), 0.0, False, (-3.5, 2.0))
+    for _ in range(3):
+      lc.update(True, self.cs(False), -0.4, False, (-3.5, 2.0))
+    self.assertAlmostEqual(-0.4 - DT_CTRL, lc.update(True, self.cs(False), -0.4, True, (-3.5, 2.0)))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+
+  def test_standstill_reached_inside_stopping_keeps_the_ramp(self):
+    lc = self.make(HOLD_FLAGS, hybrid=True)
+    lc.update(False, self.cs(False), 0.0, False, (-3.5, 2.0))
+    for _ in range(3):
+      lc.update(True, self.cs(False), -0.4, False, (-3.5, 2.0))
+    lc.update(True, self.cs(False), -0.4, True, (-3.5, 2.0))
+    self.assertAlmostEqual(-0.4 - 2 * DT_CTRL, lc.update(True, self.cs(True), -0.4, True, (-3.5, 2.0)))
+    self.assertEqual(LongCtrlState.stopping, lc.long_control_state)
+
+  def test_go_after_resnap_leaves_stopping_on_the_first_frame(self):
+    self.assertEqual([-2.5, -2.5], self.blip_then_stop(HOLD_FLAGS, 25))
+    out = self.lc.update(True, self.cs(True), 0.3, False, (-3.5, 2.0))
+    self.assertEqual(LongCtrlState.pid, self.lc.long_control_state)
+    self.assertAlmostEqual(0.3, out)
+
+  def test_not_hybrid_keeps_the_ramp(self):
+    out = self.blip_then_stop(HOLD_FLAGS, 25, hybrid=False)
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  def test_non_tss2_hybrid_keeps_the_ramp(self):
+    out = self.blip_then_stop(HOLD_FLAGS, 25, hybrid=False, cp_flags=ToyotaFlags.HYBRID)
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+  def test_other_brand_with_flag_bit_0_keeps_the_ramp(self):
+    # bit 0 is ToyotaFlags.HYBRID and bit 3 TSS2: on another brand these bits mean something else, so only the brand gates
+    out = self.blip_then_stop(0, 25, hybrid=False, cp_flags=ToyotaFlags.TSS2 | ToyotaFlags.HYBRID, brand="honda")
+    self.assertAlmostEqual(-DT_CTRL, out[0])
+    self.assertAlmostEqual(-2 * DT_CTRL, out[1])
+
+
+def go_blip_plan(blip, gap, go2):
+  """HL-FIX(standstill-resnap): (should_stop, a_target) per 100 Hz frame: 60 stopping, `blip` go frames, `gap` stop frames,
+  then `go2` go frames"""
+  plan = [(True, -0.12)] * 60
+  plan += [(False, -0.05 + 0.11 * i / max(blip - 1, 1)) for i in range(blip)]
+  plan += [(True, -0.12)] * gap
+  plan += [(False, 0.05 + 0.12 * min(i / 30, 1)) for i in range(go2)]
+  return plan
+
+
+def resnap_wire_replay(plan, car_name=CAR):
+  """HL-FIX(standstill-resnap): the real LongControl feeding the real Toyota CarController (hybrid, both hold flags, PCM in
+  state 8, wheels at a standstill), with the one-frame-stale longControlState controlsd sends. 3 disengaged frames, then
+  `plan`. Returns [(frame, ACCEL_CMD)] for every 0x343 sent."""
+  CarInterface = interfaces[car_name]
+  fingerprint = {i: {} for i in range(7)}
+  CP = CarInterface.get_params(car_name, fingerprint, [], alpha_long=True, is_release=False, docs=False)
+  CP.flags |= ToyotaFlags.HYBRID.value
+  CP_SP = CarInterface.get_params_sp(CP, car_name, fingerprint, [], alpha_long=True, is_release_sp=False, docs=False)
+  CP_SP.flags |= int(HOLD_FLAGS)
+  CI = CarInterface(CP, CP_SP)
+  assert CI.CC.brake_hold
+  CI.update([])
+  out = CI.CS.out
+  out.gearShifter = GearShifter.drive
+  out.cruiseState.enabled = True
+  out.standstill = True
+  CI.CS.pcm_acc_status = 8
+  LoC = LongControl(CP, CP_SP)
+  assert LoC.standstill_resnap
+  CC_SP = structs.CarControlSP()
+  CS = structs.CarState(standstill=True)
+  cmds = []
+  for i, (stop, a_target) in enumerate([(True, -0.12)] * 3 + plan):
+    active = i >= 3
+    CC = structs.CarControl()
+    CC.enabled = active
+    CC.longActive = active
+    CC.actuators.longControlState = LoC.long_control_state  # stale by one frame, as controlsd sends it
+    CC.actuators.accel = float(LoC.update(active, CS, a_target, stop, (-3.5, 2.0)))
+    _, msgs = CI.apply(CC.as_reader(), CC_SP, i * 10_000_000)
+    for addr, d, _ in msgs:
+      if addr == ACC_CONTROL_ADDR:
+        raw = (d[0] << 8) | d[1]
+        cmds.append((i, (raw - 65536 if raw & 0x8000 else raw) * 0.001))
+  return cmds
+
+
+class TestStandstillResnapOnTheWire(unittest.TestCase):
+  """HL-FIX(standstill-resnap): the E6 shape (route 000001a9, 08:11:26) on the wire. Stopped at a standstill under
+  openpilot, a quarter-second "go" and back to stop: ACCEL_CMD must stay below the hybrid's ~-0.4..-0.5 release point.
+  r82 rose to -0.349 here and settled at only -0.591."""
+
+  def test_quarter_second_go_blip_keeps_accel_cmd_below_the_release_point(self):
+    cmds = resnap_wire_replay(go_blip_plan(25, 45, 0))
+    mid_blip = 3 + 60 + 25 // 2
+    self.assertLessEqual(max(c for i, c in cmds if i >= mid_blip), -0.7)
+
+  def test_go_blip_settles_back_at_stop_accel(self):
+    cmds = resnap_wire_replay(go_blip_plan(25, 45, 0))
+    self.assertLessEqual(cmds[-1][1], -2.0)
+
+  def test_go_after_resnap_reaches_minus_0_45_within_50_frames(self):
+    cmds = resnap_wire_replay(go_blip_plan(25, 45, 130))
+    go2 = 3 + 60 + 25 + 45
+    self.assertLessEqual(max(c for i, c in cmds if go2 - 10 <= i < go2), -2.0)  # resnapped and settled before the go
+    cross = next((i - go2 for i, c in cmds if i >= go2 and c > -0.45), None)
+    self.assertIsNotNone(cross)
+    self.assertLessEqual(cross, 50)
 
 
 if __name__ == "__main__":
