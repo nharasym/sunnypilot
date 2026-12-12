@@ -54,6 +54,7 @@ class TestEncoder(OpenpilotTestCase):
   # TODO: this should run faster than real time
   def test_log_rotation(self):
     Params().put_bool("RecordFront", True, block=True)
+    Params().put_bool("RecordRoadVideo", True, block=True)  # HL-FEAT(video-toggle): the HD road files are expected below
 
     managed_processes['sensord'].start()
     managed_processes['loggerd'].start()
