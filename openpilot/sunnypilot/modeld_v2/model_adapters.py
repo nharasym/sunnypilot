@@ -5,7 +5,6 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import codecs
-import math
 from pathlib import Path
 import pickle
 import numpy as np
@@ -17,15 +16,7 @@ from openpilot.sunnypilot.modeld_v2.compile_modeld import (POLICY_INPUTS, derive
                                                            make_split_input_queues, make_supercombo_input_queues)
 from openpilot.sunnypilot.modeld_v2.stock_dependencies import make_input_queues as stock_make_input_queues, nv12_copy_size
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-from tinygrad.device import Buffer
-from tinygrad.dtype import DType
 from tinygrad.tensor import Tensor
-from tinygrad.uop.ops import UOp
-
-
-def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
-  view = buffer.view(math.prod(shape) * dtype.itemsize, offset).ensure_allocated()
-  return Tensor(UOp.from_buffer(view, dtype)).reshape(shape)
 
 
 class BaseModelAdapter:

@@ -126,6 +126,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
   keys.extend([
     "ToyotaEnforceStockLongitudinal",
     "ToyotaStopAndGoHack",
+    "ToyotaEnhancedBsm",
     "ToyotaTSS2Smooth",
     "ToyotaStockHudLatOff",  # HL-FEAT(stock-hud-lat-off)
     "ToyotaStandstillBrakeHold",  # HL-FEAT(brake-hold)
