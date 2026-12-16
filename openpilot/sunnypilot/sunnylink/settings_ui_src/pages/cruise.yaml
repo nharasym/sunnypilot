@@ -18,9 +18,10 @@ sections:
   - key: LongitudinalPersonality
     widget: multiple_button
     title: Driving Personality
-    description: Standard is recommended. In aggressive mode, sunnypilot will follow lead cars closer and be more aggressive
-      with the gas and brake. In relaxed mode sunnypilot will stay further away from lead cars. On supported cars, you can
-      cycle through these personalities with your steering wheel distance button.
+    # HL-FEAT(relaxed-follow): this fork keeps Relaxed's longer gap (1.75 s), so upstream's "same distance as Standard" is wrong here
+    description: Standard is recommended. Aggressive follows closer, with firmer gas and braking. Relaxed leaves more space,
+      with gentler acceleration. On supported cars, you can cycle through these personalities with your steering wheel
+      distance button.
     options:
     - value: 0
       label: Aggressive
