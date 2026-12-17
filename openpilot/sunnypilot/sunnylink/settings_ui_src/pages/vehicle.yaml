@@ -176,6 +176,21 @@ sections:
     - type: param
       key: StopAssistLights
       equals: true
+  - key: StopAssistLightsMoreStops
+    # HL-FEAT(stop-assist): r87, three loosenings behind one switch, read with the other two every 3 s and latched per stop.
+    # No driving-state gating, like the toggle above: it can be switched while driving
+    widget: toggle
+    title: 'Stop Assist: Take More Stops'
+    description: Lets Stop Assist take three kinds of red-light stops it skips today. A car ahead that is driving on through
+      the light (too fast to stop there even braking firmly at 0.3 g) no longer keeps it off. A stop that needs slightly
+      firmer braking when it starts is no longer refused as too late. And when openpilot's stop point moves further out
+      during the approach (by up to 66 ft), it keeps aiming at the point it first locked on, so it may stop short of the
+      later point. A car waiting at the light or rolling up to it still leaves the stop to the normal follow planner. A change
+      applies from the next stop, within about 3 s. Default off.
+    enablement:
+    - type: param
+      key: StopAssistLights
+      equals: true
   - key: ToyotaStandstillBrakeHold
     # HL-FEAT(brake-hold): latched at car start in every layer (car controller, carstate, selfdrived, panda), so it is
     # only editable with the car off

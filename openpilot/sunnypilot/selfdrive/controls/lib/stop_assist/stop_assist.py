@@ -112,6 +112,12 @@ class StopAssist:
     self._setting_on = False
     self._offset_setting_m = C.OFFSET_DEFAULT_FT * C.FT_TO_M
     self._offset_m = self._offset_setting_m
+    # Take More Stops (r87): the setting as last read, and the rules in force. Like the offset, the rules are taken from
+    # the setting only in OFF/IDLE, so an episode keeps the rules it armed with (a flip applies from the next arm)
+    self._more_setting = False
+    self._lead_through = False
+    self._arm_need = C.MAX_ARM_NEED
+    self._new_stop_m = C.NEW_STOP_M
     self._state = State.OFF
     self._reason = Reason.NONE
 
@@ -128,7 +134,7 @@ class StopAssist:
     self._window: list[float | None] = []
     self._confirm_t0 = 0
     self._a_cmd = 0.0
-    self._t_our_stop = 0  # last frame that planned our stop (within NEW_STOP_M beyond the target)
+    self._t_our_stop = 0  # last frame that planned our stop (within the episode's new-stop distance beyond the target)
     self._new_stop_t0: int | None = None
     self._drop_a0: float | None = None
     self._go_t0: int | None = None
@@ -224,6 +230,7 @@ class StopAssist:
       self.params = Params()
     self._setting_on = bool(self.params.get_bool("StopAssistLights"))
     self._offset_setting_m = offset_m_from_ft(self.params.get("StopAssistLightsOffsetFt", return_default=True))
+    self._more_setting = bool(self.params.get_bool("StopAssistLightsMoreStops"))
 
   def _off(self) -> list:
     """The setting is off and nothing is kept (no hold, no ramp): read nothing from sm. The frame timing is
@@ -336,6 +343,7 @@ class StopAssist:
       self._reason = Reason.NONE
     if self._state in (State.OFF, State.IDLE):
       self._offset_m = self._offset_setting_m
+      self._set_rules(self._more_setting)
 
     if self._state == State.IDLE:
       return self._idle(f)
@@ -360,19 +368,19 @@ class StopAssist:
       return False, Reason.NONE
     if f.d_raw is None or not f.a_model <= C.ARM_MODEL_ACCEL:
       return False, Reason.NONE
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw):  # from the model's own point, not our target
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw, f.v, self._lead_through):  # from the model's own point
       return False, Reason.LEAD
-    # too late only if even the comfort-limited offset (down to 0) needs more than MAX_ARM_NEED
+    # too late only if even the comfort-limited offset (down to 0) needs more than the episode's limit (MAX_ARM_NEED or _MORE)
     offset = comfort_offset(self._offset_setting_m, f.d_raw, f.v, f.a_model)
-    if not required_decel(f.v, f.d_raw - offset) <= C.MAX_ARM_NEED:
+    if not required_decel(f.v, f.d_raw - offset) <= self._arm_need:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
 
   def _idle(self, f: _Frame) -> list:
     ok, why = self._arm_check(f)
     if not ok:
-      if why == Reason.TOO_LATE:
-        self._reason = Reason.TOO_LATE
+      if why in (Reason.TOO_LATE, Reason.LEAD):
+        self._reason = why
       return []
     self._state = State.CONFIRM
     self._reason = Reason.NONE
@@ -391,10 +399,10 @@ class StopAssist:
     if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel:
       return self._end(State.IDLE, Reason.NONE)
     d_model = f.d_raw if f.d_raw is not None else median(points) - f.s
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model):
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, d_model, f.v, self._lead_through):
       return self._end(State.IDLE, Reason.LEAD)
     self._offset_m = comfort_offset(self._offset_setting_m, d_model, f.v, f.a_model)
-    if f.d_raw is not None and not required_decel(f.v, d_model - self._offset_m) <= C.MAX_ARM_NEED:
+    if f.d_raw is not None and not required_decel(f.v, d_model - self._offset_m) <= self._arm_need:
       return self._end(State.IDLE, Reason.TOO_LATE)
 
     if f.t - self._confirm_t0 < _ns(C.CONFIRM_S) or len(points) < C.CONFIRM_MIN or not points_agree(points):
@@ -414,7 +422,7 @@ class StopAssist:
 
   def _approach(self, f: _Frame, stock_min: float, seeded: bool = False) -> list:
     tr = self._tracker
-    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target + self._offset_m - f.s):  # the model's point
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target + self._offset_m - f.s, f.v, self._lead_through):
       return self._ramp(Reason.LEAD, f, stock_min)
 
     ours = self._ours(f)
@@ -514,8 +522,16 @@ class StopAssist:
   # ---------------------------------------------------------------- helpers
 
   def _ours(self, f: _Frame) -> bool:
-    """This frame plans our stop: a planned stop no more than NEW_STOP_M beyond the target."""
-    return f.s_raw is not None and f.s_raw - self._offset_m <= self._tracker.target + C.NEW_STOP_M
+    """This frame plans our stop: a planned stop no more than the episode's new-stop distance (NEW_STOP_M, or
+    NEW_STOP_M_MORE with Take More Stops) beyond the target."""
+    return f.s_raw is not None and f.s_raw - self._offset_m <= self._tracker.target + self._new_stop_m
+
+  def _set_rules(self, more: bool) -> None:
+    """Take More Stops (r87): the through-going lead rule, MAX_ARM_NEED_MORE and NEW_STOP_M_MORE, all three or none.
+    Called only in OFF/IDLE, so they are latched at arm for the whole episode."""
+    self._lead_through = bool(more)
+    self._arm_need = C.MAX_ARM_NEED_MORE if more else C.MAX_ARM_NEED
+    self._new_stop_m = C.NEW_STOP_M_MORE if more else C.NEW_STOP_M
 
   def _dropout_end(self, f: _Frame) -> int | None:
     """A frame without our stop during APPROACH/FINAL: green, stop lost, or keep (None). Green needs the model to have

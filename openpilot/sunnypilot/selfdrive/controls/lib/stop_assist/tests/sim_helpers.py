@@ -31,8 +31,8 @@ EPS = 1e-6
 class FakeParams:
   """Stands in for Params. An unknown key raises, as the real Params does (UnknownKeyName)."""
 
-  def __init__(self, lights: bool = True, offset_ft=3):
-    self.d = {"StopAssistLights": lights, "StopAssistLightsOffsetFt": offset_ft}
+  def __init__(self, lights: bool = True, offset_ft=3, more: bool = False):
+    self.d = {"StopAssistLights": lights, "StopAssistLightsOffsetFt": offset_ft, "StopAssistLightsMoreStops": more}
 
   def get_bool(self, key, block=False):
     return bool(self.d[key])
