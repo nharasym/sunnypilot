@@ -41,6 +41,9 @@ class LatControlTorque(LatControl):
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
     self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, KD, rate=1/self.dt)
+    # HL-FEAT(torque-cap): cap 1 (sunnypilot/selfdrive/controls/lib/torque_cap.py) attaches itself here only while the steering
+    # torque limit setting is active; None keeps every limit and the saturation test exactly as today
+    self.torque_cap = None
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
@@ -57,8 +60,11 @@ class LatControlTorque(LatControl):
     self.update_limits()
 
   def update_limits(self):
-    self.pid.set_limits(self.lateral_accel_from_torque(self.steer_max, self.torque_params),
-                        self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
+    # HL-FEAT(torque-cap): one limit per side while cap 1 is attached, else today's +-steer_max. LEFT (+ actuators.torque) is
+    # the PID's NEGATIVE limit, because this controller returns -output
+    left, right = self.torque_cap.limits if self.torque_cap is not None else (self.steer_max, self.steer_max)
+    self.pid.set_limits(self.lateral_accel_from_torque(right, self.torque_params),
+                        self.lateral_accel_from_torque(-left, self.torque_params))
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
     # Override torque params from extension
@@ -122,7 +128,13 @@ class LatControlTorque(LatControl):
       pid_log.actualLateralAccel = float(measurement)
       pid_log.desiredLateralAccel = float(setpoint)
       pid_log.desiredLateralJerk = float(desired_lateral_jerk)
-      pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(output_torque) < 1e-3, CS, steer_limited_by_safety, curvature_limited))
+      # HL-FEAT(torque-cap): while cap 1 is attached, saturation is judged at the limit of the side being pushed (or at a clip
+      # above 1500 by the car controller), so "Turn Exceeds" means openpilot is at the raised limit
+      if self.torque_cap is not None:
+        saturated = self.torque_cap.saturated(-output_torque)
+      else:
+        saturated = self.steer_max - abs(output_torque) < 1e-3
+      pid_log.saturated = bool(self._check_saturation(saturated, CS, steer_limited_by_safety, curvature_limited))
 
     # TODO left is positive in this convention
     return -output_torque, 0.0, pid_log

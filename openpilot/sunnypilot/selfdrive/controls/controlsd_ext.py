@@ -17,6 +17,7 @@ from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import BlinkerPauseLateral
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
+from openpilot.sunnypilot.selfdrive.controls.lib.torque_cap import TorqueCap  # HL-FEAT(torque-cap)
 
 
 class ControlsExt(ModelStateBase):
@@ -34,7 +35,12 @@ class ControlsExt(ModelStateBase):
     self.CP_SP = messaging.log_from_bytes(params.get("CarParamsSP", block=True), custom.CarParamsSP)
     cloudlog.info("controlsd_ext got CarParamsSP")
 
+    # HL-FEAT(torque-cap): cap 1, latched from CarParamsSP at this start (torque_cap.py); inert at 1500
+    self.torque_cap = TorqueCap(CP, self.CP_SP, params)
+
     self.sm_services_ext = ['radarState', 'selfdriveStateSP']
+    if self.torque_cap.active:
+      self.sm_services_ext.append('carStateSP')  # HL-FEAT(torque-cap): the standby latch reads epsLkaState
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
@@ -124,4 +130,7 @@ class ControlsExt(ModelStateBase):
 
   def run_ext(self, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:
     CC_SP = self.state_control_ext(sm)
+    # HL-FEAT(torque-cap): cap 1's limit state every frame (inert, 1500, 1.0, 1.0 at 1500), for the car controller's standby
+    # trip, selfdrived's notices and the drive analysis
+    CC_SP.torqueCap = self.torque_cap.published()
     self.publish_ext(CC_SP, sm, pm)

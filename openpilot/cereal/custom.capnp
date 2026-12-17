@@ -420,6 +420,11 @@ struct OnroadEventSP @0xda96579883444c35 {
     brakeHoldPressBrake @31;
     brakeHoldPressBrakeNow @32;
     brakeHoldUnavailable @33;
+    # HL-FEAT(torque-cap): the steering torque limit setting's silent start and end notices, see
+    # openpilot/sunnypilot/selfdrive/controls/lib/torque_cap.py
+    torqueCapArmed @34;
+    torqueCapHeld @35;
+    torqueCapEnded @36;
   }
 }
 
@@ -451,6 +456,26 @@ struct CarControlSP @0xa5cd762cd951a455 {
   intelligentCruiseButtonManagement @4 :IntelligentCruiseButtonManagement;
   # HL-FEAT(brake-hold): selfdriveStateSP.brakeHoldReady; the Toyota car controller holds its cancel back only while set
   brakeHoldReady @5 :Bool;
+  # HL-FEAT(torque-cap): cap 1's limit state (openpilot/sunnypilot/selfdrive/controls/lib/torque_cap.py), every frame.
+  # The Toyota car controller reads it for the standby trip; selfdrived's notices and the drive analysis read it too
+  torqueCap @6 :TorqueCap;
+
+  struct TorqueCap {
+    state @0 :TorqueCapState;
+    limit @1 :Int16;  # L latched at this start (1500 when the setting is not active; 0 = never published)
+    left @2 :Float32;  # cap 1's left-side limit in units of 1500 (1.0 = today's limit)
+    right @3 :Float32;  # cap 1's right-side limit in units of 1500
+  }
+
+  enum TorqueCapState {
+    inert @0;  # the setting is at 1500 or not for this car: cap 1 sets nothing
+    raised @1;  # both sides at L / 1500
+    eased @2;  # at least one side lowered to 1.0 by the opposing driver
+    heldTune @3;  # the setting is active but the tune is not v0 or NNLC is on: cap 1 stays at 1.0
+    endedFault @4;  # a latch tripped this drive: both sides at 1.0 and the setting stored back to 1500
+    endedStandby @5;
+    endedCollapse @6;
+  }
 
   struct Param {
     key @0 :Text;
@@ -520,6 +545,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # HL-FEAT(brake-hold): the PCM left its standstill hold under the hand-back rule (opendbc sunnypilot/car/toyota/brake_hold.py),
   # held for 100 ms after the exit and withdrawn by any brake press
   brakeHoldExitGrant @3 :Bool;
+  # HL-FEAT(torque-cap): Toyota EPS_STATUS LKA_STATE as received (1 = standby, which is not a fault flag), for controlsd's
+  # standby latch and the drive analysis
+  epsLkaState @4 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

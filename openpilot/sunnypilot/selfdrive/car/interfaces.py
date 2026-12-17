@@ -4,16 +4,33 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import re
 from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE  # HL-FEAT(torque-cap)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import set_speed_limit_assist_availability
 
 from openpilot.sunnypilot.sunnylink.statsd import STATSLOGSP
+
+# HL-FEAT(torque-cap): the panda's version string as pandad writes it to PandaFwVersion after its flash (panda/SConscript)
+PANDA_FW_VERSION = re.compile(r"DEV-([0-9a-f]{8,})-DEBUG")
+
+
+def panda_runs_this_build(panda_version, git_commit) -> bool:
+  """HL-FEAT(torque-cap): the steering torque limit's old-panda guard. The first boot after a deploy can run the OLD panda
+  firmware, which enforces today's 1500 and nothing else, and the safety-param echo cannot show it. True only when the
+  version pandad read from the panda after its flash (PandaFwVersion, DEV-<hash>-DEBUG) has a middle field of 8 or more
+  lowercase hex characters that starts this build's GitCommit. Anything else (missing, bootstub, "unknown", another build,
+  no GitCommit) is False, and initialize_params then hands the start latch 1500."""
+  if not isinstance(panda_version, str) or not isinstance(git_commit, str):
+    return False
+  match = PANDA_FW_VERSION.fullmatch(panda_version)
+  return match is not None and git_commit.startswith(match.group(1))
 
 
 def _enforce_torque_lateral_control(CP: structs.CarParams, params: Params | None = None, enabled: bool = False) -> bool:
@@ -131,6 +148,14 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "ToyotaStockHudLatOff",  # HL-FEAT(stock-hud-lat-off)
     "ToyotaStandstillBrakeHold",  # HL-FEAT(brake-hold)
     "DisengageOnAccelerator",  # HL-FEAT(brake-hold): the hand-back is never set up with it on
+    "ToyotaSteerTorqueMax",  # HL-FEAT(torque-cap): 1500 instead unless the panda runs this build (below)
   ])
 
-  return [{k: params.get(k, return_default=True)} for k in keys]
+  values = {k: params.get(k, return_default=True) for k in keys}
+  # HL-FEAT(torque-cap): the old-panda guard. A raised limit reaches the start latch only when the panda runs this build
+  panda_version, git_commit = params.get("PandaFwVersion"), params.get("GitCommit")
+  if not panda_runs_this_build(panda_version, git_commit):
+    if values["ToyotaSteerTorqueMax"] != TORQUE_CAP_BASE:
+      cloudlog.event("torque_cap_guard", stored=values["ToyotaSteerTorqueMax"], panda_version=panda_version, git_commit=git_commit)
+    values["ToyotaSteerTorqueMax"] = TORQUE_CAP_BASE
+  return [{k: v} for k, v in values.items()]

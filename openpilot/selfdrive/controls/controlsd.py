@@ -71,6 +71,7 @@ class Controls(ControlsExt):
       self.LaC = LatControlTorque(self.CP, self.CP_SP, self.CI, DT_CTRL)
 
     self.LaC = ControlsExt.initialize_lateral_control(self, self.LaC, self.CI, DT_CTRL)
+    self.torque_cap.attach(self.LaC)  # HL-FEAT(torque-cap): a torque v0 controller takes cap 1's per-side limits
     self.hud_lane_visibility = HudLaneVisibility()  # HL-FEAT(stock-hud-lines)
 
   def update(self):
@@ -120,6 +121,9 @@ class Controls(ControlsExt):
 
     CC.latActive = _lat_active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                    (not standstill or self.CP.steerAtStandstill)
+    # HL-FEAT(torque-cap): cap 1's frame (sunnypilot/selfdrive/controls/lib/torque_cap.py), after the torque-params refresh
+    # above and before the lateral controller runs: opposing ease, latches, per-side limits. At 1500 it returns at once
+    self.torque_cap.update(self.sm, CC.latActive)
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and \
                     (self.CP.openpilotLongitudinalControl or not self.CP_SP.pcmCruiseSpeed)
 
@@ -153,7 +157,7 @@ class Controls(ControlsExt):
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
                                                      self.calibrated_pose, curvature_limited, lat_delay)
-    actuators.torque = float(steer)
+    actuators.torque = self.torque_cap.clip(float(steer))  # HL-FEAT(torque-cap): into [-right, +left]; the identity at 1500
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
     else:
@@ -210,6 +214,12 @@ class Controls(ControlsExt):
       if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
                                               STEER_ANGLE_SATURATION_THRESHOLD
+      elif not self.torque_cap.inert:
+        # HL-FEAT(torque-cap): while the setting is latched, a frame on which the car controller is still climbing at 1500 or
+        # more is limited, like a rate-limited climb below 1500 (the integrator holds, "Turn Exceeds" does not count); any
+        # other frame is judged on the part up to 1500, and a request beyond a command at 1500 or more counts as saturation
+        # instead (torque_cap.py)
+        self.steer_limited_by_safety = self.torque_cap.limited_by_safety(CC.actuators.torque, CO.actuatorsOutput.torque)
       else:
         self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
 
