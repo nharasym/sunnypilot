@@ -21,7 +21,11 @@ class LatControlTorqueJerkAware(LatControlTorqueExtBase):
   def update_limits(self):
     if not self._jerk_aware_enabled:
       return
-    self._pid.set_limits(self.lac_torque.steer_max, -self.lac_torque.steer_max)
+    # HL-FEAT(torque-cap): one limit per side while cap 1 is attached to the torque v0 controller (torque_cap.py), else today's
+    # +-steer_max. LEFT is the NEGATIVE limit (v0 returns -output). The upstream torque controller never has a torque_cap
+    torque_cap = getattr(self.lac_torque, "torque_cap", None)
+    left, right = torque_cap.limits if torque_cap is not None else (self.lac_torque.steer_max, self.lac_torque.steer_max)
+    self._pid.set_limits(right, -left)
 
   def update_jerk_aware_torque_control(self, CS, roll_compensation, gravity_adjusted_lateral_accel):
     if not self._jerk_aware_enabled:

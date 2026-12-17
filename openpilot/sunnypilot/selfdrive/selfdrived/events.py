@@ -13,6 +13,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
 from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
+from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -134,6 +135,42 @@ def brake_hold_waiting_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.
     "",
     AlertStatus.normal, AlertSize.small,
     Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2)
+
+
+# HL-FEAT(torque-cap): the steering torque limit's start and end notices, raised by CarSpecificEventsSP
+# (sunnypilot/selfdrive/car/car_specific.py), which also decides when each is due. Silent (no chime, owner answer 1) and
+# LOWER like the brake-hold cues, so they never hide a warning. On the comma four (mici) the held notice puts its reason
+# on a second line: as one title, "...held at 1500: panda not updated" wraps to three lines there, where the brake-hold
+# notices take two; every other text here fits two title lines on the mici
+def torque_cap_alert(alert_text_1: str, alert_text_2: str = "") -> Alert:
+  return Alert(
+    alert_text_1,
+    alert_text_2,
+    AlertStatus.normal, AlertSize.mid if alert_text_2 else AlertSize.small,
+    Priority.LOWER, VisualAlert.none, AudibleAlert.none, .2)
+
+
+def torque_cap_armed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int,
+                           personality) -> Alert:
+  # HL-FEAT(torque-cap): the L cap 1 latched at this start; CarSpecificEventsSP raises this only once cap 1 published it
+  limit = sm['carControlSP'].torqueCap.limit
+  untested = " (untested)" if limit > TORQUE_CAP_VALIDATED else ""
+  return torque_cap_alert(f"Steering limit {limit} armed{untested}")
+
+
+def torque_cap_held_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int,
+                          personality) -> Alert:
+  # HL-FEAT(torque-cap): the setting is above 1500 but this start latched 1500 (the latch acts on one car only, and the
+  # old-panda guard holds 1500), or it latched L while cap 1 stays at 1500 for the tune (NNLC on, or a tune other than v0)
+  if not torque_cap_supported(CP):
+    reason = "not this car"
+  elif sm['carControlSP'].torqueCap.state == 'heldTune':
+    reason = "steering tune"
+  else:
+    reason = "panda not updated"
+  if IS_MICI:
+    return torque_cap_alert(f"Steering limit held at {TORQUE_CAP_BASE}", reason)
+  return torque_cap_alert(f"Steering limit held at {TORQUE_CAP_BASE}: {reason}")
 
 
 class EventsSP(EventsBase):
@@ -387,5 +424,20 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       *BRAKE_HOLD_TEXT[IS_MICI]["press_now"],
       AlertStatus.critical, AlertSize.mid,
       Priority.HIGH, VisualAlert.none, AudibleAlert.warningSoft, .2),
+  },
+
+  # HL-FEAT(torque-cap): the steering torque limit's notices (see torque_cap_alert). Armed or held for the first ~6 s of a
+  # drive with the setting above 1500, "set back to 1500" for 5 s once a latch ended the raise. ET.PERMANENT, so they show
+  # engaged or not, and no NO_ENTRY: they never block engagement
+  EventNameSP.torqueCapArmed: {
+    ET.PERMANENT: torque_cap_armed_alert,
+  },
+
+  EventNameSP.torqueCapHeld: {
+    ET.PERMANENT: torque_cap_held_alert,
+  },
+
+  EventNameSP.torqueCapEnded: {
+    ET.PERMANENT: torque_cap_alert(f"Steering limit set back to {TORQUE_CAP_BASE}"),
   },
 }

@@ -9,7 +9,10 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 
 from opendbc.car.chrysler.values import RAM_DT
+from opendbc.sunnypilot.car.toyota.torque_cap import (TORQUE_CAP_BASE, TORQUE_CAP_ENDED_STATES, torque_cap_code,  # HL-FEAT(torque-cap)
+                                                      torque_cap_from_safety_param)
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.car.brake_hold_resume import BrakeHoldResume
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -17,6 +20,10 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 EventName = log.OnroadEvent.EventName
 EventNameSP = custom.OnroadEventSP.EventName
 GearShifter = structs.CarState.GearShifter
+
+# HL-FEAT(torque-cap): the steering torque limit's notices, in selfdrived frames (100 Hz)
+TORQUE_CAP_START_FRAMES = int(6. / DT_CTRL)  # armed or held, at the start of a drive with the setting above 1500
+TORQUE_CAP_ENDED_FRAMES = int(5. / DT_CTRL)  # "set back to 1500", from the first frame cap 1 reports an ended state
 
 # HL-FEAT(bsm-approaching) tuning. Runs at selfdrived rate (100Hz).
 BSM_APPROACHING_MIN_SPEED = 5.0   # m/s (~11 mph); the radar itself only reports above ~10 mph
@@ -26,6 +33,17 @@ BSM_RETRIGGER_GAP_FRAMES = 15     # drop the alert this long when a new threat l
                                   # replays only on alert identity change, so without the gap a second
                                   # approach during the hold would be visually merged and audibly silent
 BSM_PARAM_READ_FRAMES = 100       # re-read the toggle every 1s
+
+
+def stored_torque_cap_code(params) -> int:
+  """HL-FEAT(torque-cap): the latch code of the stored ToyotaSteerTorqueMax (torque_cap_code: 1..46 for a value the start
+  latch would raise to, else 0), for the held notice. A value the latch never raises to (1500, off the grid of 50, above
+  3800) means no notice, like an unreadable one (a params object without get, a key the params library does not know):
+  a notice never stops selfdrived starting"""
+  try:
+    return torque_cap_code(params.get("ToyotaSteerTorqueMax", return_default=True))
+  except Exception:
+    return 0
 
 
 class CarSpecificEventsSP:
@@ -47,10 +65,54 @@ class CarSpecificEventsSP:
     # HL-FEAT(brake-hold): inert unless the car start latched ToyotaFlagsSP.STANDSTILL_BRAKE_HOLD
     self.brake_hold = BrakeHoldResume(CP, CP_SP)
 
+    # HL-FEAT(torque-cap): the steering torque limit's notices. Toyota only: bits 7-12 carry the limit in Toyota's
+    # safetyParam layout alone. Due when this start latched a raised L, or when the stored setting (read once, only if
+    # the start latched 1500) is one the latch raises to. Inert otherwise: nothing is raised
+    self.sd = None
+    self.torque_cap_limit = TORQUE_CAP_BASE
+    if CP.brand == 'toyota':
+      self.torque_cap_limit = torque_cap_from_safety_param(CP_SP.safetyParam)
+    self.torque_cap_due = CP.brand == 'toyota' and (self.torque_cap_limit > TORQUE_CAP_BASE or
+                                                    stored_torque_cap_code(self.params) > 0)
+    self.torque_cap_start_frames = 0
+    self.torque_cap_ended_frames = 0
+
   def attach_selfdrived(self, selfdrived) -> None:
     """HL-FEAT(brake-hold): the hand-back reads selfdrived's state (enabled, pandaStates, events_prev, live
-    DisengageOnAccelerator)"""
+    DisengageOnAccelerator). HL-FEAT(torque-cap): the notices read cap 1's limit state from its sm (carControlSP)"""
     self.brake_hold.attach(selfdrived)
+    self.sd = selfdrived
+
+  def update_torque_cap_notices(self, events_sp: EventsSP) -> None:
+    """HL-FEAT(torque-cap): armed or held for the first TORQUE_CAP_START_FRAMES frames they are due, then "set back to
+    1500" for TORQUE_CAP_ENDED_FRAMES from the first frame cap 1 reports an ended state. The alerts' texts come from
+    events.py (the number and the held reason from CP and cap 1's limit state)."""
+    if not self.torque_cap_due:
+      return
+    if self.torque_cap_limit == TORQUE_CAP_BASE:
+      # the setting asks for a raise but this start latched 1500 (another car, or the old-panda guard): cap 1 is inert
+      if self.torque_cap_start_frames < TORQUE_CAP_START_FRAMES:
+        self.torque_cap_start_frames += 1
+        events_sp.add(EventNameSP.torqueCapHeld)
+      return
+    if self.sd is None:
+      return
+
+    tc = self.sd.sm['carControlSP'].torqueCap
+    if tc.state in TORQUE_CAP_ENDED_STATES:
+      self.torque_cap_start_frames = TORQUE_CAP_START_FRAMES  # the raise is over: no armed notice after this
+      if self.torque_cap_ended_frames < TORQUE_CAP_ENDED_FRAMES:
+        self.torque_cap_ended_frames += 1
+        events_sp.add(EventNameSP.torqueCapEnded)
+    elif self.torque_cap_start_frames < TORQUE_CAP_START_FRAMES:
+      # wait for cap 1's first published state: only it tells armed from held for the tune. Armed only when cap 1 raised
+      # the same L the panda and the car controller latched; any other state shows nothing (no notice = no test)
+      if tc.state == 'heldTune':
+        self.torque_cap_start_frames += 1
+        events_sp.add(EventNameSP.torqueCapHeld)
+      elif tc.state in ('raised', 'eased') and tc.limit == self.torque_cap_limit:
+        self.torque_cap_start_frames += 1
+        events_sp.add(EventNameSP.torqueCapArmed)
 
   def update(self, CS: structs.CarState, CS_SP, events: Events):
     events_sp = EventsSP()
@@ -82,6 +144,9 @@ class CarSpecificEventsSP:
 
       # HL-FEAT(brake-hold): hand-back from the PCM's standstill hold, see brake_hold_resume.py
       self.brake_hold.update(CS, CS_SP, events, events_sp)
+
+      # HL-FEAT(torque-cap): the steering torque limit's start and end notices
+      self.update_torque_cap_notices(events_sp)
 
       # HL-FEAT(bsm-approaching): audible alert when the driver signals toward a side where the
       # factory BSM radar flags a fast-APPROACHING vehicle (closing from the rear quarter, not

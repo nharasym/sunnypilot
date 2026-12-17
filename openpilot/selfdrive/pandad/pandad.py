@@ -60,6 +60,18 @@ def flash_panda(panda_serial: str):
   panda.close()
 
 
+def write_panda_fw_version(panda_serial: str) -> None:
+  # HL-FEAT(torque-cap): the version the panda runs after flash_panda(), read through a new handle (flash_panda closes its
+  # own), for the steering torque limit's old-panda guard (sunnypilot/selfdrive/car/interfaces.py). A failed read writes
+  # nothing, so the guard holds 1500, and never stops pandad from starting
+  try:
+    with Panda(panda_serial) as panda:
+      version = panda.get_version()
+    Params().put("PandaFwVersion", version, block=True)
+  except Exception:
+    cloudlog.exception("pandad.panda_fw_version")
+
+
 def check_panda_support(panda_serials: list[str]) -> list[str]:
   spi_serials = set(Panda.spi_list())
   for serial in panda_serials:
@@ -126,6 +138,7 @@ def main() -> None:
         assert len(panda_serials) == 1
         cloudlog.info(f"{len(panda_serials)} panda found, connecting - {panda_serials}")
         flash_panda(panda_serials[0])
+        write_panda_fw_version(panda_serials[0])  # HL-FEAT(torque-cap)
 
         # run real pandad
         os.environ['MANAGER_DAEMON'] = 'pandad'
