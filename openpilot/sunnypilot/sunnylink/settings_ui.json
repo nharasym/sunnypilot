@@ -2649,6 +2649,24 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaSteerTorqueMax",
+          "widget": "option",
+          "needs_onroad_cycle": true,
+          "requires_attestation": true,
+          "title": "Steering Torque Limit",
+          "description": "1500 = today's limit (default). Higher values let openpilot push harder on every road and at every speed when a curve needs it. Values above 1500 are untested. Takes effect at the next car start or Always Offroad cycle.",
+          "min": 1500,
+          "max": 3800,
+          "step": 50,
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
         }
       ]
     }
