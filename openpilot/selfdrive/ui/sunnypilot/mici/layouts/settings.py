@@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMi
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.device_lock.lock_setup_mici import device_lock_circle_button_mici  # HL-FEAT(device-lock)
 from openpilot.sunnypilot.log_archive.page_mici import log_archive_row_mici  # HL-FEAT(log-archive)
+from openpilot.sunnypilot.torque_cap.page_mici import torque_cap_row_mici  # HL-FEAT(torque-cap)
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 
@@ -43,6 +44,9 @@ class SettingsLayoutSP(OP.SettingsLayout):
     sc = device_panel._scroller
     sc.add_widget(log_archive_row_mici())
     sc._items.insert(1, sc._items.pop())
+    # HL-FEAT(torque-cap): the steering torque limit row, right after the log-archive row, through the same add_widget path
+    sc.add_widget(torque_cap_row_mici())
+    sc._items.insert(2, sc._items.pop())
 
     self.icon_offroad_enable = gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/always_offroad.png", BIG_ICON_SIZE,
                                                BIG_ICON_SIZE)
