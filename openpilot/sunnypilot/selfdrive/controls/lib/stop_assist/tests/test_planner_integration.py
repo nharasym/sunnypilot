@@ -201,10 +201,10 @@ class PlannerSettings:
     return self.d[key]
 
 
-def new_planner(lights: bool, offset_ft=3, boost=True, curve=True):
+def new_planner(lights: bool, offset_ft=3, boost=True, curve=True, more=False):
   CP = car.CarParams.new_message(openpilotLongitudinalControl=True, brand="toyota", longitudinalActuatorDelay=0.15)
   planner = LP.LongitudinalPlanner(CP, custom.CarParamsSP.new_message())
-  planner.stop_assist.params = FakeParams(lights, offset_ft)  # before the first update: never the real params
+  planner.stop_assist.params = FakeParams(lights, offset_ft, more)  # before the first update: never the real params
   planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   return planner
 
@@ -422,6 +422,20 @@ class TestPlannerIntegration(unittest.TestCase):
         won += 1
         assert source == SOURCE_E2E and abs(a_target - a) < 1e-5
     assert won > 20, won
+
+  def test_take_more_stops_brakes_with_a_car_driving_through(self):
+    # r87: a car 50 m ahead holds 14.3 m/s through the light 70 m ahead. Off (r86): no entry. On: Stop Assist's entry, and the
+    # output is never above the stock minimum (this module's MPC ignores leads: the follow side rests on the planner's min())
+    for more in (False, True):
+      drive = Drive(new_planner(lights=True, offset_ft=0, more=more), v0=16.6, stop_at=70.0)
+      x_lead, armed = 50.0, False
+      for _ in range(120):
+        drive.lead = (x_lead - drive.x, 14.3 - drive.v)
+        rec = drive.step()
+        x_lead += 14.3 * DT
+        assert rec['plan'][0] <= min(c[0] for c in rec['candidates']) + 1e-6
+        armed |= bool(rec['entries']) and rec['sp']['active']
+      assert armed == more, more
 
   def test_update_and_publish_in_every_state(self):
     drive = Drive(new_planner(lights=True))

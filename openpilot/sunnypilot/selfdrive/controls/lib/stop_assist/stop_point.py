@@ -16,8 +16,8 @@ import math
 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.constants import (
   COMFORT_DECEL, CONFIRM_SPREAD, CREEP_GUARD_M, FAR_FWD_RATE, FT_TO_M, GO_ACCEL, JERK_IN, LAT_S, LEAD_AWAY_VREL,
-  LEAD_MARGIN_M, LIGHTS_STOP_V, MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M, OFFSET_DEFAULT_FT,
-  OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M, STOP_V,
+  LEAD_MARGIN_M, LEAD_THROUGH_DECEL, LIGHTS_STOP_V, MAX_STOP_DIST, MEDIAN_N, MIN_EFF_M, NEAR_BACK, NEAR_FWD, NEAR_M,
+  OFFSET_DEFAULT_FT, OFFSET_MAX_FT, OFFSET_MIN_FT, RESERVE_M, STOP_V,
 )
 
 
@@ -100,12 +100,22 @@ def comfort_offset(setting_m: float, d_model: float, v_ego: float, a_model: floa
   return min(float(setting_m), max(0.0, room))
 
 
-def blocking_lead(present: bool, d_rel: float, v_rel: float, d_model: float) -> bool:
+def blocking_lead(present: bool, d_rel: float, v_rel: float, d_model: float, v_ego: float = math.nan,
+                  through: bool = False) -> bool:
   """A lead nearer than the model's own planned stop point (d_model metres ahead, NOT our target, which sits up to the
   offset earlier) + LEAD_MARGIN_M blocks: the lead planner owns that stop. Unless it is pulling away by LEAD_AWAY_VREL
   or more. Measured from the model's point, a queued car blocks the same at every offset (from our target, a car
-  waiting at the light stopped no Stop Assist at 20 ft, which would then stop ~35 ft behind it)."""
-  return bool(present) and d_rel < d_model + LEAD_MARGIN_M and v_rel < LEAD_AWAY_VREL
+  waiting at the light stopped no Stop Assist at 20 ft, which would then stop ~35 ft behind it).
+  through (Take More Stops on): such a lead still does not block if it is driving through, i.e. braking at
+  LEAD_THROUGH_DECEL from now it would come to rest at or beyond d_model + LEAD_MARGIN_M. Its speed is v_ego + v_rel
+  (radard's vLead on this car), floored at 0. A present lead with any non-finite input blocks."""
+  blocks = bool(present) and d_rel < d_model + LEAD_MARGIN_M and v_rel < LEAD_AWAY_VREL
+  if not through or not present:
+    return blocks
+  if not all(math.isfinite(x) for x in (d_rel, v_rel, v_ego, d_model)):
+    return True
+  v_lead = max(v_ego + v_rel, 0.0)
+  return blocks and d_rel + v_lead * v_lead / (2.0 * LEAD_THROUGH_DECEL) < d_model + LEAD_MARGIN_M
 
 
 def median(values) -> float:

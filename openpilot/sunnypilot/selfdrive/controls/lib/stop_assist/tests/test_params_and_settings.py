@@ -23,7 +23,7 @@ VEHICLE_YAML = os.path.join(OPENPILOT, "sunnypilot", "sunnylink", "settings_ui_s
 SETTINGS_JSON = os.path.join(OPENPILOT, "sunnypilot", "sunnylink", "settings_ui.json")
 PACKAGE = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "controls", "lib", "stop_assist")
 
-KEYS = {"StopAssistLights": ("BOOL", "0"), "StopAssistLightsOffsetFt": ("INT", "10")}
+KEYS = {"StopAssistLights": ("BOOL", "0"), "StopAssistLightsOffsetFt": ("INT", "10"), "StopAssistLightsMoreStops": ("BOOL", "0")}
 FORBIDDEN_RULES = {"offroad_only", "not_engaged"}
 
 
@@ -93,6 +93,12 @@ class TestOneSourceOfTruth(unittest.TestCase):
     item = {i["key"]: i for i in json.loads(_read(SETTINGS_JSON))["vehicle_settings"]["toyota"]["items"]}["StopAssistLightsOffsetFt"]
     assert (item["min"], item["max"]) == (C.OFFSET_MIN_FT, C.OFFSET_MAX_FT)
 
+  def test_take_more_stops_text_quotes_the_constants(self):
+    # r87: the switch's text names the firm braking a through-going car is judged at and how far the stop point may drift
+    item = {i["key"]: i for i in json.loads(_read(SETTINGS_JSON))["vehicle_settings"]["toyota"]["items"]}["StopAssistLightsMoreStops"]
+    assert f"firmly at {C.LEAD_THROUGH_DECEL / 9.81:.1f} g" in item["description"], item["description"]
+    assert f"by up to {round(C.NEW_STOP_M_MORE / C.FT_TO_M)} ft" in item["description"], item["description"]
+
 
 class TestVehicleYaml(unittest.TestCase):
   def setUp(self):
@@ -121,6 +127,14 @@ class TestVehicleYaml(unittest.TestCase):
     assert "Default 10 ft." in text
     assert "offroad" not in text and "not_engaged" not in text
 
+  def test_take_more_stops_toggle(self):
+    block = "\n".join(_yaml_item_block(self.text, "StopAssistLightsMoreStops"))
+    assert "widget: toggle" in block
+    assert "key: StopAssistLights\n" in block and "equals: true" in block
+    assert "Default off." in block
+    for bad in ("offroad", "not_engaged", "needs_onroad_cycle", "$ref"):
+      assert bad not in block, bad
+
 
 class TestCompiledSettings(unittest.TestCase):
   def setUp(self):
@@ -140,6 +154,17 @@ class TestCompiledSettings(unittest.TestCase):
     assert {"type": "capability", "field": "has_longitudinal_control", "equals": True} in rules
     assert {"type": "param", "key": "ToyotaEnforceStockLongitudinal", "equals": False} in rules
     assert not (_rule_types(rules) & FORBIDDEN_RULES)
+
+  def test_take_more_stops_sits_between_the_offset_and_brake_hold(self):
+    keys = list(self.items)
+    i = keys.index("StopAssistLightsMoreStops")
+    assert keys[i - 1:i + 2] == ["StopAssistLightsOffsetFt", "StopAssistLightsMoreStops", "ToyotaStandstillBrakeHold"], keys[i - 1:i + 2]
+
+  def test_take_more_stops_toggle(self):
+    item = self.items["StopAssistLightsMoreStops"]
+    assert item["widget"] == "toggle" and "needs_onroad_cycle" not in item
+    assert item["enablement"] == [{"type": "param", "key": "StopAssistLights", "equals": True}]
+    assert item["description"].endswith("Default off.")
 
   def test_offset_option(self):
     item = self.items["StopAssistLightsOffsetFt"]

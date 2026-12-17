@@ -23,6 +23,7 @@ ARM_V_MIN = 3.0             # the arm rule's speed band (3-20 m/s); below it the
 ARM_V_MAX = 20.0
 ARM_MODEL_ACCEL = -0.15     # arm only while the model is already braking (arm rule: 207 arms, 90 % then below 2 m/s within 20 s)
 MAX_ARM_NEED = 2.2          # refuse stops already too late at arm (uncapped need above this) even at offset 0: the model and the driver handle those
+MAX_ARM_NEED_MORE = 2.3     # HL-FEAT(stop-assist) r87: the same limit with Take More Stops on (StopAssistLightsMoreStops); the r87 study's 2.25 + margin
 COMFORT_DECEL = 1.6         # the offset is used in full only if the stop it makes needs at most this; else it shrinks toward 0 (see comfort_offset).
                             # planted_steering's LIGHT_COMFORT_DECEL; his eGPU stops armed before his brake: 10 ft over 1.6 in 0/35, 20 ft in 3/35.
                             # closed-loop sim (2026-12-04, 11 m/s, 45 m): 10-20 ft peak 2.49 -> 2.09, short-of-room ends 2.35 -> 0.97
@@ -46,6 +47,7 @@ FREEZE_M = 6.0              # freeze the target at this remaining distance ...
 FREEZE_V = 2.5              # ... or below this speed: past that point the plan mostly reflects the car's own deceleration
 NEW_STOP_M = 5.0            # a planned stop this far beyond the target ...
 NEW_STOP_S = 0.5            # ... for this long is a different stop (the next light): ramp out
+NEW_STOP_M_MORE = 20.0      # HL-FEAT(stop-assist) r87: NEW_STOP_M with Take More Stops on (NEW_STOP_S is the same); value from the r87 study
 
 # --- control law ---
 LAT_S = 0.25                # measured command-to-aEgo lag 0.21 s + a frame
@@ -82,11 +84,13 @@ RELEASED_CLEAR_S = 0.5      # ... with no planned stop for this long (one stop p
 # --- lead, model, faults ---
 LEAD_MARGIN_M = 10.0        # a lead nearer than the model's own stop point + 10 m blocks: the lead planner owns that stop
 LEAD_AWAY_VREL = 2.0        # ... unless it is pulling away by 2 m/s or more
+LEAD_THROUGH_DECEL = 3.0    # r87, Take More Stops on: ... or it is driving through: braking at this (0.3 g) from now it would still come to rest
+                            # beyond the model's point + LEAD_MARGIN_M (the most cautious value that lets the measured through-going car pass)
 MODEL_GAP_S = 0.25          # model frames are 50 ms apart (max 68 ms seen, none over 75 ms): a longer gap drops to IDLE
 MODEL_SWITCH_BLOCK_S = 2.0  # after modelV2.big changes, no arming for this long (the other model's plan is not yet trusted)
 FAULT_ALERT_S = 3.0         # the "Stop Assist Off" alert shows this long after a fault
 
-# --- settings (params_keys.h: StopAssistLights, StopAssistLightsOffsetFt) ---
+# --- settings (params_keys.h: StopAssistLights, StopAssistLightsOffsetFt, StopAssistLightsMoreStops) ---
 OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft
 OFFSET_MAX_FT = 20          # owner, 2026-11-29: pull back up to 20 ft (r70: 10)
 OFFSET_DEFAULT_FT = 10      # owner, 2026-11-29: "start at 10 ft" (r70: 3; never deployed)

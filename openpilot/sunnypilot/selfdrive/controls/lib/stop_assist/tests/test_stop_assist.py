@@ -11,13 +11,15 @@ import math
 import random
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import numpy as np
 
 from openpilot.cereal import custom
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E, StopAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import State, Reason
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import stop_point as SP
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import PARAMS_EVERY_FRAMES, State, Reason
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import planned_stop, required_decel
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import (
   DT_NS, EPS, T_IDXS, FakeEvents, FakeParams, Sim, assert_clamped, clamp_floor, make_sm, plan_cruise, plan_standstill_go,
@@ -42,9 +44,9 @@ def far_stop_plan(v0, d, t_stop=9.5):
   return (d * (1.0 - (1.0 - frac) ** 2)).astype(np.float32), (max(float(v0), 0.0) * (1.0 - frac)).astype(np.float32)
 
 
-def new_sa(lights=True, offset_ft=3, op_long=True):
+def new_sa(lights=True, offset_ft=3, op_long=True, more=False):
   ev = FakeEvents()
-  params = FakeParams(lights, offset_ft)
+  params = FakeParams(lights, offset_ft, more)
   sa = StopAssist(NS(openpilotLongitudinalControl=op_long), ev, params=params)
   return sa, ev, params
 
@@ -522,7 +524,7 @@ class TestArming(_Base):
     def queued():  # a car stopped 5 m before the line: the lead planner owns this stop
       self.sim.lead = (self.sim.stop_at - self.sim.x - 5.0, -self.sim.v)
     rec = self._never(each=queued)
-    assert rec['reason'] == Reason.NONE
+    assert rec['reason'] == Reason.LEAD  # r87: IDLE records the refusal (r86 kept the old reason, NONE here)
 
   def test_queued_lead_blocks_at_every_offset(self):
     # a car waiting at the light, stopped 5 m beyond the model's own stop point: the lead planner owns this stop at any
@@ -981,6 +983,231 @@ class TestInterleavedPlans(_Base):
     assert recs[-1]['state'] == State.RAMP_OUT and recs[-1]['reason'] == Reason.NEW_STOP
 
 
+def drive_with_lead(sim, x_lead, v_lead, frames, decel_from=None, decel=0.0, stop_when=None):
+  """Step sim with a lead car at world position x_lead moving at v_lead (holding speed; from frame decel_from on it brakes
+  at decel to a stop). stop_when(rec) ends early. Returns the records."""
+  recs = []
+  for k in range(frames):
+    sim.lead = (x_lead - sim.x, v_lead - sim.v)
+    rec = sim.step()
+    recs.append(rec)
+    if decel_from is not None and k >= decel_from:
+      v_lead = max(v_lead - decel * 0.05, 0.0)
+    x_lead += v_lead * 0.05
+    if stop_when is not None and stop_when(rec):
+      break
+  return recs
+
+
+class TestTakeMoreStops(unittest.TestCase):
+  """r87 StopAssistLightsMoreStops (default off): a car ahead that is driving through no longer blocks, the too-late limit is
+  MAX_ARM_NEED_MORE and the new-stop distance NEW_STOP_M_MORE, all three or none. Read with the other settings every
+  PARAMS_EVERY_FRAMES and latched at arm for the whole episode, like the offset. Off is r86."""
+
+  def test_values(self):
+    assert (C.MAX_ARM_NEED, C.NEW_STOP_M, C.NEW_STOP_S, C.LEAD_MARGIN_M, C.LEAD_AWAY_VREL) == (2.2, 5.0, 0.5, 10.0, 2.0)  # r86
+    assert (C.MAX_ARM_NEED_MORE, C.NEW_STOP_M_MORE, C.LEAD_THROUGH_DECEL) == (2.3, 20.0, 3.0)
+    assert C.MAX_ARM_NEED < C.MAX_ARM_NEED_MORE < C.A_CAP  # an armed stop stays within what the law may brake
+    assert C.NEW_STOP_M < C.NEW_STOP_M_MORE <= 30.0        # the next light (40 m beyond in these tests) is still a new stop
+
+  def test_read_with_the_other_settings_and_applied_from_idle(self):
+    sa, _ev, params = new_sa()
+    sim = Sim(sa, v0=12.0, stop_at=None)  # cruising, nothing to stop for: IDLE throughout
+    sim.step()
+    assert not sa._more_setting and not sa._lead_through
+    assert (sa._arm_need, sa._new_stop_m) == (C.MAX_ARM_NEED, C.NEW_STOP_M)
+    params.d["StopAssistLightsMoreStops"] = True
+    for _ in range(PARAMS_EVERY_FRAMES - 1):
+      sim.step()
+      assert not sa._more_setting  # not read until the next settings read
+    sim.step()  # frame PARAMS_EVERY_FRAMES: read, and applied in IDLE at once
+    assert sa._more_setting and sa._lead_through
+    assert (sa._arm_need, sa._new_stop_m) == (C.MAX_ARM_NEED_MORE, C.NEW_STOP_M_MORE)
+
+  def test_an_ordinary_stop_is_the_same_with_the_switch_on(self):
+    runs = []
+    for more in (False, True):
+      sa, _ev, _ = new_sa(more=more)
+      sim = Sim(sa, v0=12.0, stop_at=55.0)
+      sim.run_until(lambda r: r['state'] == State.HOLD)
+      runs.append([(r['state'], r['reason'], r['entries'], round(r['x'], 9)) for r in sim.records])
+    assert runs[0] == runs[1]
+
+  def test_a_car_driving_through_no_longer_keeps_it_off(self):
+    # you at 16.6 m/s, the light 70 m ahead, a car 50 m ahead holding 14.3 m/s through the light
+    for more in (False, True):
+      sa, ev, _ = new_sa(offset_ft=0, more=more)
+      sim = Sim(sa, v0=16.6, stop_at=70.0)
+      recs = drive_with_lead(sim, 50.0, 14.3, 400, stop_when=lambda r: r['state'] == State.HOLD)
+      if not more:
+        assert all(r['state'] == State.IDLE and r['entries'] == [] for r in recs[:40]), states(recs)
+        assert recs[39]['reason'] == Reason.LEAD  # IDLE now records the refusal
+      else:
+        assert recs[0]['state'] == State.CONFIRM, recs[0]['state']
+        assert states(recs) == [State.CONFIRM, State.APPROACH, State.FINAL, State.HOLD], states(recs)
+        assert EVENT in ev.events
+        assert 70.0 - 1.0 <= sim.x <= 70.0 + 0.3, sim.x
+
+  def test_a_car_driving_through_that_then_stops_ramps_out(self):
+    sa, _ev, _ = new_sa(offset_ft=0, more=True)
+    sim = Sim(sa, v0=16.6, stop_at=80.0)
+    k_app = None
+    x_lead, v_lead, recs = 60.0, 14.3, []
+    for k in range(400):  # the car ahead brakes at 6 m/s^2 from the first APPROACH frame and stops short of the point + 10 m
+      sim.lead = (x_lead - sim.x, v_lead - sim.v)
+      rec = sim.step()
+      recs.append(rec)
+      if k_app is None and rec['state'] == State.APPROACH:
+        k_app = k
+      if k_app is not None:
+        v_lead = max(v_lead - 6.0 * 0.05, 0.0)
+      x_lead += v_lead * 0.05
+      if rec['state'] == State.IDLE and k_app is not None and k > k_app + 40:
+        break
+    assert k_app is not None
+    ramp = [r for r in recs if r['state'] == State.RAMP_OUT]
+    assert ramp and ramp[0]['reason'] == Reason.LEAD, states(recs)
+    assert x_lead < 80.0 + C.LEAD_MARGIN_M
+    a = [r['entries'][0][0] for r in ramp]
+    assert all(b - c <= C.RAMP_OUT_JERK * 0.05 + EPS for c, b in itertools.pairwise(a))  # a ramp, never a step
+    assert recs[-1]['state'] == State.IDLE and recs[-1]['reason'] == Reason.LEAD
+
+  def test_a_queue_car_rolling_up_to_the_light_still_blocks(self):
+    # the light 55 m ahead, a car 25 m ahead at 10 m/s braking at 2 m/s^2 to stop about 50 m ahead
+    sa, _ev, _ = new_sa(more=True)
+    sim = Sim(sa, v0=12.0, stop_at=55.0)
+    recs = drive_with_lead(sim, 25.0, 10.0, 80, decel_from=0, decel=2.0)
+    assert all(r['state'] == State.IDLE and r['entries'] == [] for r in recs), states(recs)
+    assert recs[-1]['reason'] == Reason.LEAD
+
+  def test_a_stop_needing_slightly_firmer_braking_arms_only_with_the_switch_on(self):
+    need = 0.5 * (C.MAX_ARM_NEED + C.MAX_ARM_NEED_MORE)
+    v0, eof = 12.0, 0.055
+    stop_at = v0 * v0 / (2 * need) + C.LAT_S * v0 + C.RESERVE_M - v0 * eof
+    assert math.isclose(required_decel(v0, stop_at + v0 * eof), need)
+    for more in (False, True):
+      sa, _ev, _ = new_sa(offset_ft=0, more=more)
+      sim = Sim(sa, v0=v0, stop_at=stop_at, model_scale=1.05)
+      sim.a = -need  # the car already brakes about as hard as the stop needs
+      rec = sim.step()
+      if not more:
+        assert rec['state'] == State.IDLE and rec['reason'] == Reason.TOO_LATE, rec['state']
+      else:
+        assert rec['state'] == State.CONFIRM, rec['state']
+        sim.run_until(lambda r: r['state'] == State.HOLD, 400)
+        assert stop_at - 1.0 <= sim.x <= stop_at + 0.3, sim.x
+        assert min(r['out_a'] for r in sim.records) >= -C.A_CAP - EPS
+
+  def _moved_point(self, more, move_m, ramp_within=None):
+    """APPROACH toward a light 80 m ahead at 12 m/s (0 ft); 5 frames in, the model's stop point moves move_m further out and stays
+    there (far_stop_plan keeps it inside the 10 s plan). Returns (target at the move, records after it, sim)."""
+    sa, _ev, _ = new_sa(offset_ft=0, more=more)
+    sim = Sim(sa, v0=12.0, stop_at=80.0)
+    sim.run_until(lambda r: r['state'] == State.APPROACH)
+    for _ in range(5):
+      sim.step()
+    t0 = sa._tracker.target
+    sim.stop_at += move_m
+    recs = []
+    for _ in range(1000):
+      cam_x = sim.x - sim.v * sim.eof_age_s
+      d = sim.stop_at - cam_x
+      sim.plan_override = far_stop_plan(sim.v, d) if (sim.v > 0.05 and d > 0.05) else None
+      rec = sim.step()
+      recs.append(rec)
+      if rec['state'] in (State.HOLD, State.IDLE):
+        break
+    return t0, recs, sim
+
+  def test_a_point_moving_out_less_than_the_new_distance_keeps_the_first_point(self):
+    move = 0.5 * (C.NEW_STOP_M + C.NEW_STOP_M_MORE)
+    t0, recs, sim = self._moved_point(False, move)  # off (r86): a different stop, ramped out
+    k = next(i for i, r in enumerate(recs) if r['state'] == State.RAMP_OUT)
+    assert recs[k]['reason'] == Reason.NEW_STOP and (k + 1) * 0.05 <= C.NEW_STOP_S + 0.05 + EPS, k
+    t0, recs, sim = self._moved_point(True, move)
+    assert recs[-1]['state'] == State.HOLD and not any(r['state'] == State.RAMP_OUT for r in recs), states(recs)
+    # the target follows outward only at FAR_FWD_RATE while far, then at most NEAR_FWD past the anchor: about where it was
+    far_s = sum(r['dt'] for r in recs if r['state'] == State.APPROACH)
+    assert t0 - 1.0 <= sim.x <= t0 + C.FAR_FWD_RATE * far_s + C.NEAR_FWD + 0.3, (sim.x, t0, far_s)
+    assert sim.x < sim.stop_at - (move - 5.0)  # short of the model's new point
+
+  def test_a_point_moving_out_beyond_the_new_distance_still_ramps_out(self):
+    _t0, recs, _sim = self._moved_point(True, C.NEW_STOP_M_MORE + 5.0)
+    k = next(i for i, r in enumerate(recs) if r['state'] == State.RAMP_OUT)
+    assert recs[k]['reason'] == Reason.NEW_STOP and (k + 1) * 0.05 <= C.NEW_STOP_S + 0.05 + EPS, k
+
+  def test_a_flip_mid_episode_keeps_the_rules_it_armed_with(self):
+    for armed_with in (True, False):
+      sa, _ev, params = new_sa(offset_ft=0, more=armed_with)
+      sim = Sim(sa, v0=12.0, stop_at=80.0)
+      sim.run_until(lambda r: r['state'] == State.APPROACH)
+      params.d["StopAssistLightsMoreStops"] = not armed_with
+      for _ in range(PARAMS_EVERY_FRAMES + 1):  # past the next settings read
+        assert sim.step()['state'] == State.APPROACH
+      assert sa._more_setting == (not armed_with) and sa._lead_through == armed_with
+      assert sa._new_stop_m == (C.NEW_STOP_M_MORE if armed_with else C.NEW_STOP_M)
+      sim.stop_at += 0.5 * (C.NEW_STOP_M + C.NEW_STOP_M_MORE)  # kept with the rules it armed with, ramped out with r86's
+      recs = []
+      for _ in range(1000):
+        cam_x = sim.x - sim.v * sim.eof_age_s
+        sim.plan_override = far_stop_plan(sim.v, sim.stop_at - cam_x) if sim.v > 0.05 else None
+        recs.append(sim.step())
+        if recs[-1]['state'] in (State.HOLD, State.IDLE):
+          break
+      assert any(r['state'] == State.RAMP_OUT and r['reason'] == Reason.NEW_STOP for r in recs) == (not armed_with)
+      sim.plan_override = None
+      sim.stop_at, sim.green = None, True  # the light turns green and nothing else is ahead: the next IDLE frame takes the new setting
+      for _ in range(600):
+        if sim.step()['state'] == State.IDLE:
+          break
+      sim.step()
+      assert sa._lead_through == (not armed_with)
+
+  def test_the_switch_changes_nothing_but_the_three_rules(self):
+    # with the three r87 values set back to r86's, switch on and switch off agree on every frame of random driving
+    with mock.patch.object(C, "MAX_ARM_NEED_MORE", C.MAX_ARM_NEED), mock.patch.object(C, "NEW_STOP_M_MORE", C.NEW_STOP_M), \
+         mock.patch.object(SP, "LEAD_THROUGH_DECEL", math.inf):
+      rng = random.Random(870)
+      for _episode in range(20):
+        pair = [new_sa(offset_ft=3, more=m) for m in (False, True)]
+        t, v = 10 ** 9, rng.uniform(0.0, 22.0)
+        for _ in range(200):
+          t += rng.choice([DT_NS, DT_NS, DT_NS, 300_000_000])
+          kind = rng.random()
+          if kind < 0.6:
+            x, vv = plan_stop(max(v, 0.1), rng.uniform(1.0, 120.0))
+          elif kind < 0.85:
+            x, vv = plan_cruise(v)
+          else:
+            x, vv = plan_standstill_go(rng.uniform(0.0, 40.0))
+          a_model = rng.uniform(-3.0, 1.0)
+          stop = v < 0.3 and a_model < 0.1
+          lead = (rng.uniform(1.0, 90.0), rng.uniform(-15.0, 5.0)) if rng.random() < 0.4 else None
+          sm = make_sm(t, v, x, vv, a_model, stop, standstill=v < 1e-3, gas=rng.random() < 0.01, lead=lead)
+          cands = stock_candidates(v, a_model, stop, mpc_accel=rng.uniform(-3.5, 2.0), cruise_accel=rng.uniform(-0.5, 2.0))
+          outs = [sa.update(sm, list(cands)) for sa, _ev, _ in pair]
+          assert outs[0] == outs[1], (outs, [sa.state for sa, _, _ in pair])
+          assert pair[0][0].state == pair[1][0].state and pair[0][0].reason == pair[1][0].reason
+          v = max(0.0, v + rng.uniform(-0.15, 0.1))
+        assert not pair[1][0]._faulted
+
+
+class TestGreenDuringApproachMore(TestGreenDuringApproach):
+  """The same greens and lost stops with Take More Stops on: a vanished stop still ramps out."""
+
+  def setUp(self):
+    self.sa, self.ev, self.params = new_sa(more=True)
+    self.sim = Sim(self.sa, v0=12.0, stop_at=55.0)
+
+
+class TestInterleavedPlansMore(TestInterleavedPlans):
+  """The same next-light plans with Take More Stops on: the next light (40 m beyond ours) is still a new stop."""
+
+  def setUp(self):
+    self.sa, self.ev, self.params = new_sa(more=True)
+    self.sim = Sim(self.sa, v0=12.0, stop_at=55.0)
+
+
 class TestSettingOff(_Base):
   def test_a_kept_hold_logs_how_it_ended(self):
     self.to_hold()
@@ -1054,6 +1281,29 @@ class TestInvariantsRandom(unittest.TestCase):
           assert src == SOURCE_E2E and -C.A_CAP - EPS <= a <= C.A_MAX + EPS
         if rng.random() < 0.01:
           params.d["StopAssistLights"] = not params.d["StopAssistLights"]
+        v = max(0.0, v + rng.uniform(-0.15, 0.1))
+      assert not sa._faulted, "random but well-formed inputs must not fault"
+
+  def test_random_frames_with_take_more_stops_flipping(self):
+    rng = random.Random(871)
+    for _episode in range(30):
+      sa, _ev, params = new_sa(offset_ft=rng.choice([0, 3, 10, 20]), more=rng.random() < 0.7)
+      t, v = 10 ** 9, rng.uniform(0.0, 22.0)
+      for _ in range(200):
+        t += rng.choice([DT_NS, DT_NS, DT_NS, DT_NS + 7_000_000, 300_000_000])
+        x, vv = plan_stop(max(v, 0.1), rng.uniform(1.0, 120.0)) if rng.random() < 0.6 else plan_cruise(v)
+        a_model = rng.uniform(-3.0, 1.5)
+        stop = v < 0.3 and a_model < 0.1
+        lead = (rng.uniform(1.0, 90.0), rng.uniform(-15.0, 5.0)) if rng.random() < 0.4 else None
+        sm = make_sm(t, v, x, vv, a_model, stop, standstill=v < 1e-3, gas=rng.random() < 0.02, brake=rng.random() < 0.02,
+                     lead=lead)
+        out = sa.update(sm, stock_candidates(v, a_model, stop, mpc_accel=rng.uniform(-3.5, 2.0)))
+        assert isinstance(out, list) and len(out) <= 1
+        for a, src, s in out:
+          assert type(a) is float and type(src) is int and type(s) is bool
+          assert src == SOURCE_E2E and -C.A_CAP - EPS <= a <= C.A_MAX + EPS
+        if rng.random() < 0.02:
+          params.d["StopAssistLightsMoreStops"] = not params.d["StopAssistLightsMoreStops"]
         v = max(0.0, v + rng.uniform(-0.15, 0.1))
       assert not sa._faulted, "random but well-formed inputs must not fault"
 

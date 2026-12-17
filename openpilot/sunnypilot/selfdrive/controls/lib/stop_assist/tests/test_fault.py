@@ -132,6 +132,15 @@ class TestUpdateNeverRaises(unittest.TestCase):
       assert sim.step()['entries'] == [] and sa.state == State.FAULTED
     assert log.exceptions == 1
 
+  def test_a_missing_take_more_stops_key_faults_instead_of_raising(self):
+    params = FakeParams()
+    del params.d["StopAssistLightsMoreStops"]  # an r87 package with a params_keys.h that lacks the r87 line
+    sa = StopAssist(NS(openpilotLongitudinalControl=True), FakeEvents(), params=params)
+    sim = Sim(sa)
+    with quiet_faults() as log:
+      assert sim.step()['entries'] == [] and sa.state == State.FAULTED
+    assert log.exceptions == 1
+
   def test_broken_events_object_faults_instead_of_raising(self):
     sa = StopAssist(NS(openpilotLongitudinalControl=True), object(), params=FakeParams())
     sim = Sim(sa)

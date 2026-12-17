@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 # HL-FEAT(stop-assist): the pure helpers. unittest.TestCase, setUp only (runs under the on-device shim too).
 import math
+import random
 import unittest
 
 import numpy as np
@@ -121,6 +122,75 @@ class TestBlockingLead(unittest.TestCase):
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model), offset_m
       # r70 passed the distance to its target instead: the same car stopped blocking once the offset passed 5 m
       assert blocking_lead(True, d_model + 5.0, -8.0, d_model - offset_m) == (offset_m < 5.0), offset_m
+
+
+class TestBlockingLeadThrough(unittest.TestCase):
+  """r87, Take More Stops on (through=True): a lead that blocks by the r86 rule still lets Stop Assist act if it is driving
+  through: braking at LEAD_THROUGH_DECEL from now it would come to rest at or beyond the model's point + LEAD_MARGIN_M.
+  Off (the default arguments) is the r86 rule exactly."""
+
+  @staticmethod
+  def _r86(present, d_rel, v_rel, d_model):
+    return bool(present) and d_rel < d_model + C.LEAD_MARGIN_M and v_rel < C.LEAD_AWAY_VREL
+
+  def test_off_is_the_r86_rule_nan_included(self):
+    nan, inf = float('nan'), float('inf')
+    for present in (False, True):
+      for d_rel in (0.0, 5.0, 29.9, 30.0, 30.1, 80.0, nan, inf):
+        for v_rel in (-15.0, -2.0, 0.0, 1.99, 2.0, 5.0, nan):
+          for d_model in (20.0, 70.0, nan):
+            want = self._r86(present, d_rel, v_rel, d_model)
+            assert blocking_lead(present, d_rel, v_rel, d_model) == want
+            for v_ego in (0.0, 16.6, nan):
+              assert blocking_lead(present, d_rel, v_rel, d_model, v_ego) == want
+              assert blocking_lead(present, d_rel, v_rel, d_model, v_ego, False) == want
+
+  def test_a_car_driving_through_does_not_block(self):
+    # 50 m ahead at 14.3 m/s, you at 16.6: braking at 3.0 it would rest at 50 + 14.3^2 / 6 = 84.1 m, beyond 70 + 10
+    assert blocking_lead(True, 50.0, 14.3 - 16.6, 70.0)
+    assert not blocking_lead(True, 50.0, 14.3 - 16.6, 70.0, 16.6, True)
+
+  def test_a_queue_car_still_blocks(self):
+    # 33.4 m ahead at 15.5 m/s: it would rest at 33.4 + 15.5^2 / 6 = 73.4 m, short of 71 + 10
+    assert blocking_lead(True, 33.4, 15.5 - 16.0, 71.0, 16.0, True)
+
+  def test_a_stopped_or_crawling_car_blocks(self):
+    for v_lead in (0.0, 0.5, 2.0):
+      assert blocking_lead(True, 60.0, v_lead - 12.0, 55.0, 12.0, True), v_lead
+
+  def test_the_boundary_pins_the_braking(self):
+    assert C.LEAD_THROUGH_DECEL == 3.0
+    v_ego, v_lead, d_model = 15.0, 12.0, 60.0
+    d_edge = d_model + C.LEAD_MARGIN_M - v_lead * v_lead / (2 * 3.0)  # rests exactly at the point + 10 m: driving through
+    assert blocking_lead(True, d_edge, v_lead - v_ego, d_model)        # r86 blocks it
+    assert not blocking_lead(True, d_edge, v_lead - v_ego, d_model, v_ego, True)
+    assert blocking_lead(True, d_edge - 0.01, v_lead - v_ego, d_model, v_ego, True)
+
+  def test_a_lead_speed_below_zero_counts_as_stopped(self):
+    assert blocking_lead(True, 40.0, -14.0, 50.0, 12.0, True)  # v_ego + v_rel = -2 m/s
+
+  def test_non_finite_inputs_block_when_on_and_an_absent_lead_never_does(self):
+    nan, inf = float('nan'), float('inf')
+    good = [50.0, 14.3 - 16.6, 70.0, 16.6]  # d_rel, v_rel, d_model, v_ego: a car driving through
+    assert not blocking_lead(True, *good[:3], good[3], True)
+    for i in range(4):
+      for bad in (nan, inf, -inf):
+        args = list(good)
+        args[i] = bad
+        assert blocking_lead(True, *args[:3], args[3], True), (i, bad)
+        assert not blocking_lead(False, *args[:3], args[3], True), (i, bad)
+
+  def test_the_pulling_away_exemption_stays(self):
+    for through in (False, True):
+      assert not blocking_lead(True, 15.0, C.LEAD_AWAY_VREL, 20.0, 3.0, through)
+      assert blocking_lead(True, 15.0, 1.9, 20.0, 3.0, through)  # 4.9 m/s rests at 15 + 4.0 = 19.0 m, short of 20 + 10: blocks
+
+  def test_on_only_ever_removes_blocks(self):
+    rng = random.Random(872)
+    for _ in range(20000):
+      d_rel, v_rel, d_model, v_ego = rng.uniform(0.0, 120.0), rng.uniform(-25.0, 6.0), rng.uniform(0.5, 100.0), rng.uniform(0.0, 25.0)
+      if blocking_lead(True, d_rel, v_rel, d_model, v_ego, True):
+        assert blocking_lead(True, d_rel, v_rel, d_model), (d_rel, v_rel, d_model, v_ego)
 
 
 class TestHoldGo(unittest.TestCase):
