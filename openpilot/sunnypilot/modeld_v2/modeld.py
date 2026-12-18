@@ -86,6 +86,31 @@ class FrameMeta:
       self.frame_id, self.timestamp_sof, self.timestamp_eof = vipc.frame_id, vipc.timestamp_sof, vipc.timestamp_eof
 
 
+TURN_DESIRE_COLUMNS = [log.Desire.turnLeft, log.Desire.turnRight]
+
+
+def clear_turn_desire_over_link(name: str, queue) -> None:
+  # HL-FIX(egpu-turn-clear): the eGPU's memory is across the USB link and has no host view, so as_memoryview() hands back a copy
+  # and an in-place clear is lost: read the queue in one transfer, blank the turns, write it back in one. Never raises: a failing
+  # card is left to the chestnut fallback on the next run instead of crashing modeld here.
+  buf = queue.uop.buffer
+  try:
+    if buf.nbytes % 4:
+      cloudlog.warning(f"egpu turn clear: {name} is {buf.nbytes} bytes, not whole dwords: skipped")
+      return
+    t0 = time.monotonic()
+    buf.allocator.dev.synchronize()
+    host = buf.get_storage().host
+    history = np.frombuffer(bytearray(host[0:buf.nbytes]), dtype=queue.dtype.fmt).reshape(queue.shape)
+    blanked = int(np.count_nonzero(history[..., TURN_DESIRE_COLUMNS]))
+    if blanked:
+      history[..., TURN_DESIRE_COLUMNS] = 0
+      host[0:buf.nbytes] = history.tobytes()
+    cloudlog.info(f"egpu turn clear: {name} {blanked} values blanked in {(time.monotonic() - t0) * 1000:.1f} ms")
+  except Exception:
+    cloudlog.exception(f"egpu turn clear: {name} failed, skipped")
+
+
 class ModelState(ModelStateBase):
   inputs: dict[str, np.ndarray]
   prev_desire: np.ndarray
@@ -152,6 +177,10 @@ class ModelState(ModelStateBase):
   def clear_turn_desire(self) -> None:
     for name, queue in self.adapter.input_queues.items():
       if 'desire' in name and queue.shape[-1] == self.constants.DESIRE_LEN:
+        host = queue.uop.buffer.get_storage().host
+        if host is not None and not hasattr(host, 'mv'):  # HL-FIX(egpu-turn-clear): the eGPU, see clear_turn_desire_over_link
+          clear_turn_desire_over_link(name, queue)
+          continue
         # written through the host mapping: a tensor op here compiles a kernel mid-drive, ~0.5 s on the first turn
         history = np.frombuffer(queue.uop.buffer.as_memoryview(allow_zero_copy=True), dtype=queue.dtype.fmt).reshape(queue.shape)
         history[..., [log.Desire.turnLeft, log.Desire.turnRight]] = 0
