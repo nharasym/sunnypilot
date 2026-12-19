@@ -159,7 +159,7 @@ class HudRendererSP(HudRenderer):
     self._egpu = EgpuDisplay()  # HL-FEAT(egpu-quiet): when the eGPU corner shows anything
     self._egpu_view = EgpuView()
     self._egpu_start: float | None = None  # ui_state.started_time of the start the display was last reset for
-    self._max_speed_text: str | None = None  # HL-FEAT(max-speed-badge)
+    self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -172,14 +172,17 @@ class HudRendererSP(HudRenderer):
 
     sm = ui_state.sm
     # HL-FEAT(max-speed-badge): ACC main off = no box, armed = dash, engaged = the max speed (upstream's engaged test)
+    # HL-FEAT(low-set-speed): engaged with the comma holding its own lower speed = that speed on red. carStateSP counts only while
+    # alive and valid; in every other case the box is the car's, as before (max_speed_badge.max_speed_view decides)
     car_state = sm['carState']
-    self._max_speed_text = (msb.max_speed_text(car_state.cruiseState.available, sm['selfdriveState'].enabled,
-                                               car_state.vCruiseCluster, ui_state.is_metric)
-                            if ui_state.received_since_started("carState") else None)
+    self._max_speed = (msb.max_speed_view(car_state.cruiseState.available, sm['selfdriveState'].enabled,
+                                          car_state.vCruiseCluster, ui_state.is_metric,
+                                          sm['carStateSP'].cruiseLowSpeedCluster, sm.alive['carStateSP'] and sm.valid['carStateSP'])
+                       if ui_state.received_since_started("carState") else msb.MaxSpeedView())
 
-    # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict and the green minute. Keyed on
-    # ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only updates while the
-    # driving screen is drawn, so it can miss the offroad frames between two drives.
+    # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict, the green minute and (r90) the
+    # no-card minute. Keyed on ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only
+    # updates while the driving screen is drawn, so it can miss the offroad frames between two drives.
     if ui_state.started and ui_state.started_time != self._egpu_start:
       self._egpu.reset()
       self._egpu_start = ui_state.started_time
@@ -261,23 +264,24 @@ class HudRendererSP(HudRenderer):
 
   def _draw_max_speed(self, rect: rl.Rectangle) -> None:
     """HL-FEAT(max-speed-badge): the always-on box on the left edge, "MAX" over the number (or a dash while armed); hidden with
-    ACC main off and while an alert owns the screen, like upstream's box."""
-    text = self._max_speed_text
+    ACC main off and while an alert owns the screen, like upstream's box. HL-FEAT(low-set-speed): every colour comes from
+    max_speed_badge's pinned styles: armed and set as they always were, solid red while the number is the comma's own lower speed."""
+    view = self._max_speed
+    text = view.text
     if text is None or not self._can_draw_top_icons:
       return
     x, y, w, h = rect.x + msb.X, rect.y + msb.Y, msb.W, msb.H
-    armed = text == msb.DASH
+    style = msb.box_style(view)
     box = rl.Rectangle(x, y, w, h)
     roundness = 2 * msb.RADIUS / min(w, h)
-    rl.draw_rectangle_rounded(box, roundness, 10, rl.Color(0, 0, 0, 110 if armed else 150))
-    rl.draw_rectangle_rounded_lines_ex(box, roundness, 10, 2, rl.Color(255, 255, 255, 45 if armed else 70))
-    label_a, number_a = (110, 120) if armed else (170, 255)
+    rl.draw_rectangle_rounded(box, roundness, 10, rl.Color(*style.fill))
+    rl.draw_rectangle_rounded_lines_ex(box, roundness, 10, 2, rl.Color(*style.ring))
     cx = x + w / 2
     lw = measure_text_cached(self._font_semi_bold, "MAX", msb.LABEL_SIZE).x
-    rl.draw_text_ex(self._font_semi_bold, "MAX", rl.Vector2(cx - lw / 2, y + 9), msb.LABEL_SIZE, 0, rl.Color(255, 255, 255, label_a))
+    rl.draw_text_ex(self._font_semi_bold, "MAX", rl.Vector2(cx - lw / 2, y + 9), msb.LABEL_SIZE, 0, rl.Color(255, 255, 255, style.label_alpha))
     nsize = measure_text_cached(self._font_bold, text, msb.NUMBER_SIZE)
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(cx - nsize.x / 2, y + 50 - nsize.y / 2), msb.NUMBER_SIZE, 0,
-                    rl.Color(255, 255, 255, number_a))
+                    rl.Color(255, 255, 255, style.number_alpha))
 
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)

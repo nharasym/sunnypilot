@@ -2680,6 +2680,101 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaLowSetSpeed",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Cruise Below 18",
+          "description": "The car's cruise will not take a set speed below 18 mph. With this on, the comma holds a lower speed itself: press SET while driving below 18 mph and it holds the speed you are at, or tap \"-\" with the dash already at 18 to go down 1 mph per tap (holding \"-\" keeps going down, about 4 mph per second). The dash keeps the car's number; the MAX box on the comma turns red and shows the speed it is holding. \"+\" steps back up. Each \"+\" also raises the number on the dash by 1, so when the comma's speed reaches 18 the car goes on to the dash number, not to 18. Holding \"+\" jumps the dash to the next multiples of 5 and the comma's speed goes up as much, so it is quickly back on the dash number. After braking, RES returns to the low speed. Highlander Hybrid only. Needs openpilot longitudinal control and a dash in mph. Takes effect at the next car start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "ToyotaLowSetSpeedFloor",
+          "widget": "option",
+          "needs_onroad_cycle": true,
+          "title": "Cruise Below 18: Lowest Speed",
+          "description": "The lowest speed the comma will hold. Takes effect at the next car start.",
+          "min": 5,
+          "max": 17,
+          "step": 1,
+          "unit": "mph",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaLowSetSpeed",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "ToyotaLowSetSpeedMinusPress",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Cruise Below 18: Hold The Dash Number (Experiment)",
+          "description": "Experiment, it may do nothing on this car. A \"+\" press while the comma holds a speed below 18 also raises the car's own number by 1. With this on, the comma then sends one \"-\" press of its own so the dash goes back. While it tries, about two seconds after your \"+\", a \"-\" press of yours is not counted. If the dash has not come back within about two seconds, it stops trying until the next car start. Takes effect at the next car start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaLowSetSpeed",
+              "equals": true
+            }
+          ]
         }
       ]
     }

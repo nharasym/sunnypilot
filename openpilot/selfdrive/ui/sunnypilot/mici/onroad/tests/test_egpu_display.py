@@ -148,6 +148,119 @@ class TestBroken(unittest.TestCase):
     self.assertEqual(EgpuView("failed", 1.0, "no12v"), self.d.update("failed", 2.0, False, 0, 0, **NO_SUPPLY))
 
 
+class TestNoCardAtTheStart(unittest.TestCase):
+  """HL-FEAT(egpu-quiet) r90: "disconnected" while started = the drive began with no card. Red for the minute green gets, then a
+  fade to nothing for the rest of the drive; "failed" and "uncompiled" stay red until the next start, and so does this one
+  while it has a line under it ("no 12 V", or the temperatures once they reached amber)."""
+
+  def setUp(self):
+    self.d = EgpuDisplay()
+
+  def _no_card(self, now, **supply):
+    return self.d.update("disconnected", now, False, 0, 0, **(supply or NO_SUPPLY))
+
+  def test_red_for_the_first_minute(self):
+    self.assertEqual(EgpuView("failed"), self._no_card(100.0))
+    self.assertEqual(EgpuView("failed"), self._no_card(130.0))
+    self.assertEqual(EgpuView("failed"), self._no_card(159.9))
+
+  def test_then_it_fades(self):
+    self._no_card(100.0)
+    view = self._no_card(160.5)
+    self.assertEqual("failed", view.style)
+    self.assertAlmostEqual(0.5, view.alpha)
+    self.assertIsNone(view.line)
+
+  def test_then_it_stays_hidden_for_the_drive(self):
+    self._no_card(100.0)
+    self.assertEqual(EgpuView(), self._no_card(161.0))
+    self.assertEqual(EgpuView(), self._no_card(5000.0))
+
+  def test_the_minute_counts_from_the_first_no_card_frame(self):
+    self.assertEqual(EgpuView("failed"), self._no_card(50.0))
+    self.assertEqual(EgpuView("failed"), self._no_card(109.9))
+    self.assertEqual(EgpuView(), self._no_card(111.0))
+
+  def test_same_minute_and_fade_as_green(self):
+    green, red = EgpuDisplay(), EgpuDisplay()
+    for dt in (0.0, 30.0, 59.9, 60.0, 60.25, 60.5, 60.99, 61.0, 61.5, 900.0):
+      g = green.update("active", 100.0 + dt, True, 60, 70, **GOOD)
+      r = red.update("disconnected", 100.0 + dt, False, 0, 0, **NO_SUPPLY)
+      self.assertEqual((g.style is None, g.alpha), (r.style is None, r.alpha), dt)
+    self.assertEqual((60.0, 1.0), (ed.ACTIVE_SHOW_S, ed.FADE_S))
+
+  def test_a_new_start_shows_it_again(self):
+    self._no_card(100.0)
+    self.assertEqual(EgpuView(), self._no_card(400.0))
+    self.d.reset()  # what the HUD calls at every start
+    self.assertIsNone(self.d.no_card_since)
+    self.assertEqual(EgpuView("failed"), self._no_card(6000.0))
+    self.assertEqual(EgpuView("failed"), self._no_card(6059.9))
+    self.assertEqual(EgpuView(), self._no_card(6061.0))
+
+  def test_a_later_failure_is_red_until_the_next_start(self):
+    self._no_card(100.0)
+    self.assertEqual(EgpuView(), self._no_card(400.0))
+    for state in ("failed", "uncompiled"):
+      self.assertEqual(EgpuView("failed"), self.d.update(state, 500.0, False, 0, 0, **NO_SUPPLY), state)
+      self.assertEqual(EgpuView("failed"), self.d.update(state, 9000.0, False, 0, 0, **NO_SUPPLY), state)
+
+  def test_failed_and_uncompiled_never_fade(self):
+    for state in ("failed", "uncompiled"):
+      d = EgpuDisplay()
+      for now in (0.0, 59.9, 60.5, 61.0, 3600.0):
+        self.assertEqual(EgpuView("failed"), d.update(state, now, False, 0, 0, **NO_SUPPLY), (state, now))
+
+  def test_no_12v_never_fades(self):
+    # a dock that answers without its 12 V is the failure this line is for: red until the next start, as "failed" is
+    low = {"supply_valid": True, "supply_fault": False, "supply_mv": 4800}
+    for now in (100.0, 159.9, 160.5, 161.0, 900.0):
+      self.assertEqual(EgpuView("failed", 1.0, "no12v"), self._no_card(now, **low), now)
+    self.assertEqual(EgpuView("failed", 1.0, "no12v"), self._no_card(5000.0))  # an unreadable dock keeps the last trusted verdict
+
+  def test_no_12v_read_after_the_fade_brings_it_back(self):
+    self._no_card(100.0)
+    self.assertEqual(EgpuView(), self._no_card(400.0))
+    self.assertEqual(EgpuView("failed", 1.0, "no12v"), self._no_card(500.0, supply_valid=True, supply_fault=True, supply_mv=12000))
+    self.assertEqual(EgpuView("failed", 1.0, "no12v"), self._no_card(9000.0))
+
+  def test_a_good_supply_reading_drops_the_no_12v_line(self):
+    self._no_card(100.0, supply_valid=True, supply_fault=True, supply_mv=12000)
+    self.assertEqual(EgpuView("failed"), self._no_card(101.0, **GOOD))
+    # and the minute starts there: the badge had not been quiet for a moment yet
+    self.assertEqual(EgpuView("failed"), self._no_card(160.9, **GOOD))
+    self.assertEqual(EgpuView(), self._no_card(162.0, **GOOD))
+
+  def test_a_fading_badge_never_has_a_line(self):
+    # the HUD draws the line at full strength always: whatever puts a line under the badge also stops the fade
+    low = {"supply_valid": True, "supply_fault": False, "supply_mv": 4800}
+    faded = 0
+    for supply in (NO_SUPPLY, GOOD, low):
+      for hot in (False, True):
+        for state in ("active", "disconnected"):
+          d = EgpuDisplay()
+          for tick in range(260):
+            now = 100.0 + tick * 0.25
+            view = d.update(state, now, hot and tick == 0, 87 if hot else 0, 91 if hot else 0, **supply)
+            if view.style is None or view.alpha < 1.0:
+              faded += 1
+              self.assertIsNone(view.line, (supply, hot, state, now))
+    self.assertGreater(faded, 0)
+
+  def test_the_amber_latch_keeps_it_up(self):
+    # a card that came up after the start edge and ran hot: shown until the next start, as the latch always has
+    self.assertEqual(EgpuView("failed", 1.0, "temps"), self.d.update("disconnected", 100.0, True, 87, 91, **GOOD))
+    self.assertEqual(EgpuView("failed", 1.0, "temps"), self.d.update("disconnected", 160.5, False, 0, 0, **NO_SUPPLY))
+    self.assertEqual(EgpuView("failed", 1.0, "temps"), self.d.update("disconnected", 5000.0, False, 0, 0, **NO_SUPPLY))
+    self.assertEqual((87.0, 91.0), (self.d.core_c, self.d.mem_c))
+
+  def test_the_amber_latch_brings_it_back_after_the_fade(self):
+    self._no_card(100.0)
+    self.assertEqual(EgpuView(), self._no_card(400.0))
+    self.assertEqual(EgpuView("failed", 1.0, "temps"), self.d.update("disconnected", 500.0, True, 70, 90, **GOOD))
+    self.assertEqual(EgpuView("failed", 1.0, "temps"), self.d.update("disconnected", 9000.0, False, 0, 0, **NO_SUPPLY))
+
+
 class TestUpstreamPins(unittest.TestCase):
   def setUp(self):
     self.status = _read(STATUS)
@@ -167,6 +280,33 @@ class TestUpstreamPins(unittest.TestCase):
     src = _read(UI_STATE)
     for state in ("loading", "active", *ed.BROKEN_STATES):
       self.assertRegex(src, rf"= ['\"]{state}['\"]", state)
+    self.assertIn(ed.NO_CARD_STATE, ed.BROKEN_STATES)
+    self.assertRegex(src, rf"(?m)^  DISCONNECTED = \"{ed.NO_CARD_STATE}\"$")
+
+  def test_disconnected_while_started_is_no_card_at_the_start(self):
+    # the premise of the no-card fade: ui_state takes the dock's presence at the start edge and while offroad, never mid-drive, and
+    # a card that drops out mid-drive reads FAILED. A port that moves any of this must decide the fade again.
+    src = _read(UI_STATE)
+    self.assertEqual(2, src.count("self.chestnut_present = "), "the start edge + offroad (_initialize annotates its own)")
+    # what counts as a card at the start edge: the dock's own report, or the card seen on USB. Anything else here and
+    # "disconnected" while started no longer means that the drive began with no card
+    presence = 'self.sm["deviceState"].chestnutPresent or (self.chestnut_compiled and self.usb_connected and not usb_host_connected())'
+    self.assertEqual(1, src.count("self.chestnut_present = " + presence))
+    ui = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "UIState")
+    status = next(n for n in ui.body if isinstance(n, ast.FunctionDef) and n.name == "_update_status")
+    edges = [n for n in ast.walk(status) if isinstance(n, ast.If) and ast.unparse(n.test) == "self.started"
+             and any(ast.unparse(stmt).startswith("self.chestnut_present = ") for stmt in n.body)]
+    self.assertEqual(1, len(edges))
+    self.assertIn("self.started_time = time.monotonic()", [ast.unparse(stmt) for stmt in edges[0].body])  # the block that stamps a start
+    fn = next(n for n in ui.body if isinstance(n, ast.FunctionDef) and n.name == "_update_chestnut_state")
+    offroad = next(n for n in fn.body if isinstance(n, ast.If))
+    self.assertEqual("not self.started", ast.unparse(offroad.test))
+    self.assertEqual("self.chestnut_present = detected", ast.unparse(offroad.body[0]))
+    self.assertIsInstance(offroad.body[-1], ast.Return)
+    started = ast.unparse(ast.Module(body=fn.body[fn.body.index(offroad) + 1:], type_ignores=[]))
+    self.assertNotIn("self.chestnut_present =", started)
+    self.assertIn("if not self.chestnut_present:\n    self.chestnut_state = ChestnutState.DISCONNECTED\n", started)
+    self.assertIn("self.chestnut_state == ChestnutState.FAILED or not detected or", started)
 
 
 class TestWiring(unittest.TestCase):
@@ -205,6 +345,22 @@ class TestWiring(unittest.TestCase):
 
   def test_no_cpu_line(self):
     self.assertNotIn("cpuTempC", self.hud)
+
+  def test_the_line_is_drawn_at_full_strength(self):
+    # r90: a fading badge never has a line (test_a_fading_badge_never_has_a_line), so the line needs no opacity of its own
+    self.assertIn("self._draw_temps(rect, view.line)", self._method("_draw_model_source"))
+    temps = self._method("_draw_temps")
+    self.assertIn("def _draw_temps(self, rect: rl.Rectangle, line: str | None) -> None:", temps)
+    self.assertNotIn("alpha", temps)
+
+  def test_one_reset_per_start_covers_both_minutes(self):
+    self.assertEqual(1, self.hud.count("self._egpu.reset()"))
+    d = EgpuDisplay()
+    d.update("active", 1.0, True, 60, 70, **GOOD)
+    d.update("disconnected", 2.0, False, 0, 0, **NO_SUPPLY)
+    self.assertEqual((1.0, 2.0), (d.active_since, d.no_card_since))
+    d.reset()
+    self.assertEqual((None, None), (d.active_since, d.no_card_since))
 
 
 if __name__ == "__main__":

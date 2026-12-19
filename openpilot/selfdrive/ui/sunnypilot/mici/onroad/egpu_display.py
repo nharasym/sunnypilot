@@ -10,10 +10,14 @@ reached amber (core 78, memory 86 at most), so in normal driving the corner stay
   loading (the big model is starting)       -> grey pulsing badge
   active  (big model on the card)           -> green for ACTIVE_SHOW_S after the first active frame of a start, then a FADE_S fade
                                                to nothing; green again with the temps once a temperature reaches amber
-  failed / uncompiled / disconnected        -> RED badge until the next start (disconnected while started = no card at the start),
-    (after the start)                          with one line under it: "no 12 V" when the dock's last trusted power reading was low, else the last
-                                               temperatures if they had reached amber, else nothing
-The heat latch and the 1-minute timer reset at every start. Pure: no raylib, no params, so the gate tests it directly.
+  failed / uncompiled                       -> RED badge until the next start, with one line under it: "no 12 V" when the dock's
+    (the card broke or is not compiled)        last trusted power reading was low, else the last temperatures if they had reached
+                                               amber, else nothing
+  disconnected (no card at the start)       -> r90: that red badge for ACTIVE_SHOW_S, then a FADE_S fade to nothing for the rest
+                                               of the drive, like green. Only while there is no line to read under it: "no 12 V"
+                                               (a dock that answers without power) and a temperature that has reached amber keep
+                                               it red until the next start, so a badge that fades never has a line
+The heat latch and the two 1-minute timers reset at every start. Pure: no raylib, no params, so the gate tests it directly.
 """
 from dataclasses import dataclass
 
@@ -28,12 +32,16 @@ MEM_AMBER_C, MEM_RED_C = 90.0, 95.0
 POWERED_MV = 5000
 
 BROKEN_STATES = ("failed", "uncompiled", "disconnected")
+# HL-FEAT(egpu-quiet) r90: ui_state takes the dock's presence at the start edge only, so "disconnected" while started always means
+# the drive began with no card. Old news after a minute: this one red state goes quiet the way green does. A card that drops out
+# mid-drive reads "failed" there, never this.
+NO_CARD_STATE = "disconnected"
 
 
 @dataclass(frozen=True)
 class EgpuView:
   style: str | None = None  # a startup_phases.BADGE_STYLE key ("loading" | "active" | "failed"), None = no badge
-  alpha: float = 1.0        # badge opacity factor (the 1-minute green fades through this)
+  alpha: float = 1.0        # opacity factor of the badge (the 1-minute green and the no-card red fade through this; never with a line)
   line: str | None = None   # None | "temps" | "no12v"
 
 
@@ -42,8 +50,9 @@ class EgpuDisplay:
     self.reset()
 
   def reset(self) -> None:
-    """A new start: forget the heat latch, the last temperatures and the green timer."""
+    """A new start: forget the heat latch, the last temperatures, the green timer and the no-card timer."""
     self.active_since: float | None = None
+    self.no_card_since: float | None = None
     self.hot = False
     self.core_c = 0.0
     self.mem_c = 0.0
@@ -77,9 +86,19 @@ class EgpuDisplay:
         return EgpuView("active", 1.0 - (shown - ACTIVE_SHOW_S) / FADE_S)
       return EgpuView()
     if state in BROKEN_STATES:
-      if self.power_lost:
-        return EgpuView("failed", 1.0, "no12v")
-      return EgpuView("failed", 1.0, "temps" if self.hot else None)
+      line = "no12v" if self.power_lost else "temps" if self.hot else None
+      if state == NO_CARD_STATE and line is None:
+        # HL-FEAT(egpu-quiet) r90: no card at the start shows for the minute green gets, fades and stays away. A line under it
+        # keeps it up ("no 12 V", or the amber latch as it keeps green up) and brings it back, and "failed" / "uncompiled"
+        # below never fade, also after this one has
+        if self.no_card_since is None:
+          self.no_card_since = now
+        shown = now - self.no_card_since
+        if shown >= ACTIVE_SHOW_S + FADE_S:
+          return EgpuView()
+        if shown >= ACTIVE_SHOW_S:
+          return EgpuView("failed", 1.0 - (shown - ACTIVE_SHOW_S) / FADE_S, line)
+      return EgpuView("failed", 1.0, line)
     return EgpuView()
 
   @staticmethod
