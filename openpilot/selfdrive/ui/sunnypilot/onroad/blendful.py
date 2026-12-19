@@ -10,7 +10,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
-# HL-FEAT(blendful-readout): sunnypilot #2172 removed the comma four's number box; restored as it was, shown while BlendfulReadout is on
+# HL-FEAT(blendful-readout): sunnypilot #2172 removed the comma four's number box; restored (compact since r90), shown while BlendfulReadout is on
 from openpilot.sunnypilot.modeld_v2.blendful import LANE_WIDTH_CLIP, LOOKAHEAD_TIME, MIN_LOOKAHEAD
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.polygon import draw_polygon
@@ -70,23 +70,27 @@ class BlendfulRenderer:
       self._draw_readout(rect)
 
   def _draw_readout(self, rect: rl.Rectangle) -> None:
+    # HL-FEAT(blendful-readout) r90: the compact box. Nick: "In r90 I want to shrink the blendful box so if we do turn it back on it
+    # is taking up less space", "Compress it, width is fine". Same spot and content at 190 x 40 (was 190 x 76): number size 26 (was
+    # 44) with its line centred 16 px down, arrows 11 x 15 (were 16 x 24), pull bar 3 px thick 8 px above the bottom edge (was 6 px,
+    # 16 px above). The numbers are option B of the sheet he picked from.
     pull, trust = self._pull_display.x, self._trust_display.x
-    w, h = 190, 76
+    w, h = 190, 40
     x, y = rect.x + (rect.width - w) / 2, rect.y + 10
-    cx, cy = x + w / 2, y + 30
+    cx, cy = x + w / 2, y + 16
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.5, 12, self._color((0, 0, 0), 170))
 
     text = f"{abs(pull) * 100:.0f}"
-    text_w = measure_text_cached(self._font, text, 44, 0).x
-    rl.draw_text_ex(self._font, text, rl.Vector2(cx - text_w / 2, cy - 24), 44, 0, self._color((255, 255, 255), 255))
+    text_size = measure_text_cached(self._font, text, 26, 0)
+    rl.draw_text_ex(self._font, text, rl.Vector2(cx - text_size.x / 2, cy - text_size.y / 2), 26, 0, self._color((255, 255, 255), 255))
 
     active = self._color(BLENDFUL_COLOR, np.clip(abs(pull) / 0.1, 0.0, 1.0) * 255)
     idle = self._color((255, 255, 255), 40)
     lx, rx = x + 18, x + w - 18
-    rl.draw_triangle_fan([rl.Vector2(lx, cy), rl.Vector2(lx + 16, cy + 12), rl.Vector2(lx + 16, cy - 12)], 3, active if pull < 0 else idle)
-    rl.draw_triangle_fan([rl.Vector2(rx - 16, cy - 12), rl.Vector2(rx - 16, cy + 12), rl.Vector2(rx, cy)], 3, active if pull > 0 else idle)
+    rl.draw_triangle_fan([rl.Vector2(lx, cy), rl.Vector2(lx + 11, cy + 7.5), rl.Vector2(lx + 11, cy - 7.5)], 3, active if pull < 0 else idle)
+    rl.draw_triangle_fan([rl.Vector2(rx - 11, cy - 7.5), rl.Vector2(rx - 11, cy + 7.5), rl.Vector2(rx, cy)], 3, active if pull > 0 else idle)
 
-    bar = rl.Rectangle(x + 24, y + h - 16, w - 48, 6)
+    bar = rl.Rectangle(x + 24, y + h - 8, w - 48, 3)
     rl.draw_rectangle_rounded(bar, 1.0, 6, self._color((255, 255, 255), 40))
     rl.draw_rectangle(int(cx - 1), int(bar.y - 2), 2, int(bar.height + 4), self._color((255, 255, 255), 120))
     fill = bar.width / 2 * float(np.sqrt(np.clip(abs(pull) / FULL_BAR, 0.0, 1.0)))

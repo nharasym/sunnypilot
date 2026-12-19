@@ -299,6 +299,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(torque-cap): pandad's panda version read after its flash (DEV-<8 hex>-DEBUG); the start latch holds 1500
     // unless it matches GitCommit, so a raised value is never driven on an older panda build
     {"PandaFwVersion", {CLEAR_ON_MANAGER_START, STRING}},
+    // HL-FEAT(low-set-speed): "Cruise Below 18". The car's cruise takes no set speed below 18 mph; with the switch on the comma
+    // keeps its own lower ceiling under the car's number, down to the floor (5-17 mph). Both are latched once at car start
+    // (opendbc sunnypilot/car/interfaces.py; the rule itself is toyota/low_set_speed.py); default OFF, floor 5
+    {"ToyotaLowSetSpeed", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"ToyotaLowSetSpeedFloor", {PERSISTENT | BACKUP, INT, "5"}},
+    // HL-FEAT(low-set-speed): the experiment: the comma's own "-" press after a driver "+", also read at car start. No BACKUP:
+    // it makes the comma transmit a frame, so a sunnylink restore must never switch it on; default OFF
+    {"ToyotaLowSetSpeedMinusPress", {PERSISTENT, BOOL, "0"}},
     // HL-FEAT(blendful-readout): the comma four's Blendful number box (removed by sunnypilot #2172); display only; default ON
     {"BlendfulReadout", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its

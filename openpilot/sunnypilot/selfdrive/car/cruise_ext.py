@@ -137,3 +137,12 @@ class VCruiseHelperSP:
 
     self.prev_sla_state = self.sla_state
     self.prev_speed_limit_final_last_kph = self.speed_limit_final_last_kph
+
+  def update_low_set_speed(self, CS_SP: custom.CarStateSP) -> None:
+    # HL-FEAT(low-set-speed): the comma's own cruise ceiling below the car's lowest set speed (carStateSP.cruiseLowSpeed, m/s,
+    # 0 = none). It only lowers a ceiling that is set: never the unset 255 or the -1 "no value" case, never up, and not below
+    # upstream's lowest ceiling. A NaN compares False, so it changes nothing. Nothing is kept here: with the car's own cruise
+    # update_v_cruise copies the car's number again every frame. The cluster value stays the car's own number
+    low_kph = CS_SP.cruiseLowSpeed * CV.MS_TO_KPH
+    if low_kph > 0 and 0 < self.v_cruise_kph < V_CRUISE_UNSET:
+      self.v_cruise_kph = min(self.v_cruise_kph, max(low_kph, V_CRUISE_MIN))

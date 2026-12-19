@@ -90,6 +90,9 @@ DEFAULTS = {
   "ToyotaStockHudLatOff": True,
   "ToyotaStandstillBrakeHold": False,
   "DisengageOnAccelerator": False,
+  "ToyotaLowSetSpeed": False,  # HL-FEAT(low-set-speed): r90's three keys, in the list before the guarded one
+  "ToyotaLowSetSpeedFloor": 5,
+  "ToyotaLowSetSpeedMinusPress": False,
   KEY: TORQUE_CAP_BASE,
 }
 
@@ -167,6 +170,8 @@ class TestInitializeParams(unittest.TestCase):
     self.r85_keys = ["HyundaiLongitudinalTuning", "SubaruStopAndGo", "SubaruStopAndGoManualParkingBrake", "TeslaCoopSteering",
                      "TeslaMadsScreenButton", "ToyotaEnforceStockLongitudinal", "ToyotaStopAndGoHack", "ToyotaEnhancedBsm",
                      "ToyotaTSS2Smooth", "ToyotaStockHudLatOff", "ToyotaStandstillBrakeHold", "DisengageOnAccelerator"]
+    # HL-FEAT(low-set-speed): r90's three keys follow r85's; the guarded key stays last
+    self.r90_keys = ["ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedMinusPress"]
 
   def test_matching_version_passes_the_value(self):
     for value in (1550, 2100, 3800):
@@ -196,9 +201,10 @@ class TestInitializeParams(unittest.TestCase):
     stored = {"ToyotaEnhancedBsm": True, "ToyotaStandstillBrakeHold": True, "HyundaiLongitudinalTuning": 2, KEY: 2100}
     with_panda, _ = initialize(FakeParams(PandaFwVersion=MATCHING, GitCommit=COMMIT, **stored))
     old_panda, _ = initialize(FakeParams(PandaFwVersion="DEV-deadbeef-DEBUG", GitCommit=COMMIT, **stored))
-    self.assertEqual([*self.r85_keys, KEY], list(with_panda))  # r85's keys in r85's order, the new one last
-    self.assertEqual([*self.r85_keys, KEY], list(old_panda))
-    for key in self.r85_keys:
+    others = [*self.r85_keys, *self.r90_keys]
+    self.assertEqual([*others, KEY], list(with_panda))  # r85's keys in r85's order, r90's three, the guarded one last
+    self.assertEqual([*others, KEY], list(old_panda))
+    for key in others:
       self.assertEqual(with_panda[key], old_panda[key], key)
       self.assertEqual(stored.get(key, DEFAULTS[key]), old_panda[key], key)
     self.assertEqual((2100, TORQUE_CAP_BASE), (with_panda[KEY], old_panda[KEY]))
