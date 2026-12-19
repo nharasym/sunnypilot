@@ -9,12 +9,12 @@ import time  # HL-FEAT(log-archive): the archive pill compares the daemon's wall
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.selfdrive.ui.mici.layouts.home import HOME_PADDING, MiciHomeLayout
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import HOME_BADGE_STYLE, HOME_BADGE_TEXT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.hihy_release import get_hihy_release  # HL-FEAT(release-stamp)
 from openpilot.sunnypilot.log_archive.overlay_mici import ArchivePill  # HL-FEAT(log-archive)
-from openpilot.sunnypilot.log_archive.status_text import pill_text  # HL-FEAT(log-archive)
+from openpilot.sunnypilot.log_archive.status_text import PillTracker, pill_short  # HL-FEAT(log-archive)
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -86,8 +86,9 @@ class MiciHomeLayoutSP(MiciHomeLayout):
       children.remove(icon)
     children.remove(self._egpu_badge)
     children.insert(slot, self._egpu_badge)
-    # HL-FEAT(log-archive): the archive pill ("archive 3/14", "archived 14") right after the eGPU pill, hidden when idle
+    # HL-FEAT(log-archive): the archive pill ("archive 3/14", "406 to archive", "archived") right after the eGPU pill, hidden when off
     self._archive_pill = self._status_bar_layout._child(ArchivePill())
+    self._pill_tracker = PillTracker()
     children.remove(self._archive_pill)
     children.insert(children.index(self._egpu_badge) + 1, self._archive_pill)
 
@@ -107,4 +108,20 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     usb_unknown = ui_state.usb_unknown
     self._usb_icon.set_visible(ui_state.usb_connected and usb_unknown)
     self._egpu_badge.set_state(None if usb_unknown else ui_state.chestnut_state.value)
-    self._archive_pill.set_state(pill_text(ui_state.log_archive_state, time.time()))  # noqa: TID251  HL-FEAT(log-archive): wall clock, as the daemon's ts
+    text, kind = self._pill_tracker.update(ui_state.log_archive_state, time.time())  # noqa: TID251  HL-FEAT(log-archive): wall clock, as the daemon's ts
+    self._archive_pill.set_state(text, kind)
+    if text and self._status_bar_right() > self._status_bar_limit():
+      self._archive_pill.set_state(pill_short(text), kind)   # the count alone when the bar would run under the alerts pill
+
+  def _status_bar_right(self) -> float:
+    # HL-FEAT(log-archive): where the status bar ends, from the widths its layout is about to read (upstream sets these two
+    # icons right after this hook, from the same values)
+    self._mic_icon.set_visible(ui_state.recording_audio)
+    self._body_icon.set_visible(bool(ui_state.is_body))
+    shown = [w for w in self._status_bar_layout.widgets if w.is_visible]
+    return HOME_PADDING + sum(w.rect.width for w in shown) + self._status_bar_layout._spacing * max(len(shown) - 1, 0)
+
+  def _status_bar_limit(self) -> float:
+    # the alerts pill is drawn over the bar's right end (upstream home.py), so the bar must stop before it
+    shown = self._alert_count_callback is not None and self._alert_count_callback() > 0
+    return self.rect.width - HOME_PADDING - (self._alerts_pill.rect.width + HOME_PADDING if shown else 0)

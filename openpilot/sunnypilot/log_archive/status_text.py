@@ -13,7 +13,7 @@ ui_state already parsed. `now` is ALWAYS the wall clock (time.time()), the clock
 import dataclasses
 import math
 
-from openpilot.sunnypilot.log_archive.rules import STALE_UI_S, Code, Phase, Reason
+from openpilot.sunnypilot.log_archive.rules import BENIGN_CODES, STALE_UI_S, STATE_VERSION, Code, Phase, Reason
 
 BANNER_S = 5              # the start banner (onroad top band)
 LINE_S = 6                # the completion and failure lines (onroad bottom band)
@@ -273,19 +273,90 @@ def row_value(state, now: float) -> str:
   return page_lines(state, now)[0]
 
 
-def pill_text(state, now: float) -> str | None:
-  """the offroad home pill: 'archive 3/14' while transferring, 'archived 14' while done is held (HOLD_S), else hidden"""
+PILL_DONE = "done"        # green: nothing left on the device to archive
+PILL_FAILED = "failed"    # red: the last try failed and segments are still waiting
+PILL_PENDING = "pending"  # white: transferring, or segments waiting for the next chance
+
+
+def _last_try_failed(state) -> bool:
+  """the error phase, a waiting state whose reason is a failed server check (not an aborted one: that is a stop by rule), or a
+  failed batch newer than the last batch that went through (last.error is never cleared: the two stamps decide)"""
+  if state["phase"] == Phase.ERROR:
+    return True
+  reason = state.get("reason")
+  if state["phase"] == Phase.WAITING and reason in _CODES and reason not in BENIGN_CODES:
+    return True
+  last = state.get("last")
+  if not isinstance(last, dict) or not last.get("error"):
+    return False
+  err, ok = last.get("error_ts"), last.get("ok_ts")
+  if not isinstance(err, (int, float)):
+    return False
+  return not isinstance(ok, (int, float)) or err > ok
+
+
+def pill_view(state, now: float) -> tuple[str | None, str | None]:
+  """The offroad home pill, (text, PILL_*): 'archive 3/14' while transferring (white); otherwise the segments still on the device,
+  'N to archive', white while they wait and red when the last try failed ('archive failed' in the error phase with none counted);
+  green 'archived' when nothing is left. Hidden when the watcher is not running, while it starts (no count yet), when the archive
+  is off / not set up (phase off), and for a state without a count to trust (never a green 'archived' by default)."""
   if is_stale(state, now):
-    return None
+    return None, None
   phase = state["phase"]
+  if phase == Phase.OFF or state.get("reason") == Reason.STARTING:
+    return None, None
+  block = state.get("pending")
+  if state.get("v") != STATE_VERSION or not isinstance(block, dict) or type(block.get("segments")) is not int:
+    return None, None
   if phase == Phase.TRANSFERRING:
     transfer = state.get("transfer")
     total = _int(transfer, "total")
     # n = the batch in flight; after the last batch it is total + 1 until done (stopped_text counts n - 1), so clamp like progress_text
-    return f"archive {min(max(1, _int(transfer, 'n')), max(total, 1))}/{total}"
+    return f"archive {min(max(1, _int(transfer, 'n')), max(total, 1))}/{total}", PILL_PENDING
   if phase == Phase.DONE:
-    return f"archived {_int(state.get('last'), 'segments')}"
-  return None
+    return "archived", PILL_DONE
+  pending = _int(block, "segments")
+  if _last_try_failed(state) and (pending or phase == Phase.ERROR):
+    return (f"{pending} to archive" if pending else "archive failed"), PILL_FAILED
+  if pending:
+    return f"{pending} to archive", PILL_PENDING
+  return "archived", PILL_DONE
+
+
+def pill_text(state, now: float) -> str | None:
+  return pill_view(state, now)[0]
+
+
+def pill_short(text: str | None) -> str | None:
+  """the pill's short form for a crowded status bar: the count alone ('406', '3/14'), 'failed', 'archived'"""
+  if not text:
+    return text
+  if text.endswith(" to archive"):
+    return text[:-len(" to archive")]
+  if text == "archive failed":
+    return "failed"
+  if text.startswith("archive "):
+    return text[len("archive "):]
+  return text
+
+
+class PillTracker:
+  """Keeps the pill red through the watcher's next server check: the probing state it publishes before each retry (every 10 s
+  while the server does not answer) carries no memory of the failed check, and would blink the pill white."""
+
+  def __init__(self):
+    self._red_seq: int | None = None
+
+  def update(self, state, now: float) -> tuple[str | None, str | None]:
+    text, kind = pill_view(state, now)
+    if text is None:
+      self._red_seq = None
+    elif state["phase"] == Phase.PROBING:
+      if kind == PILL_PENDING and self._red_seq is not None and state["seq"] == self._red_seq + 1:
+        kind = PILL_FAILED
+    else:
+      self._red_seq = state["seq"] if kind == PILL_FAILED else None
+    return text, kind
 
 
 # --- the onroad strip: phase-entered edge detection (2.4.5, 2.6) ---

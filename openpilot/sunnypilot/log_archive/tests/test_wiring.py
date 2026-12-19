@@ -440,7 +440,7 @@ class TestNoBlockingCalls(unittest.TestCase):
     for path in (PAGE, OVERLAY, HOME_PY):
       with self.subTest(path=os.path.basename(path)):
         src = _read(path)
-        self.assertNotRegex(src, r"(page_lines|row_value|pill_text|is_stale|\.update)\([^)]*rl\.get_time\(\)")
+        self.assertNotRegex(src, r"(page_lines|row_value|pill_text|pill_view|is_stale|\.update)\([^)]*rl\.get_time\(\)")
     self.assertIn("return time.time()  # noqa: TID251", _read(PAGE))
     self.assertIn("return time.time()  # noqa: TID251", _read(OVERLAY))
 
@@ -481,7 +481,27 @@ class TestHomePill(unittest.TestCase):
 
   def test_hook_sets_the_pill_state(self):
     hook = _method(_class(_tree(HOME_PY), "MiciHomeLayoutSP"), "_set_chestnut_visibility")
-    self.assertIn("self._archive_pill.set_state(pill_text(ui_state.log_archive_state, time.time()))", _src(hook))
+    src = _src(hook)
+    self.assertIn("text, kind = self._pill_tracker.update(ui_state.log_archive_state, time.time())", src)
+    self.assertIn("self._archive_pill.set_state(text, kind)", src)
+    # the short form only when the bar would pass its limit, and with the same colour
+    self.assertIn("if text and self._status_bar_right() > self._status_bar_limit():", src)
+    self.assertIn("self._archive_pill.set_state(pill_short(text), kind)", src)
+    self.assertLess(src.index("self._archive_pill.set_state(text, kind)"), src.index("self._status_bar_right()"))
+
+  def test_the_bar_limit_makes_room_for_the_alerts_pill_only_when_it_is_drawn(self):
+    cls = _class(_tree(HOME_PY), "MiciHomeLayoutSP")
+    limit = _src(_method(cls, "_status_bar_limit"))
+    self.assertIn("self._alert_count_callback() > 0", limit)
+    self.assertIn("self._alerts_pill.rect.width + HOME_PADDING if shown else 0", limit)
+    right = _src(_method(cls, "_status_bar_right"))
+    self.assertIn("[w for w in self._status_bar_layout.widgets if w.is_visible]", right)
+    self.assertIn("self._pill_tracker = PillTracker()", _src(_method(cls, "__init__")))
+
+  def test_overlay_pill_colours_and_kind(self):
+    cls = _class(_tree(OVERLAY), "ArchivePill")
+    self.assertIn("{PILL_DONE: _COLOR_READY, PILL_FAILED: _HOME_PILL_FAILED}.get(self._kind, _COLOR_TEXT)", _src(_method(cls, "_render")))
+    self.assertEqual(ast.unparse(_method(cls, "set_state").body[0]), "self._kind = kind")   # every call, not only on a new text
 
 
 class TestTrustAnswer(unittest.TestCase):

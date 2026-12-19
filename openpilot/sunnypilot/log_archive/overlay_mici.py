@@ -9,8 +9,10 @@ HL-FEAT(log-archive): what the log archive draws outside its settings page (plan
   BANNER_S, a progress line in the bottom band while transferring, a green completion line and ONE amber failure line for LINE_S.
   Nothing for waiting / off / paused / stopped (a stop by rule is not a failure), nothing while an alert is up (alerts own the
   screen), no banner in the first BANNER_SUPPRESS_S onroad (the startup rail owns the top band then). No sounds.
-- ArchivePill, the offroad home status bar (home.py, next to the eGPU pill): "archive 3/14" while transferring, "archived 14"
-  while done is held, hidden otherwise.
+- ArchivePill, the offroad home status bar (home.py, next to the eGPU pill): "archive 3/14" while transferring, "N to archive"
+  while segments wait (white) or after a failed try (red; "archive failed" with none counted), green "archived" when nothing is
+  left. Hidden when the archive is off, the watcher is not running or it has no count yet. home.py swaps in the short form
+  (status_text.pill_short) when the bar would run under the alerts pill.
 Every text and every edge comes from status_text.py (pure, tested); this file only reads ui_state.log_archive_state (parsed on
 the params thread) and draws. The clock handed to status_text is the WALL clock, the one the daemon stamps `ts` with.
 """
@@ -23,7 +25,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_rail import _BADGE_RESERVE, _COLOR_FAULT, _COLOR_READY, _STRIP_X0
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.log_archive.rules import Phase
-from openpilot.sunnypilot.log_archive.status_text import BANNER_SUPPRESS_S, StripTracker
+from openpilot.sunnypilot.log_archive.status_text import BANNER_SUPPRESS_S, PILL_DONE, PILL_FAILED, StripTracker
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -47,6 +49,7 @@ _HOME_PILL_H = 40
 _HOME_PILL_FONT = 26
 _HOME_PILL_PAD_X = 10
 _HOME_PILL_BG = rl.Color(255, 255, 255, 38)
+_HOME_PILL_FAILED = rl.Color(255, 66, 66, 255)   # the red of the hot eGPU temps (hud_renderer._TEMP_COLORS)
 
 
 def _wall() -> float:
@@ -143,15 +146,15 @@ class ArchivePill(Widget):
     self._font = gui_app.font(FontWeight.BOLD)
     self._text: str | None = None
     self._text_w = 0.0
-    self._done = False
+    self._kind: str | None = None
     self.set_enabled(False)
     self.set_state(None)
 
-  def set_state(self, text: str | None) -> None:
+  def set_state(self, text: str | None, kind: str | None = None) -> None:
+    self._kind = kind
     if text != self._text:
       self._text = text
       self._text_w = measure_text_cached(self._font, text, _HOME_PILL_FONT).x if text else 0.0
-      self._done = bool(text) and text.startswith("archived")
     self.set_visible(bool(text))
     w = self._text_w + 2 * _HOME_PILL_PAD_X if text else 0.0
     if w != self._rect.width or self._rect.height != _HOME_PILL_H:
@@ -162,5 +165,5 @@ class ArchivePill(Widget):
       return
     x, y = self._rect.x, self._rect.y
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, self._rect.width, _HOME_PILL_H), 0.4, 8, _HOME_PILL_BG)
-    color = _COLOR_READY if self._done else _COLOR_TEXT
+    color = {PILL_DONE: _COLOR_READY, PILL_FAILED: _HOME_PILL_FAILED}.get(self._kind, _COLOR_TEXT)
     rl.draw_text_ex(self._font, self._text, rl.Vector2(x + _HOME_PILL_PAD_X, y + (_HOME_PILL_H - _HOME_PILL_FONT) / 2), _HOME_PILL_FONT, 0, color)
