@@ -11,49 +11,34 @@ import raylib_nb as rl
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_SIZE
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import max_speed_badge as msb  # HL-FEAT(max-speed-badge)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.egpu_display import (GPU_AMBER_C, GPU_RED_C, MEM_AMBER_C, MEM_RED_C,  # HL-FEAT(egpu-quiet)
+                                                                        EgpuDisplay, EgpuView)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
-from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
+from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
-ThermalStatus = log.DeviceState.ThermalStatus
-
-# HL-FEAT(egpu-temp): GPU + CPU temp readout under the onroad GPU badge. The badge's
-# color keeps meaning STATE (green=active, amber=uncompiled/failed, grey=loading) — the
-# thermal zone is encoded in the temp TEXT color instead, so amber never becomes ambiguous
-# ("hot" vs "failed").
-# Layout (user-picked): a narrow right-aligned column under the badge — the GPU value first,
-# under the badge it belongs to, CPU beneath. The right blind-spot indicator occupies this corner from
-# rect.y+100 down (blind_spot_indicators.py BLIND_SPOT_Y_OFFSET) and renders AFTER the HUD,
-# and the second line's ink reaches past y+100, so the CPU line is skipped while that
-# indicator is showing — a whole number missing beats a half-covered one.
-# Zones — GPU: amber 85 (early warning), red 100 = the point where upstream's chestnut
-# status (system/hardware/chestnut/status.py) declares the card overheated and raises
-# Offroad_ChestnutOverheated, so the HUD color agrees with the device's own alerting. CPU: no thresholds of our own — color straight off
-# deviceState.thermalStatus, the verdict hardwared already publishes, so the number goes
-# amber/red exactly when the device itself begins throttling and engagement gets gated.
-# (Do NOT re-derive these from hardwared.THERMAL_BANDS: those min_temp values are the
-# step-DOWN exits of a hysteresis machine, not entry points — reading them as entry
-# thresholds paints red at 99C while thermalStatus is still ok and nothing is throttling.)
+# HL-FEAT(egpu-temp): the eGPU temperature line under the badge, "core° | memory°" (r89: no label, no CPU line). The badge's
+# colour keeps meaning STATE (green running, red broken, grey loading); the thermal zone is the colour of each NUMBER, white /
+# amber / red at the egpu_display thresholds (core 85 / 100, memory 90 / 95; the reds are upstream's GPU_TEMP_LIMIT and
+# MEMORY_TEMP_LIMIT, where status.py declares the card overheated). r89 HL-FEAT(egpu-quiet): the line only shows once a
+# temperature has reached amber this drive (egpu_display.py); the CPU line is gone (the comma's own thermal alerts cover it).
 _TEMP_FONT_SIZE = 20   # 26 (r45) -> 22 (r48) -> 18 (r49) -> 20 (r50): 18 was a hair too small
-_TEMP_LINE_H = 22  # line advance; the scaled 20px box is ~23px tall, digits ink ~15px
-_GPU_AMBER_C = 85
-_GPU_RED_C = 100
-# GDDR junction runs hotter than the hotspot by design: the Oct 15-18 trip plateaued at 84-86 degC on an 8 h day
-# with the card's own alert at 95, so amber/red sit just under that (HL-FEAT(egpu-temp) r48)
-_GPU_MEM_AMBER_C = 90
-_GPU_MEM_RED_C = 95
+_TEMP_WHITE = (255, 255, 255)
+_TEMP_COLORS = ((255, 255, 255), (255, 175, 3), (255, 66, 66))  # white / amber / red, EgpuDisplay.temp_level 0 / 1 / 2
+_NO_12V_TEXT = "no 12 V"
 
 # HL-FEAT(gpu-badge): the chestnut state used to be upstream's chestnut PNG, relocated to the
 # top band and held permanently (formerly egpu-icon-persist, r17-r31). It is now a rounded word
-# badge "GPU" in the same place, in the look Nick picked from a concept video on 2026-10-04:
-# grey and breathing while the big model loads, green once it runs on the card, amber when
-# uncompiled or failed. Same state source as before (ui_state.chestnut_state), same alert-band
-# rule, same anchor (right edge, DMoji centreline); the badge is ~30 px tall against the icon's
-# 37, so the temp lines under it sit ~4 px higher than before. Colours come from BADGE_STYLE in
+# badge "eGPU" in the same place, in the look Nick picked from a concept video:
+# grey and breathing while the big model loads, green once it runs on the card, red (r89; amber
+# before) when it is not up. r89 HL-FEAT(egpu-quiet): egpu_display.py decides whether it shows at
+# all (green for a minute after the big model comes up, then nothing unless hot or broken). Same
+# alert-band rule, same anchor (right edge, DMoji centreline). Colours come from BADGE_STYLE in
 # startup_phases.py as plain tuples: pyray's WHITE/BLACK are tuples without .r/.g/.b, and
 # touching them that way kills the UI process on the first onroad frame.
 _BADGE_FONT_SIZE = 22
@@ -80,9 +65,9 @@ def ball_lane_px() -> float:
 
 # HL-FEAT(bsm-hold): the blind-spot glyph holds BSM_HOLD_S after the radar's last report (why, and the numbers: blind_spot_hold.py).
 # [left, right] "glyph drawn this frame", written once per frame by BlindSpotIndicatorsSP.update() and read through
-# blind_spot_showing() by the two things that hide behind the right glyph: the CPU temp line below and the bottom-right long
-# indicator (long_indicator.py). One predicate, so glyph drawn <=> CPU line hidden <=> long indicator hidden by construction, and
-# both come back only once the glyph is fully gone (the long indicator used to read the raw carState flag and crossfaded back under
+# blind_spot_showing() by what hides behind the right glyph: the bottom-right long indicator (long_indicator.py; the CPU temp
+# line that also did is gone in r89). One predicate, so glyph drawn <=> long indicator hidden by construction, and
+# it comes back only once the glyph is fully gone (the long indicator used to read the raw carState flag and crossfaded back under
 # the still-fading glyph). Fresh in the frame by draw order: augmented_road_view renders the HUD, whose update writes this, before
 # the left-panel items; the same hand-over as set_navigation_layout() / ball_lane_px() above.
 _blind_spot_showing = [False, False]
@@ -171,6 +156,10 @@ class HudRendererSP(HudRenderer):
     self._sp_engaged: bool = False
     self._badge_h = 0.0  # HL-FEAT(gpu-badge): set when drawn; the temps hang off its bottom edge
     self._turn_intent = TurnIntentSP()  # HL-FEAT(lane-change-arrow)
+    self._egpu = EgpuDisplay()  # HL-FEAT(egpu-quiet): when the eGPU corner shows anything
+    self._egpu_view = EgpuView()
+    self._was_started = False
+    self._max_speed_text: str | None = None  # HL-FEAT(max-speed-badge)
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -180,6 +169,25 @@ class HudRendererSP(HudRenderer):
     if sp_engaged != self._sp_engaged:
       self._chestnut_fade_time = rl.get_time() if sp_engaged else 0
     self._sp_engaged = sp_engaged
+
+    sm = ui_state.sm
+    # HL-FEAT(max-speed-badge): ACC main off = no box, armed = dash, engaged = the max speed (upstream's engaged test)
+    car_state = sm['carState']
+    self._max_speed_text = (msb.max_speed_text(car_state.cruiseState.available, sm['selfdriveState'].enabled,
+                                               car_state.vCruiseCluster, ui_state.is_metric)
+                            if ui_state.received_since_started("carState") else None)
+
+    # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict and the green minute
+    started = ui_state.started
+    if started and not self._was_started:
+      self._egpu.reset()
+    self._was_started = started
+    if started:
+      cs, alive = sm['chestnutState'], sm.alive['chestnutState']
+      self._egpu_view = self._egpu.update(ui_state.chestnut_state.value, time.monotonic(), alive and cs.tempC > 0, cs.tempC,
+                                          cs.memoryTempC, alive and sm.valid['chestnutState'], cs.supplyFault, cs.supplyVoltage)
+    else:
+      self._egpu_view = EgpuView()
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     super().render_steering_wheel(rect)
@@ -199,12 +207,13 @@ class HudRendererSP(HudRenderer):
       return
     if not ui_state.received_since_started('selfdriveState'):  # r71: start frame is private upstream (#39382)
       return
-    style = BADGE_STYLE.get(ui_state.chestnut_state.value)
-    if style is None:            # DISCONNECTED / READY: nothing to show, like the icon before
+    view = self._egpu_view  # HL-FEAT(egpu-quiet): egpu_display.py decides; None = the corner stays empty
+    style = BADGE_STYLE.get(view.style) if view.style is not None else None
+    if style is None or view.alpha <= 0.0:
       return
     (bg_r, bg_g, bg_b), (fg_r, fg_g, fg_b), breathe = style
     opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0)) if breathe else 1.0
-    a = int(255 * opacity)
+    a = int(255 * opacity * view.alpha)
 
     text = "eGPU"  # r49: Nick wants the badge and the temp line to say eGPU
     size = measure_text_cached(self._font_bold, text, _BADGE_FONT_SIZE)
@@ -216,78 +225,60 @@ class HudRendererSP(HudRenderer):
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, badge_w, badge_h), 0.45, 8, rl.Color(bg_r, bg_g, bg_b, a))
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(x + _BADGE_PAD_X, y + _BADGE_PAD_Y), _BADGE_FONT_SIZE, 0,
                     rl.Color(fg_r, fg_g, fg_b, a))
-    self._draw_temps(rect)
+    self._draw_temps(rect, view.line)
 
-  def _draw_temps(self, rect: rl.Rectangle) -> None:
-    # HL-FEAT(egpu-temp): GPU metrics only flow while the big model is actually running on
-    # the card (modeld gates the SMU read on that), so gate on ACTIVE + a live publisher +
-    # a real reading; tempC is 0 until the first SMU refresh. CPU rides the same gate so the
-    # corner stays empty with no dock — deliberate, since the readout belongs to the badge.
-    if ui_state.chestnut_state != ChestnutState.ACTIVE or not ui_state.sm.alive['chestnutState']:
-      return
-    gpu_temp = ui_state.sm['chestnutState'].tempC
-    if gpu_temp <= 0:
-      return
-
-    # badge bottom edge is its centerline (rect.y+40) plus half its height; both lines
-    # right-aligned on the badge's right edge. "GPU" stays on the line even under the badge so the
-    # number says what it is (road test 2026-10-05: a bare "56°" read as unlabelled).
-    right = rect.x + rect.width - ball_lane_px() - 10  # r71: clear of the confidence ball's lane, like the badge
+  def _draw_temps(self, rect: rl.Rectangle, line: str | None) -> None:
+    """HL-FEAT(egpu-temp) + HL-FEAT(egpu-quiet): the one line under the badge, right-aligned on its right edge (clear of the
+    confidence ball's lane): "no 12 V" in red, or "core° | memory°" (the current reading while the card reports, else the last
+    one it sent), each number coloured by its own zone. Nothing for line None."""
+    right = rect.x + rect.width - ball_lane_px() - 10
     y = rect.y + 40 + self._badge_h / 2 + 4
-    gpu_color = self._temp_color(gpu_temp >= _GPU_AMBER_C, gpu_temp >= _GPU_RED_C)
-    # r48: core on the left, memory on the right, "GPU 75° | 84°"; memory is 0 until its first SMU refresh
-    mem_temp = ui_state.sm['chestnutState'].memoryTempC
-    if mem_temp > 0:
-      mem_color = self._temp_color(mem_temp >= _GPU_MEM_AMBER_C, mem_temp >= _GPU_MEM_RED_C)
-      self._draw_temp_pair(right, y, "eGPU", gpu_temp, gpu_color, mem_temp, mem_color)
-    else:
-      self._draw_temp(right, y, "eGPU", gpu_temp, gpu_color)
-
-    # hottest core, colored by the device's own verdict (see the zone note at the top).
-    # HL-FEAT(bsm-hold): skipped while the right blind-spot glyph is drawn, through the HUD's own predicate (the held filter, toggle
-    # included) that the long indicator shares; before r80 this read upstream's filter by name through getattr.
-    if not ui_state.sm.alive['deviceState']:
+    if line == "no12v":
+      r, g, b = _TEMP_COLORS[2]
+      w = measure_text_cached(self._font_semi_bold, _NO_12V_TEXT, _TEMP_FONT_SIZE).x
+      rl.draw_text_ex(self._font_semi_bold, _NO_12V_TEXT, rl.Vector2(right - w, y), _TEMP_FONT_SIZE, 0, rl.Color(r, g, b, 230))
       return
-    if blind_spot_showing(right=True):
+    if line != "temps" or self._egpu.core_c <= 0:
       return
-    cpu_temp = max(ui_state.sm['deviceState'].cpuTempC, default=0.0)
-    if cpu_temp > 0:
-      status = ui_state.sm['deviceState'].thermalStatus
-      cpu_color = self._temp_color(status == ThermalStatus.overheated, status == ThermalStatus.critical)
-      self._draw_temp(right, y + _TEMP_LINE_H, "CPU", cpu_temp, cpu_color)
-
-  def _temp_color(self, hot: bool, critical: bool) -> rl.Color:
-    if critical:
-      return rl.Color(255, 66, 66, 230)
-    return rl.Color(255, 175, 3, 230) if hot else rl.Color(255, 255, 255, 230)
-
-  def _draw_temp_pair(self, right_x: float, y: float, label: str, left: float, left_color: rl.Color,
-                      right: float, right_color: rl.Color) -> float:
-    """HL-FEAT(egpu-temp): draw '<label> L° | R°' right-aligned at right_x (core left, memory right); returns its left edge."""
-    font, size = self._font_semi_bold, _TEMP_FONT_SIZE
-    pieces = [(f"{label} ", None), (f"{round(left)}°", left_color), (" | ", None), (f"{round(right)}°", right_color)]
-    widths = [measure_text_cached(font, t, size).x for t, _ in pieces]
-    x = right_x - sum(widths)
-    cx = x
+    core, mem = self._egpu.core_c, self._egpu.mem_c
+    pieces = [(f"{round(core)}°", _TEMP_COLORS[EgpuDisplay.temp_level(core, GPU_AMBER_C, GPU_RED_C)])]
+    if mem > 0:  # memory is 0 until its first SMU refresh
+      pieces += [(" | ", None), (f"{round(mem)}°", _TEMP_COLORS[EgpuDisplay.temp_level(mem, MEM_AMBER_C, MEM_RED_C)])]
+    widths = [measure_text_cached(self._font_semi_bold, t, _TEMP_FONT_SIZE).x for t, _ in pieces]
+    cx = right - sum(widths)
     for (text, color), w in zip(pieces, widths, strict=True):
-      # label and separator stay dim so the eye lands on the numbers; each value carries its own thermal color
-      rl.draw_text_ex(font, text, rl.Vector2(cx, y), size, 0, color if color is not None else rl.Color(255, 255, 255, 190))
+      # the separator stays dim so the eye lands on the numbers
+      r, g, b, al = (*color, 230) if color is not None else (*_TEMP_WHITE, 190)
+      rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(cx, y), _TEMP_FONT_SIZE, 0, rl.Color(r, g, b, al))
       cx += w
-    return x
 
-  def _draw_temp(self, right_x: float, y: float, label: str, temp: float, color: rl.Color) -> float:
-    """HL-FEAT(egpu-temp): draw '<label> NN°' right-aligned at right_x; returns its left edge."""
-    label_text, value_text = (f"{label} " if label else ""), f"{round(temp)}°"
-    label_w = measure_text_cached(self._font_semi_bold, label_text, _TEMP_FONT_SIZE).x if label_text else 0.0
-    value_w = measure_text_cached(self._font_semi_bold, value_text, _TEMP_FONT_SIZE).x
-    x = right_x - (label_w + value_w)
-    # label stays dim so the eye lands on the numbers; only the value carries the thermal color
-    if label_text:
-      rl.draw_text_ex(self._font_semi_bold, label_text, rl.Vector2(x, y), _TEMP_FONT_SIZE, 0,
-                      rl.Color(255, 255, 255, 190))
-    rl.draw_text_ex(self._font_semi_bold, value_text, rl.Vector2(x + label_w, y), _TEMP_FONT_SIZE, 0, color)
-    return x
+  def _draw_set_speed(self, rect: rl.Rectangle) -> None:
+    """HL-FEAT(max-speed-badge): upstream's 2.5 s MAX pop-up is replaced by the always-on box (_draw_max_speed). A no-op keeps
+    _set_speed_alpha at 0, so drawing_top_icons() stays False and the driver face is never hidden for it. Safe only while
+    PERSONALITY_POPUP is False (the same box would carry the following-distance pop-up); test_max_speed_badge pins that."""
+    return
+
+  def _draw_max_speed(self, rect: rl.Rectangle) -> None:
+    """HL-FEAT(max-speed-badge): the always-on box on the left edge, "MAX" over the number (or a dash while armed); hidden with
+    ACC main off and while an alert owns the screen, like upstream's box."""
+    text = self._max_speed_text
+    if text is None or not self._can_draw_top_icons:
+      return
+    x, y, w, h = rect.x + msb.X, rect.y + msb.Y, msb.W, msb.H
+    armed = text == msb.DASH
+    box = rl.Rectangle(x, y, w, h)
+    roundness = 2 * msb.RADIUS / min(w, h)
+    rl.draw_rectangle_rounded(box, roundness, 10, rl.Color(0, 0, 0, 110 if armed else 150))
+    rl.draw_rectangle_rounded_lines_ex(box, roundness, 10, 2, rl.Color(255, 255, 255, 45 if armed else 70))
+    label_a, number_a = (110, 120) if armed else (170, 255)
+    cx = x + w / 2
+    lw = measure_text_cached(self._font_semi_bold, "MAX", msb.LABEL_SIZE).x
+    rl.draw_text_ex(self._font_semi_bold, "MAX", rl.Vector2(cx - lw / 2, y + 9), msb.LABEL_SIZE, 0, rl.Color(255, 255, 255, label_a))
+    nsize = measure_text_cached(self._font_bold, text, msb.NUMBER_SIZE)
+    rl.draw_text_ex(self._font_bold, text, rl.Vector2(cx - nsize.x / 2, y + 50 - nsize.y / 2), msb.NUMBER_SIZE, 0,
+                    rl.Color(255, 255, 255, number_a))
 
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
+    self._draw_max_speed(rect)  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
     self.blind_spot_indicators.render(rect)

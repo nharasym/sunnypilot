@@ -92,11 +92,13 @@ BALL_LANE_PX = 42
 # GPU badge look per ui_state.ChestnutState value, kept here (pure) so it is testable and never
 # touches pyray's colour constants, which are plain tuples in this raylib and have no .r/.g/.b
 # (that exact mistake would kill the UI process on the first onroad frame). (bg rgb, fg rgb, breathe)
+# HL-FEAT(egpu-quiet) r89: the two bad states are RED with white text (Nick: "eGPU broken should be red"; amber before).
+# The onroad badge only; the home pill (HOME_BADGE_STYLE) and the startup strip keep their own colours.
 BADGE_STYLE: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], bool]] = {
   "loading": ((72, 72, 72), (255, 255, 255), True),
   "active": ((0, 255, 38), (0, 0, 0), False),
-  "uncompiled": ((255, 175, 3), (0, 0, 0), False),
-  "failed": ((255, 175, 3), (0, 0, 0), False),
+  "uncompiled": ((228, 42, 42), (255, 255, 255), False),
+  "failed": ((228, 42, 42), (255, 255, 255), False),
 }
 
 # r51: the home/boot screen's eGPU status, drawn in place of upstream's three chestnut PNGs

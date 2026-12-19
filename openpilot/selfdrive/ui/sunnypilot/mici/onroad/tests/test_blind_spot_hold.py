@@ -239,10 +239,12 @@ class TestSourceContracts(unittest.TestCase):
     self.assertIn("_blind_spot_showing[1]", targets)
     self.assertIn("time.monotonic()", ast.unparse(update))  # the hold's clock; ruff bans time.time
 
-  def test_cpu_line_hides_behind_the_predicate(self):
-    gates = _predicate_gates(_method(_class(self.hud, "HudRendererSP"), "_draw_temps"))
-    self.assertEqual(1, len(gates))
-    self.assertIsInstance(gates[0].body[0], ast.Return)
+  def test_cpu_line_is_gone(self):
+    # r89 HL-FEAT(egpu-quiet): the CPU temp line that used to hide behind the right glyph was removed; the eGPU line never sat there
+    temps = _method(_class(self.hud, "HudRendererSP"), "_draw_temps")
+    self.assertEqual([], _predicate_gates(temps))
+    self.assertNotIn("cpuTempC", ast.unparse(temps))
+    self.assertNotIn('"CPU"', ast.unparse(temps))
 
   def test_long_indicator_hides_behind_the_predicate(self):
     imports = [n for n in self.long.body if isinstance(n, ast.ImportFrom) and n.module == "openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer"]
