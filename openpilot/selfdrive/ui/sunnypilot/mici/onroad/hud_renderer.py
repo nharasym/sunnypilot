@@ -158,7 +158,7 @@ class HudRendererSP(HudRenderer):
     self._turn_intent = TurnIntentSP()  # HL-FEAT(lane-change-arrow)
     self._egpu = EgpuDisplay()  # HL-FEAT(egpu-quiet): when the eGPU corner shows anything
     self._egpu_view = EgpuView()
-    self._was_started = False
+    self._egpu_start: float | None = None  # ui_state.started_time of the start the display was last reset for
     self._max_speed_text: str | None = None  # HL-FEAT(max-speed-badge)
 
   def _update_state(self) -> None:
@@ -177,12 +177,13 @@ class HudRendererSP(HudRenderer):
                                                car_state.vCruiseCluster, ui_state.is_metric)
                             if ui_state.received_since_started("carState") else None)
 
-    # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict and the green minute
-    started = ui_state.started
-    if started and not self._was_started:
+    # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict and the green minute. Keyed on
+    # ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only updates while the
+    # driving screen is drawn, so it can miss the offroad frames between two drives.
+    if ui_state.started and ui_state.started_time != self._egpu_start:
       self._egpu.reset()
-    self._was_started = started
-    if started:
+      self._egpu_start = ui_state.started_time
+    if ui_state.started:
       cs, alive = sm['chestnutState'], sm.alive['chestnutState']
       self._egpu_view = self._egpu.update(ui_state.chestnut_state.value, time.monotonic(), alive and cs.tempC > 0, cs.tempC,
                                           cs.memoryTempC, alive and sm.valid['chestnutState'], cs.supplyFault, cs.supplyVoltage)
