@@ -182,8 +182,17 @@ class TestWiring(unittest.TestCase):
     self.fail(name)
 
   def test_reset_on_every_start(self):
+    # keyed on upstream's per-start stamp: the HUD is not drawn offroad, so a started edge seen in the HUD can be missed
     upd = self._method("_update_state")
-    self.assertIn("if started and not self._was_started:\n      self._egpu.reset()", upd)
+    self.assertIn("if ui_state.started and ui_state.started_time != self._egpu_start:\n      self._egpu.reset()", upd)
+    self.assertIn("self._egpu.reset()\n      self._egpu_start = ui_state.started_time", upd)
+    self.assertNotIn("_was_started", self.hud)
+
+  def test_upstream_stamps_every_start(self):
+    src = _read(UI_STATE)
+    self.assertIn("self.started_time = time.monotonic()", src)
+    i = src.index("self.started_time = time.monotonic()")
+    self.assertIn("if self.started:", src[i - 200:i])
 
   def test_supply_trusted_only_alive_and_valid(self):
     upd = self._method("_update_state")
