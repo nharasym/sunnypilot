@@ -499,6 +499,139 @@ class TestStatusText(unittest.TestCase):
     s.update(kw)
     return s
 
+  def _pill(self, phase, pending=192, **kw):
+    s = self._s(phase, 9, **kw)
+    s["pending"] = {"segments": pending, "bytes": 0, "deleted_before_archive": 0}
+    return status_text.pill_view(s, WALL)
+
+  def test_pill_shows_progress_in_white_while_transferring(self):
+    self.assertEqual(self._pill("transferring"), ("archive 3/14", status_text.PILL_PENDING))
+
+  def test_pill_counts_what_is_left_in_white_while_it_waits(self):
+    for phase, reason in (("waiting", Reason.DRIVING), ("waiting", Reason.WIFI_NOT_CHOSEN), ("probing", None),
+                          ("paused", Reason.DEVICE_HOT), ("stopped", Reason.CAR_MOVING)):
+      self.assertEqual(self._pill(phase, reason=reason), ("192 to archive", status_text.PILL_PENDING), (phase, reason))
+
+  def test_pill_is_green_when_nothing_is_left(self):
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.NOTHING_PENDING), ("archived", status_text.PILL_DONE))
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.DRIVING), ("archived", status_text.PILL_DONE))
+    self.assertEqual(self._pill("done", 0), ("archived", status_text.PILL_DONE))
+
+  def test_pill_is_red_while_a_batch_failure_is_held(self):
+    self.assertEqual(self._pill("error", reason=Code.NOT_WRITABLE), ("192 to archive", status_text.PILL_FAILED))
+    self.assertEqual(self._pill("error", 0, reason=Code.OTHER), ("archive failed", status_text.PILL_FAILED))
+
+  def test_pill_is_red_while_the_server_check_fails(self):
+    for code in (Code.UNREACHABLE, Code.AUTH_FAILED, Code.HOST_KEY_CHANGED):
+      self.assertEqual(self._pill("waiting", reason=code), ("192 to archive", status_text.PILL_FAILED), code)
+
+  def test_pill_stays_red_after_a_failed_batch_until_a_session_finishes(self):
+    failed = {"ok_ts": WALL - 7200, "segments": 14, "bytes": 1, "error": Code.NOT_WRITABLE, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=failed), ("192 to archive", status_text.PILL_FAILED))
+    never_ok = dict(failed, ok_ts=None)
+    self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=never_ok)[1], status_text.PILL_FAILED)
+    healed = dict(failed, ok_ts=WALL - 10)
+    self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=healed), ("192 to archive", status_text.PILL_PENDING))
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.NOTHING_PENDING, last=healed), ("archived", status_text.PILL_DONE))
+
+  def test_pill_shows_progress_not_red_while_a_retry_transfers(self):
+    failed = {"ok_ts": None, "segments": 0, "bytes": 0, "error": Code.UNREACHABLE, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("transferring", last=failed), ("archive 3/14", status_text.PILL_PENDING))
+
+  def test_pill_is_hidden_when_off_or_the_watcher_is_not_running(self):
+    self.assertEqual(self._pill("off", reason=Reason.SWITCH_OFF), (None, None))
+    self.assertEqual(self._pill("off", reason=Reason.NO_DESTINATION), (None, None))
+    stale = self._s("waiting", 9, reason=Reason.DRIVING)
+    self.assertEqual(status_text.pill_view(stale, WALL + rules.STALE_UI_S + 1), (None, None))
+    self.assertEqual(status_text.pill_view(None, WALL), (None, None))
+
+  def test_pill_kinds_are_three_different_values(self):
+    self.assertEqual((status_text.PILL_DONE, status_text.PILL_FAILED, status_text.PILL_PENDING), ("done", "failed", "pending"))
+
+  def test_pill_is_hidden_for_every_off_reason(self):
+    for reason in (Reason.SWITCH_OFF, Reason.BINARIES_MISSING, Reason.NO_KEY, Reason.NO_DESTINATION, Reason.DESTINATION_INVALID,
+                   Reason.NO_NETWORK, Reason.NOT_TRUSTED):
+      self.assertEqual(self._pill("off", reason=reason), (None, None), reason)
+
+  def test_pill_is_hidden_while_the_watcher_starts(self):
+    # no rules pass yet: the count is still 0 with segments on the disk, so neither green nor red
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.STARTING), (None, None))
+    failed = {"ok_ts": None, "segments": 0, "bytes": 0, "error": Code.OTHER, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.STARTING, last=failed), (None, None))
+
+  def test_pill_is_hidden_without_a_count_to_trust(self):
+    s = self._s("waiting", 9, reason=Reason.DRIVING)
+    self.assertEqual(status_text.pill_view(dict(s, v=2), WALL), (None, None))
+    self.assertEqual(status_text.pill_view(dict(s, pending=None), WALL), (None, None))
+    self.assertEqual(status_text.pill_view(dict(s, pending={"segments": "3"}), WALL), (None, None))
+    self.assertEqual(status_text.pill_view(dict(s, pending={"segments": True}), WALL), (None, None))
+    self.assertEqual(status_text.pill_view(dict(s, pending={}), WALL), (None, None))
+
+  def test_pill_counts_a_single_segment(self):
+    self.assertEqual(self._pill("waiting", 1, reason=Reason.DRIVING), ("1 to archive", status_text.PILL_PENDING))
+    self.assertEqual(self._pill("error", 1, reason=Code.OTHER), ("1 to archive", status_text.PILL_FAILED))
+
+  def test_pill_progress_is_clamped(self):
+    self.assertEqual(self._pill("transferring", transfer={"n": 0, "total": 14})[0], "archive 1/14")
+    self.assertEqual(self._pill("transferring", transfer={"n": 15, "total": 14})[0], "archive 14/14")
+    self.assertEqual(self._pill("transferring", transfer={"n": 1, "total": 0})[0], "archive 1/0")
+    self.assertEqual(self._pill("transferring", transfer=None)[0], "archive 1/0")
+
+  def test_pill_failure_stamp_edges(self):
+    tie = {"ok_ts": WALL - 60, "segments": 14, "bytes": 1, "error": Code.OTHER, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=tie)[1], status_text.PILL_PENDING)
+    no_error = {"ok_ts": None, "segments": 0, "bytes": 0, "error": None, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=no_error)[1], status_text.PILL_PENDING)
+
+  def test_pill_done_hold_is_green_even_after_an_older_failure(self):
+    failed = {"ok_ts": WALL - 7200, "segments": 14, "bytes": 1, "error": Code.NOT_WRITABLE, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("done", 0, last=failed), ("archived", status_text.PILL_DONE))
+
+  def test_pill_a_code_reason_outside_waiting_is_not_a_failure(self):
+    self.assertEqual(self._pill("stopped", reason=Code.UNREACHABLE)[1], status_text.PILL_PENDING)
+
+  def test_pill_an_aborted_server_check_is_not_a_failure(self):
+    self.assertEqual(self._pill("waiting", reason=Code.ABORTED), ("192 to archive", status_text.PILL_PENDING))
+    self.assertEqual(self._pill("waiting", reason=Code.SOURCE_VANISHED), ("192 to archive", status_text.PILL_PENDING))
+
+  def test_pill_an_old_failure_with_nothing_left_is_green(self):
+    failed = {"ok_ts": WALL - 7200, "segments": 14, "bytes": 1, "error": Code.NOT_WRITABLE, "error_ts": WALL - 60}
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.NOTHING_PENDING, last=failed), ("archived", status_text.PILL_DONE))
+    self.assertEqual(self._pill("waiting", 0, reason=Reason.DRIVING, last=failed), ("archived", status_text.PILL_DONE))
+
+  def test_pill_short_form(self):
+    self.assertEqual(status_text.pill_short("406 to archive"), "406")
+    self.assertEqual(status_text.pill_short("archive 170/576"), "170/576")
+    self.assertEqual(status_text.pill_short("archive failed"), "failed")
+    self.assertEqual(status_text.pill_short("archived"), "archived")
+    self.assertIsNone(status_text.pill_short(None))
+
+  def test_pill_stays_red_through_the_next_server_check(self):
+    t = status_text.PillTracker()
+    red = self._s("waiting", 4, reason=Code.UNREACHABLE)
+    self.assertEqual(t.update(red, WALL), ("192 to archive", status_text.PILL_FAILED))
+    self.assertEqual(t.update(self._s("probing", 5), WALL), ("192 to archive", status_text.PILL_FAILED))
+    self.assertEqual(t.update(self._s("probing", 5), WALL), ("192 to archive", status_text.PILL_FAILED))
+    self.assertEqual(t.update(self._s("waiting", 6, reason=Code.UNREACHABLE), WALL)[1], status_text.PILL_FAILED)
+    self.assertEqual(t.update(self._s("probing", 7), WALL)[1], status_text.PILL_FAILED)
+    self.assertEqual(t.update(self._s("transferring", 8), WALL), ("archive 3/14", status_text.PILL_PENDING))
+
+  def test_pill_a_server_check_that_follows_no_failure_is_white(self):
+    t = status_text.PillTracker()
+    self.assertEqual(t.update(self._s("waiting", 4, reason=Reason.SETTLING), WALL)[1], status_text.PILL_PENDING)
+    self.assertEqual(t.update(self._s("probing", 5), WALL)[1], status_text.PILL_PENDING)
+    # a red state that was not the one right before this check does not carry over
+    self.assertEqual(t.update(self._s("waiting", 6, reason=Code.UNREACHABLE), WALL)[1], status_text.PILL_FAILED)
+    self.assertEqual(t.update(self._s("probing", 9), WALL)[1], status_text.PILL_PENDING)
+    # and a hidden pill forgets it
+    self.assertEqual(t.update(self._s("waiting", 10, reason=Code.UNREACHABLE), WALL)[1], status_text.PILL_FAILED)
+    self.assertEqual(t.update(self._s("off", 11, reason=Reason.SWITCH_OFF), WALL), (None, None))
+    self.assertEqual(t.update(self._s("probing", 12), WALL)[1], status_text.PILL_PENDING)
+
+  def test_pill_survives_a_broken_last_block(self):
+    for last in (None, "x", {"error": Code.OTHER}, {"error": Code.OTHER, "error_ts": "soon", "ok_ts": None}):
+      self.assertEqual(self._pill("waiting", reason=Reason.DRIVING, last=last), ("192 to archive", status_text.PILL_PENDING), last)
+
   def test_entered_transferring_banner_once(self):
     t = status_text.StripTracker()
     self.assertEqual(t.update(self._s("probing", 1), WALL), status_text.EMPTY_VIEW)
@@ -563,8 +696,8 @@ class TestStatusText(unittest.TestCase):
     s["pending"]["deleted_before_archive"] = 3
     self.assertTrue(status_text.summary_line(s, WALL).endswith("; 3 segments deleted before archiving"))
     self.assertEqual(status_text.pill_text(self._s("transferring", 2), WALL), "archive 3/14")
-    self.assertEqual(status_text.pill_text(self._s("done", 3), WALL), "archived 14")
-    self.assertIsNone(status_text.pill_text(s, WALL))
+    self.assertEqual(status_text.pill_text(self._s("done", 3), WALL), "archived")
+    self.assertEqual(status_text.pill_text(s, WALL), "192 to archive")
     stopped = self._s("stopped", 5, reason=Reason.CAR_MOVING)
     self.assertEqual(status_text.page_lines(stopped, WALL)[0], "stopped: car moving, 2 of 14 done; resumes when parked")
     self.assertEqual(status_text.wrap_key_line("x" * 100), ["x" * 25] * 4)
