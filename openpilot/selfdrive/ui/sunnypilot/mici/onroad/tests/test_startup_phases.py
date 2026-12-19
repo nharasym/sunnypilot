@@ -235,7 +235,8 @@ class TestBadgeStyle(unittest.TestCase):
     for bg, fg, breathe in BADGE_STYLE.values():
       assert all(0 <= c <= 255 for c in bg + fg) and isinstance(breathe, bool)
     assert BADGE_STYLE["loading"][2] and not BADGE_STYLE["active"][2]
-    assert BADGE_STYLE["uncompiled"][0] == BADGE_STYLE["failed"][0]    # one amber for both bad states
+    assert BADGE_STYLE["uncompiled"][0] == BADGE_STYLE["failed"][0]    # one colour for both bad states
+    assert BADGE_STYLE["failed"][0] == (228, 42, 42) and BADGE_STYLE["failed"][1] == (255, 255, 255)  # r89 egpu-quiet: red, white text
 
 
 class TestReadyNamesTheModels(unittest.TestCase):
