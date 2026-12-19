@@ -37,7 +37,7 @@ CHECKLIST_TRANSFER = " ".join([
 ])
 CHECKLIST_PROBE = " ".join([
   "rsync -rt --sparse -z --skip-compress=zst/ts --partial --partial-dir=.rsync-partial --timeout=30 --ignore-times",
-  "-e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/hihy/log_archive/archive_index.jsonl 'comma-archive@<SERVER_IP>:/archive_index.jsonl'",
+  "-e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/hihy/log_archive/archive_index.jsonl 'comma-archive@<SERVER_IP>:/'",
 ])
 CHECKLIST_OVERRIDES = {"key": "/tmp/archtest", "known_hosts": "/tmp/archtest_kh", "root": "/tmp/archroot/", "batch": "/tmp/archtest_batch.txt",
                        "index": "/tmp/archroot/hihy/log_archive/archive_index.jsonl"}
@@ -109,7 +109,8 @@ class TestArgv(unittest.TestCase):
     probe, transfer = T.probe_argv(cfg), T.transfer_argv(cfg, "/dev/shm/x/batch.txt")
     self.assertIn("--ignore-times", probe)
     self.assertFalse(any(a.startswith("--files-from") for a in probe))
-    self.assertEqual(probe[-2:], ["/data/hihy/log_archive/archive_index.jsonl", "comma-archive@192.168.2.50:/archive_index.jsonl"])
+    # the destination is the FOLDER: a hardened rrsync cannot replace an existing destination FILE
+    self.assertEqual(probe[-2:], ["/data/hihy/log_archive/archive_index.jsonl", "comma-archive@192.168.2.50:/"])
     self.assertEqual(probe[probe.index("-e") + 1], transfer[transfer.index("-e") + 1])
     without = [a for a in probe if a != "--ignore-times"]
     self.assertEqual(without[:8], transfer[:8])
@@ -120,6 +121,23 @@ class TestArgv(unittest.TestCase):
       with self.subTest(path=path):
         self.assertEqual(T.remote_spec(_cfg(user="u", host="h", path=path), T.INDEX_NAME), want)
     self.assertEqual(T.remote_spec(_cfg(user="u", host="h", path="/in")), "u@h:/in")
+
+  def test_probe_destination_is_the_folder_never_the_index_file(self):
+    self.assertEqual(T.remote_dir_spec(_cfg(user="u", host="h", path="/")), "u@h:/")
+    self.assertEqual(T.remote_dir_spec(_cfg(user="u", host="h", path="/inbox")), "u@h:/inbox/")
+    self.assertEqual(T.remote_dir_spec(_cfg(user="u", host="h", path="/inbox/")), "u@h:/inbox/")
+    self.assertEqual(T.remote_dir_spec(_cfg(user="u", host="h", path="")), "u@h:")
+    self.assertEqual(T.probe_argv(_cfg(user="u", host="h", path="/redhihy"))[-1], "u@h:/redhihy/")
+    self.assertNotIn(T.INDEX_NAME, T.probe_argv(_cfg(path="/redhihy"))[-1])
+
+  def test_probe_refuses_an_index_with_another_name(self):
+    # the folder destination keeps the source's file name, so the source must be the index itself
+    with self.assertRaises(ValueError):
+      T.probe_argv(_cfg(index="/data/hihy/log_archive/other.jsonl"))
+    with self.assertRaises(ValueError):
+      T.probe_argv(_cfg(index="/data/hihy/log_archive/old_archive_index.jsonl"))
+    with self.assertRaises(ValueError):
+      T.probe_argv(_cfg(index="/data/hihy/archive_index.jsonl/other.jsonl"))
 
   def test_forbidden_flags_absent(self):
     for argv in (T.transfer_argv(_cfg(), "/dev/shm/b.txt"), T.probe_argv(_cfg())):
