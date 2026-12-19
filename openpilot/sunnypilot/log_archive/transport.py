@@ -120,7 +120,8 @@ def ssh_command(cfg: TransportConfig) -> str:
 
 
 def remote_spec(cfg: TransportConfig, name: str = "") -> str:
-  """user@host:path, or user@host:path/<name> for the probe's single file."""
+  """user@host:path. The user@host:path/<name> form is no longer used by the product and must not be an rsync destination:
+  the probe targets the folder (remote_dir_spec says why)."""
   user = _check(_SAFE_USER, cfg.user, "user")
   host = _check(_SAFE_HOST, cfg.host, "host")
   if not isinstance(cfg.path, str) or any(c.isspace() for c in cfg.path) or "'" in cfg.path or '"' in cfg.path:
@@ -129,6 +130,15 @@ def remote_spec(cfg: TransportConfig, name: str = "") -> str:
   if name:
     path = (path.rstrip("/") + "/" + name) if path else name
   return f"{user}@{host}:{path}"
+
+
+def remote_dir_spec(cfg: TransportConfig) -> str:
+  """user@host:path/ : the destination FOLDER, for the probe's single file. The file's own remote path must not be the
+  destination: a hardened rrsync (rsync 3.5) pins an existing destination file to its inode (/proc/self/fd/N), which rsync can
+  then not replace ("could not make way for new regular file"), so every push after the first one failed. A folder destination
+  is pinned as a folder and the file inside it is replaced as in a segment transfer."""
+  spec = remote_spec(cfg)
+  return spec if spec.endswith((":", "/")) else spec + "/"
 
 
 def _common_flags() -> list[str]:
@@ -146,11 +156,14 @@ def transfer_argv(cfg: TransportConfig, batch_list: str = BATCH_PATH) -> list[st
 
 
 def probe_argv(cfg: TransportConfig) -> list[str]:
-  """The probe and the index-only push (2.4.8): the transfer argv without --files-from, the index file as the one source,
+  """The probe and the index-only push (2.4.8): the transfer argv without --files-from, the index file as the one source and the
+  destination FOLDER as the target (remote_dir_spec says why),
   --ignore-times so an unchanged index still writes (a read-only or full inbox must fail here)."""
   index = _check(_SAFE_PATH, cfg.index, "index path")
+  if os.path.basename(index) != INDEX_NAME:
+    raise ValueError(f"index file must be named {INDEX_NAME}")   # the folder destination keeps the source's name
   return [_check(_SAFE_PATH, cfg.rsync, "rsync binary"), *_common_flags(), "--ignore-times",
-          "-e", ssh_command(cfg), index, remote_spec(cfg, INDEX_NAME)]
+          "-e", ssh_command(cfg), index, remote_dir_spec(cfg)]
 
 
 def files_from_entry(root: str, path: str) -> str:
