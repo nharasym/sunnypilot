@@ -49,8 +49,9 @@ taken on the camera alone leaves the state machine alone: it only blocks arming 
 the sign at the line is not taken again but one still ahead is. A go that ends by travel while its floor is still
 above the entry's own accel eases out at SIGN_GO_FADE_JERK down to that accel, never below 0 (no step up, and it
 holds off no braking); every other end is at once. The camera goes on reporting a sign for some seconds after the car
-left it, so after a go ended by travel the camera alone starts no new one until that report has dropped once or the
-car is SIGN_GO_CAM_PAST_M on. An error in it turns the feature off (fault).
+left it, so after a go ended by travel the camera alone starts no new one while a car is ahead within
+SIGN_GO_PAST_LEAD_M, until that report has dropped once or the car is SIGN_GO_CAM_PAST_M on (with nobody ahead a
+second press is the driver who crept up to see: a go). An error in it turns the feature off (fault).
 
 Contract as StopAssist: update(sm, candidates) -> [] or [(float accel, SOURCE_E2E, bool should_stop)], fill(struct)
 writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept = reads nothing.
@@ -276,8 +277,12 @@ class StopSign(StopAssist):
       if not (f.gas and f.standstill):
         return None
       lead_close = f.lead_present and not (f.lead_drel > C.SIGN_Q_LEAD_MAX)  # a distance that is not a number is close
-      # the camera goes on reporting a sign for some seconds after the car left it: not this sign again
-      by_camera = (self._cam and not lead_close and self._go_done_s is None and
+      # the camera goes on reporting a sign for some seconds after the car left it. With nobody ahead a second press
+      # is the driver who crept up for a better view: a go. With a car ahead within SIGN_GO_PAST_LEAD_M it is not
+      # this sign again (a queue or a light just past it)
+      lead_near = f.lead_present and not (f.lead_drel > C.SIGN_GO_PAST_LEAD_M)
+      past = self._go_done_s is not None and lead_near
+      by_camera = (self._cam and not lead_close and not past and
                    self._state in (State.IDLE, State.CONFIRM, State.RELEASED))
       if self._go_held_s is None and not by_camera:
         return None
