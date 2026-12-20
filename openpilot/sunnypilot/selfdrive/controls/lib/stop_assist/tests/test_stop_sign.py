@@ -188,7 +188,7 @@ class TestEpisode(unittest.TestCase):
     self.assertLess(sim.x, 45.0)
     peak = min(e[0] for rec in sim.records for e in rec['entries'])
     self.assertGreater(peak, -C.A_CAP - 1e-6)
-    self.assertIn(EVENT, ev.events)
+    self.assertNotIn(EVENT, ev.events)   # a stop raises no alert: the icon and the hold caption are its display
     self.assertEqual(str(filled(ss).state), 'hold')
     # the model asks to go the whole time (a_model 0.5, shouldStop False): held for 60 s anyway
     x0 = sim.x
@@ -325,6 +325,7 @@ class TestEpisode(unittest.TestCase):
       r = sim.step()
       self.assertEqual(log.exceptions, 1)
     self.assertEqual((r['state'], r['out_stop']), (State.FAULTED, True))
+    self.assertIn(EVENT, ev.events)       # the fault notice is the one alert
     self.assertEqual(str(filled(ss).state), 'faulted')
     sim.gas = True
     self.assertEqual(sim.step()['entries'], [])
@@ -388,13 +389,8 @@ class TestWiring(unittest.TestCase):
   def test_alert_text(self):
     from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP, stop_sign_alert
     self.assertEqual(len(EVENTS_SP[EVENT]), 1)   # ET.WARNING only: it can never block or end engagement
-    for state, text in (('approach', "Stopping for stop sign"), ('final', "Stopping for stop sign"), ('queue', "Stopping for stop sign"),
-                        ('hold', "Stop sign: tap gas to go"), ('faulted', "Stop Sign Stop Off")):
-      m = custom.LongitudinalPlanSP.new_message()
-      m.stopSign.state = state
-      a = stop_sign_alert(None, None, {'longitudinalPlanSP': m}, False, 0, None)
-      self.assertEqual(a.alert_text_1, text)
-    self.assertEqual(stop_sign_alert(None, None, {}, False, 0, None).alert_text_1, "Stopping for stop sign")   # never raises
+    a = stop_sign_alert(None, None, {}, False, 0, None)   # reads nothing: it cannot raise
+    self.assertEqual((a.alert_text_1, a.alert_text_2), ("Stop Sign Stop Off", "Turned off for this drive"))
 
   def test_params_planner_and_settings(self):
     keys = self._read("common/params_keys.h")

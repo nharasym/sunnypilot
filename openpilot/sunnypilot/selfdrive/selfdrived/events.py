@@ -70,23 +70,14 @@ def stop_assist_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMast
     Priority.LOWER, VisualAlert.none, AudibleAlert.none, .1)
 
 
-# HL-FEAT(stop-sign): plannerd re-adds stopSign every frame while "Stop Sign: Full Stop" brakes for or holds a stop and
-# for 3 s after a fault; the text follows longitudinalPlanSP.stopSign.state. Silent and small, LOWER like Stop Assist's
-# (it must not hide a DM prompt for a whole hold). Never raises.
+# HL-FEAT(stop-sign): plannerd adds stopSign only for 3 s after "Stop Sign: Full Stop" faulted. A stop itself raises no
+# alert: the stop-sign icon and its hold caption are its display (an alert would hide them on the comma four). Silent.
 def stop_sign_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
-  text1, text2, priority = "Stopping for stop sign", "", Priority.LOWER
-  try:
-    state = sm['longitudinalPlanSP'].stopSign.state
-    if state == 'faulted':
-      text1, text2, priority = "Stop Sign Stop Off", "Turned off for this drive", Priority.LOW
-    elif state == 'hold':
-      text1 = "Stop sign: tap gas to go"
-  except Exception:
-    pass
   return Alert(
-    text1, text2,
+    "Stop Sign Stop Off",
+    "Turned off for this drive",
     AlertStatus.normal, AlertSize.small,
-    priority, VisualAlert.none, AudibleAlert.none, .1)
+    Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
 
 
 def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:

@@ -162,6 +162,7 @@ class HudRendererSP(HudRenderer):
     self._egpu_start: float | None = None  # ui_state.started_time of the start the display was last reset for
     self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
     self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
+    self._stop_caption: str | None = None  # HL-FEAT(stop-sign): the hold caption at the top centre
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -187,6 +188,9 @@ class HudRendererSP(HudRenderer):
                                       sm.alive['longitudinalPlanSP'] and sm.valid['longitudinalPlanSP'],
                                       str(sm['longitudinalPlanSP'].stopSign.state))
                        if ui_state.received_since_started("carState") else None)
+    self._stop_caption = (ssi.hold_caption(sm.alive['longitudinalPlanSP'] and sm.valid['longitudinalPlanSP'],
+                                           str(sm['longitudinalPlanSP'].stopSign.state))
+                          if ui_state.received_since_started("carState") else None)
 
     # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict, the green minute and (r90) the
     # no-card minute. Keyed on ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only
@@ -312,8 +316,21 @@ class HudRendererSP(HudRenderer):
     rl.draw_text_ex(self._font_bold, ssi.LABEL, rl.Vector2(cx - size.x / 2, cy - size.y / 2), ssi.LABEL_SIZE, 0,
                     rl.Color(255, 255, 255, 255) if solid else rl.Color(*ssi.RED, 255))
 
+  def _draw_stop_caption(self, rect: rl.Rectangle) -> None:
+    """HL-FEAT(stop-sign): the hold caption, one line in a dark pill at the top centre; hidden while an alert owns the screen."""
+    text = self._stop_caption
+    if text is None or not self._can_draw_top_icons:
+      return
+    size = measure_text_cached(self._font_semi_bold, text, ssi.CAPTION_SIZE)
+    w, h = size.x + 2 * ssi.CAPTION_PAD_X, size.y + 2 * ssi.CAPTION_PAD_Y
+    x, y = rect.x + (rect.width - w) / 2, rect.y + ssi.CAPTION_Y
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, h), 0.5, 8, rl.Color(0, 0, 0, 170))
+    rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + ssi.CAPTION_PAD_X, y + ssi.CAPTION_PAD_Y), ssi.CAPTION_SIZE, 0,
+                    rl.Color(255, 255, 255, 240))
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self._draw_max_speed(rect)
-    self._draw_stop_sign(rect)  # HL-FEAT(stop-sign): right of the box, under the blind-spot glyphs  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
+    self._draw_stop_sign(rect)  # HL-FEAT(stop-sign): right of the box, under the blind-spot glyphs
+    self._draw_stop_caption(rect)  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
     self.blind_spot_indicators.render(rect)

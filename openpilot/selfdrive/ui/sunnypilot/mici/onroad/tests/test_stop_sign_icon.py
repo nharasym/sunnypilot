@@ -27,6 +27,22 @@ class TestStopSignIcon(unittest.TestCase):
     for st in ("off", "idle", "confirm", "released", "rampOut", "faulted"):
       self.assertIsNone(ssi.icon_state(True, False, True, st))
 
+  def test_hold_caption(self):
+    self.assertEqual(ssi.hold_caption(True, "hold"), "tap gas to go")
+    for st in ("off", "idle", "confirm", "approach", "final", "queue", "released", "rampOut", "faulted"):
+      self.assertIsNone(ssi.hold_caption(True, st))
+    self.assertIsNone(ssi.hold_caption(False, "hold"))                           # a dead plan message shows no caption
+    # the OK wording only once the button really releases the hold
+    self.assertFalse(ssi.OK_BUTTON_RELEASES)
+    self.assertEqual(ssi.CAPTION_GAS_OR_OK, "tap gas or press ok on wheel to go")
+    self.assertGreaterEqual(ssi.CAPTION_Y, 0)
+    self.assertLess(ssi.CAPTION_Y + ssi.CAPTION_SIZE * 1.2 + 2 * ssi.CAPTION_PAD_Y, msb.Y)   # clear of the MAX box row
+
+  def test_no_alert_is_raised_for_a_stop(self):
+    with open(os.path.join(HERE, *[os.pardir] * 6, "sunnypilot", "selfdrive", "controls", "lib", "stop_assist", "stop_sign.py")) as f:
+      src = f.read()
+    self.assertIn("if not self._faulted:\n      return\n    event = int(custom.OnroadEventSP.EventName.stopSign)", src)
+
   def test_stopping_states_exist_in_the_schema(self):
     names = custom.LongitudinalPlanSP.StopSign.State.schema.enumerants
     for st in ssi.STOPPING_STATES:
@@ -51,6 +67,8 @@ class TestStopSignIcon(unittest.TestCase):
     self.assertIn("sm['carStateSP'].stopSignCam", hud)
     self.assertIn("sm['longitudinalPlanSP'].stopSign.state", hud)
     self.assertIn("if state is None or not self._can_draw_top_icons:", hud)
+    self.assertIn("if text is None or not self._can_draw_top_icons:", hud)
+    self.assertIn("self._draw_stop_caption(rect)", hud)
     r = hud.index("  def _render(self")
     self.assertLess(hud.index("self._draw_stop_sign(rect)", r), hud.index("self.blind_spot_indicators.render(rect)", r))
     with open(UI_STATE_SP) as f:
