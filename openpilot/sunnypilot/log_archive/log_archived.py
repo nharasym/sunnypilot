@@ -17,10 +17,23 @@ The 1 s tick (2.4.3):
     rules pass on every 10th tick and at once when the park counter reaches PARK_TICKS (or a done/stopped/error hold ends);
   - every input is read in its own try/except and falls back to the fail-closed default of its rules.Inputs field;
   - the state param is written on every phase change, after every batch, for every request and as a HEARTBEAT_S heartbeat.
+Delete after archiving (LogArchiveDeleteAfterUpload, default off; every delete reads the switches fresh, so no reboot and off = off now):
+  - a segment whose batch ended with rsync exit 0 is deleted from the device right after its files were marked, while the session
+    is still transferring (a stop leaves it to the sweep);
+  - the backlog sweep (segments archived earlier) runs on idle ticks only, never inside a session, and only when the car is
+    parked by rule B (ignition off, or 3 consecutive Park ticks), the device is not hot, the archive is fully set up (destination,
+    trusted host, key: rules.config_blocker) and only for segments the index shows were sent to the CURRENT destination host
+    (a server move deletes nothing that only the old server holds): it needs no network, but while driving the flash belongs to
+    loggerd and the stock deleter already frees space oldest first. Each tick deletes at most SWEEP_MAX_DELETES directories,
+    examines at most SWEEP_MAX_EXAMINED and stops after SWEEP_BUDGET_S,
+    so the 1 s tick (request read, park counter) keeps its cadence and driving off ends the sweep within a tick;
+  - every delete is archiver.delete_archived(): the checks are made on the disk right then. A failed delete is logged (rate
+    limited) and never fails or stalls anything; LogArchiveStats gains deleted_after_archive(+_bytes) once something was deleted.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
 import dataclasses
+import fcntl
 import os
 import sys
 import time
@@ -34,6 +47,7 @@ STATS_KEY = "LogArchiveStats"
 REQUEST_KEY = "LogArchiveRequest"
 ENABLED_KEY = "LogArchiveEnabled"
 QCAMERA_KEY = "LogArchiveIncludeQcamera"
+DELETE_KEY = "LogArchiveDeleteAfterUpload"
 DESTINATION_KEY = "LogArchiveDestination"
 PUBLIC_KEY_KEY = "LogArchivePublicKey"
 
@@ -42,6 +56,9 @@ SERVICES = ["deviceState", "carState", "pandaStates"]
 CAR_FRESH_S = 0.5            # DECISIONS: carState updated this tick or within the last 0.5 s
 LOG_EVERY_S = 60.0           # a repeating read failure is logged at most once a minute
 STATS_VERSION = 1
+SWEEP_MAX_DELETES = 4        # delete after archiving: segment directories removed per idle tick (600 directories = 2.5 minutes)
+SWEEP_MAX_EXAMINED = 25      # ... directories looked at per idle tick (a listing + a few xattr reads each)
+SWEEP_BUDGET_S = 0.5         # ... and no new directory is started once a tick's sweep has run this long
 
 _EMPTY_LAST = {"ok_ts": None, "segments": 0, "bytes": 0, "error": None, "error_ts": None}
 
@@ -115,8 +132,11 @@ class _Session:
   t0: float                  # monotonic
   total: int
   bytes_total: int
-  done: int = 0
+  done: int = 0              # segments really archived (exit 0, marked)
   done_bytes: int = 0
+  handled: int = 0           # archived + vanished: the position of the counter ("n of total")
+  shown: int = 0             # segments of the chunk in flight that the live counter shows as finished (display only)
+  shown_bytes: int = 0
   speed_bps: float | None = None
 
 
@@ -175,6 +195,9 @@ class LogArchiveDaemon:
     self._deleted_written = -1
     self._log_ts: dict[str, float] = {}
     self._rules_now = False
+    self._delete_after = False   # LogArchiveDeleteAfterUpload as last read (fail closed: unread = off); _sweep and _delete_batch re-read it
+    self._qcam = True            # LogArchiveIncludeQcamera as last read (True = the stricter delete check); the delete paths re-read it
+    self._sent_cache: tuple | None = None   # ((index size, mtime_ns, host), frozenset of segment names sent to that host)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
   # -- small helpers ----------------------------------------------------------------------------------------------------------------
@@ -381,19 +404,28 @@ class LogArchiveDaemon:
 
   def _read_pending(self) -> None:
     """rule E: the incremental realdata scan (2.4.6); an error = nothing pending"""
+    self._delete_after = self._read_delete_switch()   # first and alone: a failing read below must never leave a stale True (F1)
     try:
       self._make_archiver()
       if self.archiver is None:
         raise RuntimeError("no archiver")
       started = bool(self._car.get("started", False))
       route = self.params.get("CurrentRoute")
-      qcam = bool(self.params.get_bool(QCAMERA_KEY))
+      qcam = self._qcam = bool(self.params.get_bool(QCAMERA_KEY))
       counting = rules.config_blocker(self._inputs()) is None   # rule A: the counter only counts what we meant to send (reviewA F3)
       self._pending = self.archiver.pending(started, route if isinstance(route, str) else None, qcam, count_deleted=counting)
       self._note_deleted()
     except Exception:
       self._pending = []
+      self._qcam = True
       self._log_limited("pending scan")
+
+  def _read_delete_switch(self) -> bool:
+    try:
+      return bool(self.params.get_bool(DELETE_KEY))
+    except Exception:
+      self._log_limited("delete switch")
+      return False
 
   def _inputs(self) -> rules.Inputs:
     c, car, net = self._cfg, self._car, self._net
@@ -453,6 +485,7 @@ class LogArchiveDaemon:
     else:
       self._inputs()
     self._periodic()
+    self._sweep()
     self._maybe_write_state()
 
   def _rules_pass(self) -> None:
@@ -653,9 +686,10 @@ class LogArchiveDaemon:
     return meta
 
   def _run_session(self) -> None:
-    """One rsync per batch over the pending snapshot; the stop check every ~1 s (inside the child's wait and between batches);
-    exit 0 = index line then marks then stats; exit 24 = counted; any other failure ends the session in error. After the
-    queue drained: one index-only push, then done."""
+    """HL-FEAT(log-archive-chunks): one rsync per CHUNK of segments (r95: archiver.make_chunks) over the pending snapshot; the stop check every ~1 s (inside the
+    child's wait and between chunks); exit 0 = per segment index line then marks, then stats; exit 24 = counted (the chunk's other
+    segments are sent again at once); any other failure ends the session in error and marks nothing of that chunk. After the queue
+    drained: one index-only push, then done."""
     batches = list(self._pending)
     dest = rules.parse_destination(self.inp.destination)
     if dest is None or not batches or self.archiver is None or self._iface is None:   # no wlan iface = no BindInterface: never start
@@ -667,42 +701,12 @@ class LogArchiveDaemon:
     s = self.session = _Session(started_ts=self.wall(), t0=self.mono(), total=len(batches), bytes_total=sum(b.bytes for b in batches))
     self.log.event("log_archive_session_start", segments=s.total, bytes=s.bytes_total)
     try:
-      for n, batch in enumerate(batches, 1):
-        if self.mono() - self._last_tick >= rules.TICK_S and self._session_tick():
-          self._ensure_stopped()
-        if self.mem.phase != Phase.TRANSFERRING:
-          break
-        self.transfer = rules.transfer_block(s.started_ts, batch.name, n, s.total, s.done_bytes, s.bytes_total, s.speed_bps)
-        self._maybe_write_state()   # not forced: the session's first batch writes (phase change), later ones ride the post-batch write
-        out = archiver.transfer_batch(self.archiver, batch, cfg, self.runner, meta, should_stop=self._session_tick,
-                                      batch_list=self.batch_list)
-        self._pending = [b for b in self._pending if b.name != batch.name] if (out.completed or out.vanished) else self._pending
-        if out.completed:
-          self._batch_done(s, batch, n)
-          continue
-        if out.vanished:
-          self._note_deleted()
-          self.log.event("log_archive_vanished")
-          continue
-        if self.mem.phase != Phase.TRANSFERRING:
-          break    # our own stop check aborted the child
-        code = rules.classify_result(out.result.exit_code, out.result.stderr, True)
-        if code == Code.ABORTED:
-          self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
-        else:
-          detail = rules.error_detail(code, out.result.stderr, dest.host)
-          self.mem = rules.on_failure(self.mem, code, self.mono(), detail)
-          self.last = {**self.last, "error": code, "error_ts": self.wall()}
-          self._write_stats()
-        self.log.event("log_archive_batch_failed", code=code)
-        break
-      else:
+      if self._run_chunks(s, batches, cfg, meta, dest) and self.mem.phase == Phase.TRANSFERRING:
+        res = transport.push_index(cfg, self.runner, should_stop=self._session_tick)
+        if res.exit_code != 0 and not res.aborted:
+          self.log.event("log_archive_index_push_failed", code=rules.classify_result(res.exit_code, res.stderr, True))
         if self.mem.phase == Phase.TRANSFERRING:
-          res = transport.push_index(cfg, self.runner, should_stop=self._session_tick)
-          if res.exit_code != 0 and not res.aborted:
-            self.log.event("log_archive_index_push_failed", code=rules.classify_result(res.exit_code, res.stderr, True))
-          if self.mem.phase == Phase.TRANSFERRING:
-            self.mem = rules.on_done(self.mem, self.mono())
+          self.mem = rules.on_done(self.mem, self.mono())
     finally:
       if self.mem.phase == Phase.TRANSFERRING:   # an exception escaped: never leave the phase stuck in transferring
         self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
@@ -714,12 +718,90 @@ class LogArchiveDaemon:
       self.log.event("log_archive_session_end", phase=self.mem.phase, reason=self.mem.reason, segments=s.done, bytes=s.done_bytes)
       self._maybe_write_state(force=True)
 
+  def _show(self, s: _Session, name: str | None) -> None:
+    """The state's transfer block from the session's counters: n = the next position, bytes = archived + the live counter's share."""
+    done_bytes = s.done_bytes + s.shown_bytes
+    elapsed = self.mono() - s.t0
+    speed = done_bytes / elapsed if elapsed > 0 and done_bytes > 0 else s.speed_bps
+    self.transfer = rules.transfer_block(s.started_ts, name, s.handled + s.shown + 1, s.total, done_bytes, s.bytes_total, speed)
+
+  def _run_chunks(self, s: _Session, batches: list[archiver.Batch], cfg, meta: dict, dest) -> bool:
+    """True when every chunk went through (the queue drained); False when the session ended early (stop, failure)."""
+    for chunk in archiver.make_chunks(batches):
+      remaining = list(chunk)
+      while remaining:
+        if self.mono() - self._last_tick >= rules.TICK_S and self._session_tick():
+          self._ensure_stopped()
+        if self.mem.phase != Phase.TRANSFERRING:
+          return False
+        s.shown, s.shown_bytes = 0, 0
+        self._show(s, remaining[0].name)
+        self._maybe_write_state()   # not forced: the session's first chunk writes (phase change), later ones ride the post-batch write
+        progress = archiver.ChunkProgress(remaining)
+
+        def stop_check(progress=progress, first=remaining) -> bool:
+          stop = self._session_tick()   # the stop check FIRST and alone; the counter only after it
+          try:
+            n = progress.finished()
+            if n != s.shown:
+              s.shown, s.shown_bytes = n, progress.finished_bytes()
+              self._show(s, first[min(n, len(first) - 1)].name)
+              self._maybe_write_state(force=True)
+          except Exception:
+            self._log_limited("progress")
+          return stop
+
+        out = archiver.transfer_chunk(self.archiver, remaining, cfg, self.runner, meta, should_stop=stop_check,
+                                      batch_list=self.batch_list, on_line=progress.feed)
+        s.shown, s.shown_bytes = 0, 0
+        for b in out.gone:   # the deleter took them: counted once each by the archiver, off the queue, not an error
+          self._pending = [p for p in self._pending if p.name != b.name]
+          s.handled += 1
+          self._note_deleted()
+          self.log.event("log_archive_vanished")
+        if out.completed:
+          for b in out.batches:
+            self._pending = [p for p in self._pending if p.name != b.name]
+            self._delete_batch(b)   # before _batch_done: its one stats write carries the delete counters too
+            self._batch_done(s, b)
+          remaining = []
+          continue
+        if out.vanished:
+          if not out.gone:   # exit 24 with every file still there: the queue is rescanned, the chunk is not retried
+            for b in out.batches:
+              self._pending = [p for p in self._pending if p.name != b.name]
+              s.handled += 1
+            self._note_deleted()
+            self.log.event("log_archive_vanished")
+          remaining = list(out.batches) if out.retry else []
+          self._show(s, remaining[0].name if remaining else None)
+          continue
+        if out.result is None:   # every batch of the chunk was already gone
+          remaining = []
+          self._show(s, None)
+          continue
+        self._show(s, None)   # nothing of this chunk was marked: the block shows what is really done, not the live counter
+        if self.mem.phase != Phase.TRANSFERRING:
+          return False    # our own stop check aborted the child
+        code = rules.classify_result(out.result.exit_code, out.result.stderr, True)
+        if code == Code.ABORTED:
+          self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
+        else:
+          detail = rules.error_detail(code, out.result.stderr, dest.host)
+          self.mem = rules.on_failure(self.mem, code, self.mono(), detail)
+          self.last = {**self.last, "error": code, "error_ts": self.wall()}
+          self._write_stats()
+        self.log.event("log_archive_batch_failed", code=code)
+        return False
+    return True
+
   def _ensure_stopped(self) -> None:
     if self.mem.phase == Phase.TRANSFERRING:
       self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
 
-  def _batch_done(self, s: _Session, batch: archiver.Batch, n: int) -> None:
+  def _batch_done(self, s: _Session, batch: archiver.Batch) -> None:
     s.done += 1
+    s.handled += 1
     s.done_bytes += batch.bytes
     elapsed = self.mono() - s.t0
     s.speed_bps = s.done_bytes / elapsed if elapsed > 0 and s.done_bytes > 0 else s.speed_bps
@@ -728,10 +810,98 @@ class LogArchiveDaemon:
     self.stats["bytes"] = int(self.stats.get("bytes") or 0) + batch.bytes
     self.stats["last_ok_ts"] = self.last["ok_ts"]
     self._write_stats()
-    # n + 1 = the next batch in flight, so a stop in the gap reports n done (status_text: "<n> of <total> done")
-    self.transfer = rules.transfer_block(s.started_ts, batch.name, n + 1, s.total, s.done_bytes, s.bytes_total, s.speed_bps)
+    # handled + 1 = the next segment in flight, so a stop in the gap reports `handled` done (status_text: "<n> of <total> done")
+    self._show(s, batch.name)
     self._inputs()   # the pruned queue's pending count goes into this write
     self._maybe_write_state(force=True)
+
+  # -- HL-FEAT(log-archive-delete): delete after archiving (r91) -------------------------------------------------------------------------------------------------
+
+  def _live_route(self, started: bool) -> str | None:
+    """CurrentRoute for the live-segment rule; only read while started (it raises to its caller: no route = no delete)."""
+    if not started:
+      return None
+    route = self.params.get("CurrentRoute")
+    return route if isinstance(route, str) and route else None
+
+  def _delete_batch(self, batch: archiver.Batch) -> None:
+    """The segment whose batch just completed (exit 0, index line, marks). Both switches are read now, not at the session start.
+    Nothing is written here: the caller's stats write follows."""
+    try:
+      if batch.immediate or self.archiver is None or self.mem.phase != Phase.TRANSFERRING or not self._car.get("device_fresh", False):
+        return
+      self._delete_after = self._read_delete_switch()   # also what the sweep of this tick goes by: off mid-session = off now
+      if not self._delete_after:
+        return
+      started = bool(self._car.get("started", False))
+      self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # fresh, and what this tick's sweep goes by (F2)
+      out = self.archiver.delete_archived(batch.name, started, self._live_route(started), self._qcam)
+      self._count_deleted("batch", int(out.deleted), out.bytes, int(out.error is not None), out.error)
+    except Exception:
+      self._log_limited("delete after upload")
+
+  def _sent_names(self, host: str) -> frozenset[str] | None:
+    """Names of the segments the archive index shows were pushed to `host` (the CURRENT destination host). Cached until the index
+    file changes; None = the index cannot be read (nothing is swept then)."""
+    idx = self.archiver.index if self.archiver is not None else None
+    if idx is None:
+      return None
+    try:
+      st = os.stat(idx.path)
+    except OSError:
+      return None
+    key = (st.st_size, st.st_mtime_ns, host)
+    if self._sent_cache is not None and self._sent_cache[0] == key:
+      return self._sent_cache[1]
+    names = frozenset(f"{ln['route']}--{ln['seg']}" for ln in idx.lines()
+                      if ln.get("host") == host and isinstance(ln.get("route"), str) and isinstance(ln.get("seg"), int))
+    self._sent_cache = (key, names)
+    return names
+
+  def _sweep(self) -> None:
+    """One bounded piece of the backlog sweep, on an idle tick (see the module docstring for when and why). A delete cannot be taken
+    back, so nothing here goes by the rules pass's copies (up to 10 ticks old, older when a read before them failed): the three
+    switches and the destination are read now, and any failed read means no sweep this tick."""
+    if not self._delete_after or self.archiver is None:
+      return
+    try:
+      inp = self.inp
+      if inp.thermal != rules.THERMAL_OK or rules.park_blocker(inp) is not None:
+        return
+      self._delete_after = self._read_delete_switch()
+      if not self._delete_after:
+        return
+      self._read_config()   # the archive switch, destination, networks, key and known_hosts as they are now (a few small reads)
+      inp = self._inputs()
+      if rules.config_blocker(inp) is not None:   # switch off / destination missing or untrusted / no key: not set up, nothing goes
+        return
+      self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # a raise = no sweep this tick
+      dest = rules.parse_destination(self.params.get(DESTINATION_KEY))
+      only = self._sent_names(dest.host) if dest is not None else None
+      if not only:   # None (no index / no destination) or empty (nothing was ever sent to this server): nothing can be proven
+        return
+      t0 = self.mono()
+      out = self.archiver.sweep_archived(inp.started, self._live_route(inp.started), self._qcam, SWEEP_MAX_DELETES, SWEEP_MAX_EXAMINED,
+                                         should_stop=lambda: self.mono() - t0 >= SWEEP_BUDGET_S, only=only)
+      if self._count_deleted("sweep", out.deleted, out.bytes, out.failed, out.error):
+        self._write_stats()
+    except Exception:
+      self._log_limited("delete sweep")
+
+  def _count_deleted(self, source: str, segments: int, nbytes: int, failed: int, error: str | None) -> bool:
+    """The persisted counters (the keys appear with the first delete) and one event per pass that deleted something; a pass
+    that only failed is logged at most once every LOG_EVERY_S. True when the stats changed."""
+    changed = segments > 0 or nbytes > 0
+    if changed:
+      self.stats["deleted_after_archive"] = int(self.stats.get("deleted_after_archive") or 0) + segments
+      self.stats["deleted_after_archive_bytes"] = int(self.stats.get("deleted_after_archive_bytes") or 0) + nbytes
+    now = self.mono()
+    if segments > 0:
+      self.log.event("log_archive_deleted", source=source, segments=segments, bytes=nbytes, failed=failed)
+    elif failed > 0 and now - self._log_ts.get("delete failed", -1e9) >= LOG_EVERY_S:
+      self._log_ts["delete failed"] = now
+      self.log.event("log_archive_delete_failed", source=source, failed=failed, error=error)   # the kind only, never a path
+    return changed
 
   # -- persistence ------------------------------------------------------------------------------------------------------------------
 
@@ -779,6 +949,22 @@ class LogArchiveDaemon:
         self._log_limited("current network")
 
 
+def acquire_instance_lock(path: str) -> int | None:
+  """One watcher at a time (two would share the batch list and mark each other's segments, DL-7). Returns the fd to keep open, None
+  when another process holds the lock, -1 when the lock file cannot be opened (not a reason to stop archiving)."""
+  try:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+  except OSError:
+    return -1
+  try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  except OSError:
+    os.close(fd)
+    return None
+  return fd
+
+
 def main() -> None:
   from openpilot.cereal import messaging
   from openpilot.common.params import Params
@@ -790,8 +976,14 @@ def main() -> None:
   except Exception:
     cloudlog.event("log_archive_error", what="core affinity")
 
+  lock = acquire_instance_lock(os.path.join(transport.SCRATCH_DIR, "watcher.lock"))
+  if lock is None:
+    cloudlog.event("log_archive_error", what="already running")
+    return
+
   daemon = LogArchiveDaemon(Params(), messaging.SubMaster(SERVICES), transport.RsyncRunner(), DeviceEnv(), log=cloudlog)
   daemon.run()
+  del lock   # held (and the flock with it) until the daemon returns
 
 
 if __name__ == "__main__":

@@ -35,12 +35,13 @@ HOME_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "
 ROAD_VIEW = os.path.join(OP, "selfdrive", "ui", "mici", "onroad", "augmented_road_view.py")
 
 MARKER = "HL-FEAT(log-archive)"
-SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera")
+SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera", "LogArchiveDeleteAfterUpload")
 BLOCKED = ("LogArchiveDestination", "LogArchivePublicKey", "LogArchiveStats", "LogArchiveState", "LogArchiveRequest")
 # plan 2.2 with DECISIONS (2026-12-12): the low-res clip is included by default
 PARAM_LINES = {
   "LogArchiveEnabled": '{"LogArchiveEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},',
   "LogArchiveIncludeQcamera": '{"LogArchiveIncludeQcamera", {PERSISTENT | BACKUP, BOOL, "1"}},',
+  "LogArchiveDeleteAfterUpload": '{"LogArchiveDeleteAfterUpload", {PERSISTENT | BACKUP, BOOL, "0"}},',   # r91: delete after archiving
   "LogArchiveDestination": '{"LogArchiveDestination", {PERSISTENT | DONT_LOG, STRING}},',
   "LogArchivePublicKey": '{"LogArchivePublicKey", {PERSISTENT | DONT_LOG, STRING}},',
   "LogArchiveStats": '{"LogArchiveStats", {PERSISTENT | DONT_LOG, JSON}},',
@@ -285,6 +286,89 @@ class TestSettingsUiJson(unittest.TestCase):
     for key in SWITCHES:
       with self.subTest(key=key):
         self.assertNotIn("blocked", items[key])
+
+
+class TestDeleteSwitch(unittest.TestCase):
+  """r91: LogArchiveDeleteAfterUpload ("Delete From Device After Archiving"): declared, writable, offered in sunnylink and on the
+  comma four's archive page, nowhere else."""
+  KEY = "LogArchiveDeleteAfterUpload"
+  TITLE = "Delete From Device After Archiving"
+
+  def test_param_declared_off_by_default_next_to_the_other_switches(self):
+    lines = _read(PARAMS_KEYS).splitlines()
+    hits = [i for i, ln in enumerate(lines) if '{"' + self.KEY + '",' in ln]
+    self.assertEqual(len(hits), 1)
+    self.assertEqual(lines[hits[0]].strip(), '{"LogArchiveDeleteAfterUpload", {PERSISTENT | BACKUP, BOOL, "0"}},')
+    self.assertIn('{"LogArchiveIncludeQcamera",', lines[hits[0] - 1])
+    self.assertIn('{"LogArchiveDestination",', lines[hits[0] + 1])
+
+  def test_daemon_reads_that_key_with_the_qcamera_switch(self):
+    from openpilot.sunnypilot.log_archive import log_archived
+    self.assertEqual(log_archived.DELETE_KEY, self.KEY)
+    body = _src(_method(_class(_tree(os.path.join(PKG, "log_archived.py")), "LogArchiveDaemon"), "_read_pending"))
+    self.assertIn("self.params.get_bool(QCAMERA_KEY)", body)
+    self.assertIn("self._delete_after = self._read_delete_switch()", body)
+
+  def test_writable_from_sunnylink(self):
+    self.assertNotIn('"' + self.KEY + '"', _read(SUNNYLINKD))                 # not in BLOCKED_PARAMS (nor anywhere else there)
+
+  def test_yaml_row(self):
+    items = _yaml_items(_yaml_section(_read(DEVICE_YAML), "log_archive"))
+    self.assertEqual(list(items).index(self.KEY), 2)                            # after the two older switches, before the info rows
+    row = items[self.KEY]
+    self.assertIn("    widget: toggle\n", row)
+    self.assertIn(f"    title: {self.TITLE}\n", row)
+    self.assertNotIn("blocked:", row)
+    self.assertIn("    enablement:\n    - type: param\n      key: LogArchiveEnabled\n      equals: true", row)
+    self.assertRegex(row, r"Default off\.\s*\n    enablement:")
+
+  def test_json_row_says_what_is_lost(self):
+    rows = [(p, node) for k, p, node in _json_holders(json.loads(_read(SETTINGS_JSON))) if k == self.KEY]
+    self.assertEqual(len(rows), 1)
+    path, node = rows[0]
+    self.assertEqual(path[-2:], ("device", "log_archive"))
+    self.assertEqual((node["widget"], node["title"]), ("toggle", self.TITLE))
+    self.assertEqual(node["enablement"], [{"type": "param", "key": "LogArchiveEnabled", "equals": True}])
+    self.assertNotIn("blocked", node)
+    text = node["description"]
+    for phrase in ("copied to the server", "deleted from the device", "small preview files", "comma connect", "may be missing",
+                   "lives only on the server", "Default off."):
+      self.assertIn(phrase, text)
+
+  def test_comma_four_page_has_the_toggle(self):
+    init = _src(_method(_class(_tree(PAGE), "LogArchivePage"), "__init__"))
+    self.assertIn("self._delete_toggle = BigParamControl('delete after archiving', 'LogArchiveDeleteAfterUpload', description=DELETE_DESCRIPTION)",
+                  init)
+    self.assertIn("self._qcamera_toggle, self._delete_toggle, self._destination_btn,", init)
+    self.assertIn("self._delete_toggle.refresh()", _src(_method(_class(_tree(PAGE), "LogArchivePage"), "show_event")))
+    text = re.search(r'DELETE_DESCRIPTION = \(([^)]*)\)', _read(PAGE)).group(1)
+    for phrase in ("deleted from the device", "previews", "comma connect", "only on the server"):
+      self.assertIn(phrase, text)
+
+  def test_descriptions_say_that_uncopied_video_goes_too(self):
+    rows = [node for k, _, node in _json_holders(json.loads(_read(SETTINGS_JSON))) if k == self.KEY]
+    for phrase in ("never copied", "HD video", "low-res video", "that is set now", "Default off."):
+      self.assertIn(phrase, rows[0]["description"])
+    yaml_text = _yaml_items(_yaml_section(_read(DEVICE_YAML), "log_archive"))[self.KEY].replace("\n      ", " ")
+    for phrase in ("never copied", "HD video", "low-res video"):
+      self.assertIn(phrase, yaml_text)
+    page = " ".join(re.search(r'DELETE_DESCRIPTION = \((.*?)\)\n', _read(PAGE), re.S).group(1).replace('"', "").replace("+", "").split())
+    for phrase in ("HD video is never copied and is deleted too", "and so is the low-res video when its switch is off"):
+      self.assertIn(phrase, page)
+
+  def test_main_takes_the_single_instance_lock_before_the_daemon(self):
+    body = _src(next(n for n in _tree(os.path.join(PKG, "log_archived.py")).body if isinstance(n, ast.FunctionDef) and n.name == "main"))
+    self.assertIn("acquire_instance_lock(", body)
+    self.assertLess(body.index("acquire_instance_lock("), body.index("LogArchiveDaemon("))
+
+  def test_no_row_outside_the_archive_page(self):
+    hits = []
+    for base in (os.path.join(OP, "selfdrive", "ui"), os.path.join(OP, "system", "ui")):
+      for d, _, names in os.walk(base):
+        for n in names:
+          if n.endswith(".py") and self.KEY in _read(os.path.join(d, n)):
+            hits.append(os.path.join(d, n))
+    self.assertEqual(hits, [])                                                  # no big-UI (tici / tizi) row
 
 
 class TestUiStateRead(unittest.TestCase):

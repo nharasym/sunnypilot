@@ -52,6 +52,9 @@ KEYSCAN_TIMEOUT_S = 3   # ssh-keyscan -T
 SUDO_READ_TIMEOUT_S = 2
 ABORT_GRACE_S = 2.0     # SIGTERM to the process group, then SIGKILL
 WAIT_STEP_S = 1.0       # the runner's wait loop = the daemon's 1 s tick
+PROGRESS_FLAG = "-v"    # a transfer's one extra flag: rsync lists each finished file on stdout (the live counter parses these lines).
+                        # NOT --out-format: rsync sends `--log-format=X` to the server for it (seen with openrsync), and the server's
+                        # rrsync wrapper may refuse that; -v is a plain option every rrsync accepts.
 OUTPUT_KEEP = 8192      # bytes of stderr/stdout kept at each end (head + tail)
 
 BINARIES = ("rsync", "ssh", "ssh-keygen", "ssh-keyscan")
@@ -146,12 +149,13 @@ def _common_flags() -> list[str]:
 
 
 def transfer_argv(cfg: TransportConfig, batch_list: str = BATCH_PATH) -> list[str]:
-  """One rsync per segment (or boot/crash batch): --files-from with the source root, never a delete flag (2.4.7)."""
+  """HL-FEAT(log-archive-chunks): one rsync per CHUNK of segments (r95; or one boot/crash batch): --files-from with the source root, never a delete flag (2.4.7).
+  -v lists each file as it finishes: the live counter's input, display only (archiver.ChunkProgress)."""
   root = _check(_SAFE_PATH, cfg.root, "source root")
   if not root.endswith("/"):
     raise ValueError("source root must end with /")
   batch_list = _check(_SAFE_PATH, batch_list, "batch list path")
-  return [_check(_SAFE_PATH, cfg.rsync, "rsync binary"), *_common_flags(), f"--files-from={batch_list}",
+  return [_check(_SAFE_PATH, cfg.rsync, "rsync binary"), *_common_flags(), PROGRESS_FLAG, f"--files-from={batch_list}",
           "-e", ssh_command(cfg), root, remote_spec(cfg)]
 
 
@@ -184,6 +188,16 @@ def files_from_lines(root: str, log_root: str, files: Sequence[str], index: str)
     if rel.startswith("..") or os.path.isabs(rel) or "\n" in rel:
       raise ValueError("payload file outside the log root")
     lines.append(f"{log_rel}/./{rel}")
+  index_rel = files_from_entry(root, os.path.dirname(index))
+  lines.append(f"{index_rel}/./{os.path.basename(index)}")
+  return lines
+
+
+def files_from_lines_chunk(root: str, log_root: str, file_groups: Sequence[Sequence[str]], index: str) -> list[str]:
+  """The --files-from list of one CHUNK: every batch's payload files in order (one group per batch), the index file ONCE, last."""
+  lines: list[str] = []
+  for group in file_groups:
+    lines.extend(files_from_lines(root, log_root, group, index)[:-1])
   index_rel = files_from_entry(root, os.path.dirname(index))
   lines.append(f"{index_rel}/./{os.path.basename(index)}")
   return lines
@@ -227,16 +241,34 @@ def die_with_parent() -> None:
 
 class _Drain(threading.Thread):
   """Reads a pipe to EOF so the child never blocks on a full pipe; keeps the first and the last OUTPUT_KEEP bytes."""
-  def __init__(self, pipe):
+  def __init__(self, pipe, on_line: Callable[[str], None] | None = None):
     super().__init__(daemon=True)
     self.pipe = pipe
     self.head = bytearray()
     self.tail = bytearray()
     self.truncated = False
+    self.on_line = on_line
+    self._partial = bytearray()
+
+  def _lines(self, chunk: bytes) -> None:
+    """Whole lines to the callback (display only: an exception in it, or a line that is not text, is dropped)."""
+    self._partial += chunk
+    while (i := self._partial.find(b"\n")) >= 0:
+      raw = bytes(self._partial[:i])
+      del self._partial[:i + 1]
+      try:
+        self.on_line(raw.decode("utf-8", "replace"))
+      except Exception:
+        pass
+    if len(self._partial) > 4 * OUTPUT_KEEP:
+      self._partial.clear()   # a line that never ends: drop it, never grow
 
   def run(self) -> None:
+    read = getattr(self.pipe, "read1", self.pipe.read)   # read1 returns what has arrived; read(4096) would wait for 4096 bytes (no live lines)
     try:
-      while chunk := self.pipe.read(4096):
+      while chunk := read(4096):
+        if self.on_line is not None:
+          self._lines(chunk)
         if len(self.head) < OUTPUT_KEEP:
           take = OUTPUT_KEEP - len(self.head)
           self.head += chunk[:take]
@@ -310,11 +342,13 @@ class RsyncRunner:
       if not self._in_run:
         _close_pipes(proc)   # inside run() the drain threads own the pipes until they are joined
 
-  def run(self, argv: Sequence[str], should_stop: Callable[[], bool] = lambda: False) -> RunResult:
+  def run(self, argv: Sequence[str], should_stop: Callable[[], bool] = lambda: False,
+          on_line: Callable[[str], None] | None = None) -> RunResult:
+    """`on_line` gets each whole stdout line while the child runs (from the drain thread; display only)."""
     t0 = time.monotonic()
     proc = self.start(argv)
     self._in_run = True
-    drains = [_Drain(p) for p in (proc.stdout, proc.stderr) if p is not None]
+    drains = [_Drain(p, on_line if p is proc.stdout else None) for p in (proc.stdout, proc.stderr) if p is not None]
     for d in drains:
       d.start()
     try:

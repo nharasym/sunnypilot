@@ -686,8 +686,9 @@ class TestStatusText(unittest.TestCase):
                       (125, "archiving 3 of 14, about 2 min left"), (3725, "archiving 3 of 14, about 1 h 2 min left")):
       with self.subTest(eta=eta):
         self.assertEqual(status_text.progress_text({"n": 3, "total": 14, "eta_s": eta}), text)
-    self.assertEqual(rules.eta_s(20_000_000, 10_000_000, 3), 5)
-    self.assertEqual(rules.transfer_block(0.0, "a--1", 1, 2, 0, 10_000_000, None)["eta_s"], 3)
+    self.assertEqual(rules.eta_s(20_000_000, 10_000_000, 3), 2)
+    self.assertEqual(rules.eta_s(20_000_000, 10_000_000, 30), 5)       # 0.1 s a segment: one handshake per chunk of ten
+    self.assertEqual(rules.transfer_block(0.0, "a--1", 1, 2, 0, 10_000_000, None)["eta_s"], 1)
 
   def test_page_lines_and_pill(self):
     s = self._s("waiting", 4, reason=Reason.DRIVING)

@@ -30,7 +30,7 @@ HEARTBEAT_S = 20         # the state param is rewritten at least this often; mus
 STALE_UI_S = 30          # the UI greys the status ("watcher not running (reboot)") when ts is older than this
 SAVED_NETWORKS_S = 60    # the daemon refreshes saved_networks.json this often
 DEFAULT_SPEED_BPS = 10_000_000  # first ETA estimate (the measured pull rate), replaced after the first batch
-HANDSHAKE_S = 1.0        # ETA allowance per remaining segment (one ssh handshake each)
+HANDSHAKE_S = 0.1        # ETA allowance per remaining segment (r95: one ~1 s ssh handshake per chunk of ~10 segments)
 DETAIL_MAX = 80          # the 'other' code keeps at most this many characters of stderr in detail
 STATE_VERSION = 1
 
@@ -668,7 +668,8 @@ def on_stopped(mem: Memory, reason: str, now: float) -> Memory:
 # --- progress and the status param ---
 
 def eta_s(bytes_remaining: int, speed_bps: float | None, segments_remaining: int) -> int:
-  """remaining bytes at the session's measured speed (DEFAULT_SPEED_BPS before the first batch) + HANDSHAKE_S per segment"""
+  """remaining bytes at the session's measured speed (DEFAULT_SPEED_BPS before the first batch) + HANDSHAKE_S per segment (the measured
+  speed already contains the handshakes of the finished chunks; this term only covers the connection set-up still to come)"""
   speed = speed_bps if speed_bps and speed_bps > 0 else DEFAULT_SPEED_BPS
   return max(0, round(max(0, bytes_remaining) / speed + HANDSHAKE_S * max(0, segments_remaining)))
 

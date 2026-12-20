@@ -66,7 +66,7 @@ BLOCKED_PARAMS = {
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
   # HL-FEAT(log-archive): the archive's destination, device key, counters, status and one-shot request are device-only (no remote
-  # redirect, no faked status or request); the two switches LogArchiveEnabled / LogArchiveIncludeQcamera stay writable from the web
+  # redirect, no faked status or request); the switches LogArchiveEnabled / IncludeQcamera / DeleteAfterUpload stay writable from the web
   "LogArchiveDestination",
   "LogArchivePublicKey",
   "LogArchiveStats",

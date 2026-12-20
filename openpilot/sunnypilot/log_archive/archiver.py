@@ -13,21 +13,33 @@ HL-FEAT(log-archive): what the log archive watcher sends and what it remembers (
   full rescan every FULL_RESCAN_S; the deleted-before-archive counter;
 - MarkStore: the per-file xattr user.hihy.archive = b'1' (system/loggerd/xattr_cache), or a dict for tests;
 - ArchiveIndex: the append-only JSON-lines index (write + fsync BEFORE any mark), torn last line truncated at construction;
+- transfer_chunk() (r95): ONE rsync for a chunk of up to CHUNK_SEGMENTS segments / CHUNK_BYTES (boot/crash batches go alone): on exit 0
+  and ONLY then, per segment: index line, then marks. Any other end (failure, abort, stop) marks nothing and the chunk is sent again
+  later (rsync skips what already landed). The -v output feeds ChunkProgress, a display-only counter that never marks.
+  transfer_batch() = a chunk of one;
 - transfer_batch(): list -> rsync -> on exit 0 index line then marks; a deleter collision (a file gone before the start, exit 24,
-  or exit 23 with only missing-source errors) = benign (counted, no failure).
+  or exit 23 with only missing-source errors) = benign (counted, no failure);
+- HL-FEAT(log-archive-delete): delete after archiving (the LogArchiveDeleteAfterUpload switch, r91): Archiver.delete_archived() removes ONE whole segment
+  directory after re-checking, right then, that it is a real segment directory inside the log root, not the live segment, holds no
+  *.lock, is quiet, and that every payload file is marked; Archiver.sweep_archived() does the same for the backlog, oldest first,
+  a bounded number per call. Neither ever touches the deleted-before-archive counter. A file whose size changed after the scan is
+  not marked by complete() (r95). Both take an optional `only` set (segments the index shows were sent to the CURRENT server).
 
 stdlib + xattr_cache + transport at module level: no cereal, no Params, no raylib, nothing from rules.py.
 """
 import json
 import os
 import re
+import stat
+import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections import deque
+from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, field
 
 from openpilot.system.loggerd import xattr_cache
-from openpilot.sunnypilot.log_archive.transport import (ARCHIVE_DIR, BATCH_PATH, LOG_ROOT, RunResult, TransportConfig, files_from_lines,
-                                                        transfer_argv, write_files_from)
+from openpilot.sunnypilot.log_archive.transport import (ARCHIVE_DIR, BATCH_PATH, LOG_ROOT, RunResult, TransportConfig,
+                                                        files_from_lines_chunk, transfer_argv, write_files_from)
 
 MARK_ATTR = "user.hihy.archive"
 MARK_VALUE = b"1"
@@ -38,6 +50,10 @@ LOG_NAMES = ("rlog.zst", "rlog", "qlog.zst", "qlog")
 QCAMERA = "qcamera.ts"
 EXIT_VANISHED = 24      # rsync: some source files vanished (the deleter took them): benign
 EXIT_PARTIAL = 23       # rsync: some files not transferred; benign only when every error is a missing source (2.4.6)
+CHUNK_SEGMENTS = 10     # r95: segments per rsync (one ssh connection + one rsync start for the lot)
+CHUNK_BYTES = 150 * 1024 * 1024   # r95: a chunk stops growing past this (a single bigger segment still goes alone)
+DELETE_RETRY_S = 600.0  # a segment directory whose delete failed (permissions, a busy file) is not tried again before this
+SWEEP_RELIST_S = 60.0   # the backlog sweep lists the log root again at most this often once its queue is empty
 _MISSING_SOURCE_RE = re.compile(r'^(rsync: (\[sender\] )?)?(link_stat ".*" failed: No such file or directory \(2\)|file has vanished: ".*")$')
 _EXIT_SUMMARY_RE = re.compile(r"^rsync (error|warning): some files.*\(code 2[34]\)")
 
@@ -233,6 +249,13 @@ class MarkStore:
   def mark(self, path: str) -> None:
     raise NotImplementedError
 
+  def is_marked_fresh(self, path: str) -> bool:
+    """The mark as it is on the file NOW (no cache): what the delete check asks."""
+    return self.is_marked(path)
+
+  def forget(self, path: str) -> None:
+    """The file is gone: drop whatever is remembered about it."""
+
 
 class XattrMarkStore(MarkStore):
   """user.hihy.archive = b'1' on each FILE through xattr_cache (Linux os.getxattr, macOS ctypes). Anything but ENODATA raises
@@ -242,6 +265,13 @@ class XattrMarkStore(MarkStore):
 
   def mark(self, path: str) -> None:
     xattr_cache.setxattr(path, MARK_ATTR, MARK_VALUE)
+
+  def is_marked_fresh(self, path: str) -> bool:
+    self.forget(path)   # xattr_cache never expires an entry: read the file itself
+    return self.is_marked(path)
+
+  def forget(self, path: str) -> None:
+    xattr_cache._cached_attributes.pop((path, MARK_ATTR), None)
 
 
 class DictMarkStore(MarkStore):
@@ -256,6 +286,9 @@ class DictMarkStore(MarkStore):
     if not os.path.exists(path):
       raise FileNotFoundError(path)
     self.marked.add(path)
+
+  def forget(self, path: str) -> None:
+    self.marked.discard(path)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -292,6 +325,41 @@ def parse_segment_name(name: str) -> tuple[str, int] | None:
   return route, int(seg)
 
 
+class Keep:
+  """Why delete_archived() left a directory alone (DeleteOutcome.kept). None of these is a failure."""
+  NOT_SEGMENT = "not_segment"   # boot, crash, or any name parse_segment_name() refuses
+  NOT_DIR = "not_dir"           # a symlink or a file where the directory should be
+  OUTSIDE = "outside"           # resolves outside the log root
+  NO_ROUTE = "no_route"         # the car is started and the live route is unknown: nothing is deleted
+  LIVE = "live"                 # the live route's newest segment while started
+  LOCKED = "locked"             # a *.lock file: still being written
+  UNEXPECTED = "unexpected"     # a sub-directory, or a payload name that is not a regular file
+  NO_LOGS = "no_logs"           # no rlog / qlog here: nothing proves it was archived
+  UNMARKED = "unmarked"         # a payload file is not marked: the normal scan decides
+  YOUNG = "young"               # a file changed within the quiet period
+  GONE = "gone"                 # already removed by someone else (the stock deleter)
+  OTHER_SERVER = "other_server"  # not in the caller's `only` set: the index does not show it was sent to the CURRENT server (r95, DL-3)
+
+
+@dataclass(frozen=True)
+class DeleteOutcome:
+  name: str
+  deleted: bool              # the whole directory is gone and it was us
+  bytes: int = 0             # bytes of the files we removed (also on a partial delete)
+  kept: str | None = None    # a Keep reason: nothing was touched
+  error: str | None = None   # the exception type of a delete that failed part way (retried after DELETE_RETRY_S)
+
+
+@dataclass(frozen=True)
+class SweepOutcome:
+  deleted: int = 0           # segment directories removed
+  bytes: int = 0
+  failed: int = 0            # deletes that raised
+  examined: int = 0
+  remaining: int = 0         # names still queued for the next call
+  error: str | None = None   # the exception type of the last failed delete
+
+
 @dataclass
 class _ScanState:
   started: bool | None = None
@@ -309,7 +377,8 @@ class Archiver:
 
   def __init__(self, log_root: str = LOG_ROOT, marks: MarkStore | None = None, index_path: str | None = None,
                deleted_before_archive: int = 0, wall: Callable[[], float] = time.time,  # noqa: TID251 (file mtimes are wall clock)
-               mono: Callable[[], float] = time.monotonic, quiet_s: float = QUIET_S, full_rescan_s: float = FULL_RESCAN_S):
+               mono: Callable[[], float] = time.monotonic, quiet_s: float = QUIET_S, full_rescan_s: float = FULL_RESCAN_S,
+               sweep_relist_s: float = SWEEP_RELIST_S):
     self.log_root = log_root
     self.marks = marks if marks is not None else XattrMarkStore()
     self.index = ArchiveIndex(index_path) if index_path else None
@@ -318,10 +387,14 @@ class Archiver:
     self._mono = mono
     self._quiet_s = quiet_s
     self._full_rescan_s = full_rescan_s
+    self._sweep_relist_s = sweep_relist_s
     self._done: set[str] = set()          # segment dirs whose logs are all marked (never revisited) or that hold nothing to send
     self._seen_pending: set[str] = set()  # segment dirs pending at the last full scan (the vanished-unmarked counter)
     self._s = _ScanState()
     self.full_scans = 0
+    self._delete_failed: dict[str, float] = {}   # segment dir -> monotonic time of its failed delete
+    self._sweep_queue: deque[str] = deque()
+    self._sweep_listed = -1e9
 
   # -- scan ------------------------------------------------------------------------------------------------------------------------
 
@@ -465,12 +538,19 @@ class Archiver:
 
   def complete(self, batch: Batch, meta: dict | None = None, pushed_ts: float | None = None) -> dict:
     """After rsync exit 0, in this order: append the index line + fsync, THEN mark every file of the batch. Returns the line.
-    A file that vanished after the send is skipped; any other mark error propagates (the line stays on disk, 2.4.7)."""
+    A file that vanished after the send is skipped; any other mark error propagates (the line stays on disk, 2.4.7).
+    A file whose size is no longer the scan's (written to since rsync read it) is NOT marked: what the server holds is unknown, so
+    it is sent again once it is quiet, and a mark can never license the delete of data that was not copied (r95, DL-4)."""
     line = index_line(batch, meta or {}, self._wall() if pushed_ts is None else pushed_ts)
     if self.index is not None:
       self.index.append(line)
+    sizes = dict(batch.sizes)
+    changed = False
     for f in batch.files:
       try:
+        if os.stat(f).st_size != sizes.get(os.path.basename(f)):
+          changed = True
+          continue
         self.marks.mark(f)
       except FileNotFoundError:
         pass
@@ -482,6 +562,8 @@ class Archiver:
         self._done.add(batch.name)
       else:
         self.invalidate()
+    elif changed:
+      self.invalidate()
     return line
 
   def _logs_all_marked(self, name: str) -> bool:
@@ -491,6 +573,133 @@ class Archiver:
       return all(self.marks.is_marked(os.path.join(path, n)) for n in LOG_NAMES if n in names)
     except OSError:
       return False
+
+
+  # -- delete after archiving (r91) -------------------------------------------------------------------------------------------------
+
+  def _delete_plan(self, name: str, dirs: Iterable[str], started: bool, current_route: str | None,
+                   include_qcamera: bool, only: Container[str] | None = None) -> tuple[str | None, list[tuple[str, int]]]:
+    """(Keep reason, []) or (None, [(path, bytes), ...] in delete order). Everything is read from the disk in this call: the
+    directory itself, its listing, the locks, the marks (uncached) and the mtimes. Raises OSError when something vanishes."""
+    parsed = parse_segment_name(name)
+    if parsed is None or name in IMMEDIATE_DIRS or name in (".", "..") or "/" in name or os.sep in name or "\0" in name:
+      return Keep.NOT_SEGMENT, []
+    if only is not None and name not in only:
+      return Keep.OTHER_SERVER, []
+    path = os.path.join(self.log_root, name)
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+      return Keep.NOT_DIR, []     # lstat: a symlink to a directory is not a directory here
+    if os.path.realpath(path) != os.path.join(os.path.realpath(self.log_root), name):
+      return Keep.OUTSIDE, []
+    if started:
+      if not current_route:
+        return Keep.NO_ROUTE, []
+      if parsed[0] == current_route and not any(p[0] == current_route and p[1] > parsed[1]
+                                                for p in map(parse_segment_name, dirs) if p is not None):
+        return Keep.LIVE, []
+    with os.scandir(path) as it:
+      entries = {e.name: e for e in it}
+    if any(n.endswith(".lock") for n in entries):
+      return Keep.LOCKED, []
+    logs, extra = self._payload_names(set(entries), include_qcamera)
+    if any(e.is_dir(follow_symlinks=False) for e in entries.values()) or \
+       not all(entries[n].is_file(follow_symlinks=False) for n in logs + extra):
+      return Keep.UNEXPECTED, []
+    if not logs:
+      return Keep.NO_LOGS, []
+    if not all(self.marks.is_marked_fresh(os.path.join(path, n)) for n in logs + extra):
+      return Keep.UNMARKED, []
+    stats = {n: e.stat(follow_symlinks=False) for n, e in entries.items()}
+    if self._wall() - max(st.st_mtime for st in stats.values()) < self._quiet_s:
+      return Keep.YOUNG, []
+    # the marked logs go last: until the directory is gone they keep saying "archived", so a delete cut short (power, an error)
+    # is finished by a later sweep and is never mistaken for pending work
+    last = [n for n in extra + logs if n in entries]
+    order = sorted(n for n in entries if n not in last) + last
+    return None, [(os.path.join(path, n), stats[n].st_size) for n in order]
+
+  def delete_archived(self, name: str, started: bool, current_route: str | None, include_qcamera: bool,
+                      dirs: Iterable[str] | None = None, only: Container[str] | None = None) -> DeleteOutcome:
+    """Remove the whole segment directory `name` when, checked right now, it is a real segment directory inside the log root, not
+    the live route's newest segment, without a *.lock, quiet, and every payload file under the current qcamera switch is marked
+    (at least one log). Never raises; never touches the deleted-before-archive counter. A file or the directory that someone
+    else removed first (the stock deleter, the uploader) is fine; any other error stops this delete and parks the name for
+    DELETE_RETRY_S. `only`, when given, is the set of segment names the index shows were sent to the CURRENT server: any other name
+    is kept (Keep.OTHER_SERVER)."""
+    path = os.path.join(self.log_root, name)
+    try:
+      kept, plan = self._delete_plan(name, self._list_dirs() if dirs is None else dirs, started, current_route or None,
+                                     bool(include_qcamera), only)
+    except FileNotFoundError:
+      return DeleteOutcome(name, False, kept=Keep.GONE)
+    except Exception as e:
+      self._delete_failed[name] = self._mono()
+      return DeleteOutcome(name, False, error=type(e).__name__)
+    if kept is not None:
+      return DeleteOutcome(name, False, kept=kept)
+    freed = 0
+    try:
+      for f, size in plan:
+        try:
+          os.unlink(f)
+          freed += size
+        except FileNotFoundError:
+          pass
+        self.marks.forget(f)
+      try:
+        os.rmdir(path)
+      except FileNotFoundError:
+        pass
+    except Exception as e:   # permissions, a file that appeared since the listing (rmdir: not empty), a read-only remount
+      self._delete_failed[name] = self._mono()
+      return DeleteOutcome(name, False, bytes=freed, error=type(e).__name__)
+    self._forget_dir(name)
+    return DeleteOutcome(name, True, bytes=freed)
+
+  def _forget_dir(self, name: str) -> None:
+    """Our own delete: not pending, not "deleted before archiving", and no full rescan just because the count went down."""
+    s = self._s
+    self._done.discard(name)
+    self._seen_pending.discard(name)
+    self._delete_failed.pop(name, None)
+    s.pending = [b for b in s.pending if b.name != name]
+    if s.dir_count > 0:
+      s.dir_count -= 1
+
+  def sweep_archived(self, started: bool, current_route: str | None, include_qcamera: bool, max_delete: int, max_examine: int,
+                     should_stop: Callable[[], bool] = lambda: False, only: Container[str] | None = None) -> SweepOutcome:
+    """The backlog: segment directories archived earlier, oldest first. One call examines at most `max_examine` directories and
+    deletes at most `max_delete`, and stops early when should_stop() says so (asked before every directory); the rest waits in
+    the queue for the next call. An empty queue is filled from one listing of the log root, at most every SWEEP_RELIST_S.
+    Every directory goes through delete_archived(), so each one is re-checked on the disk right before it is removed."""
+    now_m = self._mono()
+    q = self._sweep_queue
+    dirs: list[str] | None = None
+    if not q:
+      if now_m - self._sweep_listed < self._sweep_relist_s:
+        return SweepOutcome()
+      self._sweep_listed = now_m
+      dirs = self._list_dirs()
+      self._delete_failed = {n: t for n, t in self._delete_failed.items() if now_m - t < DELETE_RETRY_S}
+      # names the last full scan saw as pending have unmarked logs: not worth a look (delete_archived would refuse them anyway)
+      q.extend(sorted((n for n in dirs if n not in IMMEDIATE_DIRS and parse_segment_name(n) is not None
+                       and n not in self._seen_pending and n not in self._delete_failed
+                       and (only is None or n in only)), key=_dir_sort_key))
+    deleted = freed = failed = examined = 0
+    error = None
+    while q and deleted < max_delete and examined < max_examine and not should_stop():
+      if dirs is None:
+        dirs = self._list_dirs()   # for the live-segment rule: listed in this call, never carried over from an earlier one
+      name = q.popleft()
+      examined += 1
+      out = self.delete_archived(name, started, current_route, include_qcamera, dirs, only)
+      freed += out.bytes
+      if out.deleted:
+        deleted += 1
+      elif out.error is not None:
+        failed += 1
+        error = out.error
+    return SweepOutcome(deleted, freed, failed, examined, len(q), error)
 
 
 def summarize(batches: Sequence[Batch], deleted_before_archive: int) -> dict:
@@ -580,6 +789,92 @@ class BatchOutcome:
   line: dict | None      # the index line written on completion
 
 
+@dataclass(frozen=True)
+class ChunkOutcome:
+  """What one rsync over a chunk came to. `batches` = the segments rsync was actually asked to send (the ones already gone before the
+  start are not in it). exit 0 -> completed, `lines` = one index line per batch, in order. A deleter collision -> `gone` = the
+  batches whose files are really gone now (noted vanished, one count each), `retry` = the rest were not marked and can be sent
+  again at once; `vanished` with no `gone` = exit 24 with every file still there (counted once, nothing retried)."""
+  batches: tuple[Batch, ...]
+  gone: tuple[Batch, ...]
+  result: RunResult | None     # None: nothing was left to send
+  completed: bool
+  vanished: bool
+  retry: bool
+  lines: tuple[dict, ...]
+
+
+# HL-FEAT(log-archive-chunks): one rsync per chunk of segments (r95), see transfer_chunk
+def make_chunks(batches: Sequence[Batch], max_segments: int | None = None, max_bytes: int | None = None) -> list[list[Batch]]:
+  """Order kept. A boot/crash batch is a chunk of its own; segments fill a chunk until `max_segments` or `max_bytes` (a segment
+  alone over the cap still forms a chunk by itself). The caps default to CHUNK_SEGMENTS / CHUNK_BYTES as they are now."""
+  max_segments = CHUNK_SEGMENTS if max_segments is None else max_segments
+  max_bytes = CHUNK_BYTES if max_bytes is None else max_bytes
+  chunks: list[list[Batch]] = []
+  cur: list[Batch] = []
+  size = 0
+  for b in batches:
+    if b.immediate:
+      if cur:
+        chunks.append(cur)
+        cur, size = [], 0
+      chunks.append([b])
+      continue
+    if cur and (len(cur) >= max_segments or size + b.bytes > max_bytes):
+      chunks.append(cur)
+      cur, size = [], 0
+    cur.append(b)
+    size += b.bytes
+  if cur:
+    chunks.append(cur)
+  return chunks
+
+
+class ChunkProgress:
+  """The live 'n of total' counter of one chunk. DISPLAY ONLY: it never marks, deletes or decides anything; the marks come from
+  rsync's exit 0. Input = rsync's -v lines, one path per finished file (any thread; the other -v lines match no segment and fall away).
+  rsync sorts its file list by path, so segments go in NAME order (not the queue's numeric order: `--10` before `--9`): a segment
+  counts as finished when all its files were reported, or when a segment later in that name order has shown up (files rsync skips
+  because they are already on the server print nothing). A line
+  that is not understood is ignored."""
+  def __init__(self, batches: Sequence[Batch]):
+    self._batches = list(batches)
+    self._index = {b.name: i for i, b in enumerate(self._batches)}
+    order = sorted(range(len(self._batches)), key=lambda i: self._batches[i].name)
+    self._rank = {i: r for r, i in enumerate(order)}
+    self._files = [{os.path.basename(f) for f in b.files} for b in self._batches]
+    self._seen: list[set[str]] = [set() for _ in self._batches]
+    self._high = -1          # highest rank a line was seen for
+    self._lock = threading.Lock()
+
+  def feed(self, line: str) -> None:
+    try:
+      parts = [p for p in line.strip().split("/") if p]
+      for k, part in enumerate(parts):
+        i = self._index.get(part)
+        if i is None:
+          continue
+        with self._lock:
+          self._high = max(self._high, self._rank[i])
+          if k + 1 < len(parts):
+            self._seen[i].add(parts[k + 1])
+        return
+    except Exception:
+      return
+
+  def _done(self) -> list[int]:
+    with self._lock:
+      return [i for i in range(len(self._batches))
+              if self._rank[i] < self._high or (self._files[i] and self._files[i] <= self._seen[i])]
+
+  def finished(self) -> int:
+    """How many segments of the chunk look finished."""
+    return len(self._done())
+
+  def finished_bytes(self) -> int:
+    return sum(self._batches[i].bytes for i in self._done())
+
+
 def only_vanished_errors(stderr) -> bool:
   """True when rsync's stderr holds at least one missing-source line and nothing else but the exit summary: a source file the
   deleter removed BEFORE rsync listed it (`link_stat ... failed: No such file or directory (2)`, exit 23) or while it ran
@@ -593,21 +888,55 @@ def _batch_gone(batch: Batch) -> bool:
   return any(not os.path.lexists(f) for f in batch.files)
 
 
+def transfer_chunk(archiver: Archiver, batches: Sequence[Batch], cfg: TransportConfig, runner, meta: dict | None = None,
+                   should_stop: Callable[[], bool] = lambda: False, batch_list: str = BATCH_PATH,
+                   on_line: Callable[[str], None] | None = None) -> ChunkOutcome:
+  """Write ONE --files-from list (every batch's payload, the index once, last), run rsync once, then:
+  exit 0 -> for each batch in order: index line + fsync, THEN its marks (complete());
+  exit 24, or exit 23 whose only errors are missing sources -> the batches whose files are really gone are noted vanished (one count
+  each) and the others are NOT marked (`retry`); anything else (incl. an abort or a stop) -> nothing marked, the caller classifies
+  result.exit_code/stderr. Batches with a file already gone before the start (the session works from a snapshot and the deleter
+  goes oldest first, like us) are noted vanished without being sent."""
+  gone: list[Batch] = []
+  live: list[Batch] = []
+  for b in batches:
+    if _batch_gone(b):
+      archiver.note_vanished(b)
+      gone.append(b)
+    else:
+      live.append(b)
+  if not live:
+    return ChunkOutcome((), tuple(gone), None, False, bool(gone), False, ())
+  write_files_from(batch_list, files_from_lines_chunk(cfg.root, archiver.log_root, [b.files for b in live], cfg.index))
+  argv = transfer_argv(cfg, batch_list)
+  result = runner.run(argv, should_stop) if on_line is None else runner.run(argv, should_stop, on_line=on_line)
+  if result.exit_code == 0:
+    lines = tuple(archiver.complete(b, meta) for b in live)
+    return ChunkOutcome(tuple(live), tuple(gone), result, True, False, False, lines)
+  vanished_exit = result.exit_code == EXIT_VANISHED or (result.exit_code == EXIT_PARTIAL and only_vanished_errors(result.stderr))
+  if not result.aborted and vanished_exit:
+    now_gone = [b for b in live if _batch_gone(b)]
+    if now_gone:
+      for b in now_gone:
+        archiver.note_vanished(b)
+      gone.extend(now_gone)
+      rest = tuple(b for b in live if b not in now_gone)
+      return ChunkOutcome(rest, tuple(gone), result, False, True, bool(rest), ())
+    if result.exit_code == EXIT_VANISHED:   # a file vanished and every file is still there now: counted once, rescan, no retry
+      archiver.note_vanished(live[0])
+      return ChunkOutcome(tuple(live), tuple(gone), result, False, True, False, ())
+    # exit 23 with only missing-source errors but nothing really gone is NOT benign: it falls through to the caller's classifier
+  return ChunkOutcome(tuple(live), tuple(gone), result, False, False, False, ())
+
+
 def transfer_batch(archiver: Archiver, batch: Batch, cfg: TransportConfig, runner, meta: dict | None = None,
                    should_stop: Callable[[], bool] = lambda: False, batch_list: str = BATCH_PATH) -> BatchOutcome:
-  """Write the --files-from list (payload, index last), run rsync, then: exit 0 -> complete (index line + fsync, then marks);
-  exit 24, or exit 23 whose only errors are missing sources while a batch file is really gone -> note_vanished; anything else
-  (incl. an abort) -> nothing marked, the caller classifies result.exit_code/stderr. A batch with a file already gone (the
-  session works from a snapshot and the deleter goes oldest first, like us) is noted vanished without starting rsync."""
-  if _batch_gone(batch):
-    archiver.note_vanished(batch)
+  """A chunk of one (see transfer_chunk): exit 0 -> complete (index line + fsync, then marks); a file gone before the start, exit 24
+  or exit 23 whose only errors are missing sources while a batch file is really gone -> note_vanished; anything else (incl. an
+  abort) -> nothing marked, the caller classifies result.exit_code/stderr."""
+  out = transfer_chunk(archiver, [batch], cfg, runner, meta, should_stop, batch_list)
+  if out.result is None:
     return BatchOutcome(batch, RunResult(EXIT_VANISHED, "", False, 0.0), False, True, None)
-  write_files_from(batch_list, files_from_lines(cfg.root, archiver.log_root, batch.files, cfg.index))
-  result = runner.run(transfer_argv(cfg, batch_list), should_stop)
-  if result.exit_code == 0:
-    return BatchOutcome(batch, result, True, False, archiver.complete(batch, meta))
-  if not result.aborted and (result.exit_code == EXIT_VANISHED or
-                             (result.exit_code == EXIT_PARTIAL and only_vanished_errors(result.stderr) and _batch_gone(batch))):
-    archiver.note_vanished(batch)
-    return BatchOutcome(batch, result, False, True, None)
-  return BatchOutcome(batch, result, False, False, None)
+  if out.completed:
+    return BatchOutcome(batch, out.result, True, False, out.lines[0])
+  return BatchOutcome(batch, out.result, False, out.vanished, None)
