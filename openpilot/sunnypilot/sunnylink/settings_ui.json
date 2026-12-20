@@ -1694,6 +1694,13 @@
               "description": "Enable driver monitoring even when sunnypilot is not engaged."
             },
             {
+              "key": "DmEyeLessStrict",
+              "widget": "toggle",
+              "needs_onroad_cycle": true,
+              "title": "Less Strict Eyes-Closed Check",
+              "description": "Driver monitoring sometimes reads open eyes as closed and asks you to pay attention again and again. On makes that one check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's driver monitoring numbers may get the device banned from comma's servers. Takes effect at the next start. Default off."
+            },
+            {
               "key": "IsMetric",
               "widget": "toggle",
               "title": "Use Metric System",

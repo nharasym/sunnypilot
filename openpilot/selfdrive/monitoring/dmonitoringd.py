@@ -3,6 +3,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.selfdrive.monitoring.policy import DriverMonitoring
+from openpilot.sunnypilot.selfdrive.monitoring.eye_strictness import monitor_settings  # HL-FEAT(dm-eye)
 
 
 def dmonitoringd_thread():
@@ -13,7 +14,8 @@ def dmonitoringd_thread():
   sm = messaging.SubMaster(['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2',
                             'carControl'], poll='driverStateV2')
 
-  DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+  # HL-FEAT(dm-eye): the stock settings, or with the DmEyeLessStrict switch on a less strict eyes-closed threshold
+  DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), settings=monitor_settings(params), always_on=params.get_bool("AlwaysOnDM"))
   demo_mode=False
 
   # 20Hz <- dmonitoringmodeld
