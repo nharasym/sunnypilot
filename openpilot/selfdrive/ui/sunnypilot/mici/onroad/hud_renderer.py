@@ -12,6 +12,7 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_SIZE
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import max_speed_badge as msb  # HL-FEAT(max-speed-badge)
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import stop_sign_icon as ssi  # HL-FEAT(stop-sign)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.egpu_display import (GPU_AMBER_C, GPU_RED_C, MEM_AMBER_C, MEM_RED_C,  # HL-FEAT(egpu-quiet)
                                                                         EgpuDisplay, EgpuView)
@@ -160,6 +161,7 @@ class HudRendererSP(HudRenderer):
     self._egpu_view = EgpuView()
     self._egpu_start: float | None = None  # ui_state.started_time of the start the display was last reset for
     self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
+    self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -179,6 +181,12 @@ class HudRendererSP(HudRenderer):
                                           car_state.vCruiseCluster, ui_state.is_metric,
                                           sm['carStateSP'].cruiseLowSpeedCluster, sm.alive['carStateSP'] and sm.valid['carStateSP'])
                        if ui_state.received_since_started("carState") else msb.MaxSpeedView())
+
+    # HL-FEAT(stop-sign): hollow while the car camera reports a stop sign, solid while the car stops or holds for it
+    self._stop_sign = (ssi.icon_state(sm.alive['carStateSP'] and sm.valid['carStateSP'], sm['carStateSP'].stopSignCam,
+                                      sm.alive['longitudinalPlanSP'] and sm.valid['longitudinalPlanSP'],
+                                      str(sm['longitudinalPlanSP'].stopSign.state))
+                       if ui_state.received_since_started("carState") else None)
 
     # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict, the green minute and (r90) the
     # no-card minute. Keyed on ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only
@@ -283,7 +291,29 @@ class HudRendererSP(HudRenderer):
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(cx - nsize.x / 2, y + 50 - nsize.y / 2), msb.NUMBER_SIZE, 0,
                     rl.Color(255, 255, 255, style.number_alpha))
 
+  def _draw_stop_sign(self, rect: rl.Rectangle) -> None:
+    """HL-FEAT(stop-sign): the octagon right of the MAX box; hidden while an alert owns the screen, like the box. Each triangle
+    is drawn in both windings (raylib culls one of them)."""
+    state = self._stop_sign
+    if state is None or not self._can_draw_top_icons:
+      return
+    cx, cy = rect.x + ssi.CX, rect.y + ssi.CY
+    solid = state == ssi.SOLID
+    pts = [rl.Vector2(x, y) for x, y in ssi.octagon(cx, cy, ssi.R)]
+    centre = rl.Vector2(cx, cy)
+    fill = rl.Color(*ssi.RED, 235) if solid else rl.Color(0, 0, 0, 120)
+    edge = rl.Color(255, 255, 255, 230) if solid else rl.Color(*ssi.RED, 255)
+    for i in range(8):
+      a, b = pts[i], pts[(i + 1) % 8]
+      rl.draw_triangle_fan([centre, a, b], 3, fill)
+      rl.draw_triangle_fan([centre, b, a], 3, fill)
+      rl.draw_line_ex(a, b, 3, edge)
+    size = measure_text_cached(self._font_bold, ssi.LABEL, ssi.LABEL_SIZE)
+    rl.draw_text_ex(self._font_bold, ssi.LABEL, rl.Vector2(cx - size.x / 2, cy - size.y / 2), ssi.LABEL_SIZE, 0,
+                    rl.Color(255, 255, 255, 255) if solid else rl.Color(*ssi.RED, 255))
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
-    self._draw_max_speed(rect)  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
+    self._draw_max_speed(rect)
+    self._draw_stop_sign(rect)  # HL-FEAT(stop-sign): right of the box, under the blind-spot glyphs  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
     self.blind_spot_indicators.render(rect)

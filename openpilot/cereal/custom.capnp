@@ -209,6 +209,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
   stopAssist @8 :StopAssist;  # HL-FEAT(stop-assist)
+  stopSign @9 :StopSign;  # HL-FEAT(stop-sign)
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -362,6 +363,57 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       noModelCandidate @13;
     }
   }
+
+  # HL-FEAT(stop-sign): fork-owned telemetry of stop_assist/stop_sign.py ("Stop Sign: Full Stop"), written every planner
+  # frame (also while off). Append fields only; never renumber.
+  struct StopSign {
+    state @0 :State;
+    enabled @1 :Bool;         # the ToyotaStopSignStop setting
+    active @2 :Bool;          # an entry was returned to the planner this frame
+    camera @3 :Bool;          # the car camera reports a stop sign (carStateSP.stopSignCam, fresh at the planner)
+    planStopM @4 :Float32;    # this frame's planned slow point (<= 2 m/s within 60 m), m (-1 if none)
+    remainingM @5 :Float32;   # target minus odometer, m (0 when there is no target)
+    aCandidate @6 :Float32;   # accel of the returned entry, m/s^2 (0 when none)
+    aNeed @7 :Float32;        # the control law's required deceleration (positive), m/s^2
+    shouldStop @8 :Bool;      # stop flag of the returned entry
+    holdS @9 :Float32;        # time in HOLD, s
+    reason @10 :Reason;       # why the last episode ended or an arm was refused
+    queue @11 :Bool;          # this episode is the stop after a car ahead left (ToyotaStopSignStopQueue)
+    queueEnabled @12 :Bool;   # the ToyotaStopSignStopQueue setting
+
+    enum State {
+      off @0;
+      idle @1;
+      confirm @2;
+      approach @3;
+      final @4;
+      hold @5;
+      released @6;
+      rampOut @7;
+      faulted @8;
+      queue @9;               # creeping up to the line after the car ahead left
+    }
+
+    enum Reason {
+      none @0;
+      green @1;
+      stopLost @2;
+      lead @3;
+      gas @4;
+      brake @5;
+      disengaged @6;
+      settingOff @7;
+      modelGap @8;
+      modelSwitch @9;
+      newStop @10;
+      tooLate @11;
+      fault @12;
+      noModelCandidate @13;
+      cameraLost @14;
+      queueTimeout @15;
+      queueStopped @16;       # the car stopped well short of the target (something else stopped it)
+    }
+  }
 }
 
 struct OnroadEventSP @0xda96579883444c35 {
@@ -425,6 +477,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     torqueCapArmed @34;
     torqueCapHeld @35;
     torqueCapEnded @36;
+    stopSign @37;  # HL-FEAT(stop-sign)
   }
 }
 
@@ -565,6 +618,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # HL-FEAT(low-set-speed): the experiment "the dash shows the comma's number": the whole-mph set speed the comma is putting
   # on the dash in the car's 0x399 frame (byte 3), 0 = not sending (the dash shows the car's own number)
   cruiseLowDash @10 :UInt8;
+  # HL-FEAT(stop-sign): the car camera reports a stop sign (0x36D byte 3 == 0x71, under 2.5 s old) and that byte while fresh
+  stopSignCam @11 :Bool;
+  roadSignCode @12 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

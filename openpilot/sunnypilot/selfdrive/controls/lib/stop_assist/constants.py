@@ -95,3 +95,38 @@ OFFSET_MIN_FT = 0           # owner, 2026-11-26: the range must allow 0 ft
 OFFSET_MAX_FT = 20          # owner, 2026-11-29: pull back up to 20 ft (r70: 10)
 OFFSET_DEFAULT_FT = 10      # owner, 2026-11-29: "start at 10 ft" (r70: 3; never deployed)
 FT_TO_M = 0.3048
+
+# ======================================================================================================================
+# HL-FEAT(stop-sign): "Stop Sign: Full Stop" (stop_sign.py). Measured on the owner's logs, 2026-12-19, open loop
+# (~/rlogs/analysis_1220_stopsign/plan/plan_stop_sign.md): 277 camera stop-sign episodes, 13 of them not stops.
+# ======================================================================================================================
+SIGN_STOP_V = 2.0           # "the comma agrees": the plan's slowest point is at or below this (the model plans a ~2 m/s roll at
+                            # stop signs). 2.0: 61/121 full stops taken, 0/13 non-stops, no agreement frame at the awkward junction;
+                            # 2.5 and 3.0 take more with thinner margin (one frame from a false stop at 3.0)
+SIGN_MAX_STOP_DIST = 60.0   # ... and lies within this distance
+SIGN_CAM_AGE_S = 0.5        # carStateSP older than this at the planner is no camera reading (it is sent at 100 Hz)
+SIGN_CONFIRM_S = 0.5        # both must agree in every model frame for this long (one failing frame restarts the clock) ...
+SIGN_CONFIRM_MIN = 8        # ... over at least this many frames, with stop points that agree (CONFIRM_SPREAD)
+SIGN_OFFSET_M = 1.0         # fixed pull-back (3 ft): without it the first-in-line stops sat a median 1.0 m past the owner's
+SIGN_MAX_NEED = 2.0         # refuse stops that need more than this from the start (2.3 takes 12 more, 14 reach the cap)
+SIGN_NEW_STOP_M = 20.0      # the replay tracked with NEW_STOP_M_MORE
+SIGN_CAM_LOST_S = 2.0       # during the approach the camera may be silent this long (its message comes once a second) ...
+                            # ... while more than FREEZE_M remain; nearer than that the stop is finished without it (the code
+                            # dropped before the stop in 7 of 121 full stops, always within 3.2 m)
+
+# --- the stop after a car ahead left (ToyotaStopSignStopQueue). Weak evidence: 6 logged cases, see stop_sign.py ---
+SIGN_Q_LEAD_MAX = 10.0      # the car ahead stood at most this far ahead while we stood behind it ...
+SIGN_Q_LEAD_STILL = 0.3     # ... slower than this
+SIGN_Q_SAMPLES = 20         # its distance = the median of the last 20 such model frames (1 s) ...
+SIGN_Q_SAMPLES_MIN = 10     # ... at least 10 of them
+SIGN_Q_MEMORY_S = 4.0       # ... the newest at most this long before we move off
+SIGN_Q_LEAD_LEN = 4.5       # assumed length of the car ahead: the line is taken to be where its front bumper stood. Logged:
+                            # the owner's next stop was 1.5-7.5 m beyond that car's rear bumper (n=6, median 4.7)
+SIGN_Q_V_MAX = 1.8          # creep no faster than this (the owner's own creeps peaked at 1.3-2.2 m/s)
+SIGN_Q_DECEL = 0.8          # the speed allowed at each distance is what this deceleration can still stop
+SIGN_Q_K = 1.5              # accel per m/s of speed error
+SIGN_Q_A_MAX = 0.8          # the creep never accelerates harder than this
+SIGN_Q_JERK = 3.0           # slew of the creep's command
+SIGN_Q_HOLD_REM = 1.5       # a standstill within this of the target is our stop: hold. Farther off, something else stopped the car
+SIGN_Q_MAX_S = 20.0         # a creep longer than this is given up
+SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIGN_Q_LEAD_MAX: it only moved up one place

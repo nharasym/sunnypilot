@@ -20,6 +20,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_crui
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import StopAssist  # HL-FEAT(stop-assist)
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import StopSign  # HL-FEAT(stop-sign)
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
@@ -60,6 +61,7 @@ class LongitudinalPlannerSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, mpc):
     self.events_sp = EventsSP()
     self.stop_assist = StopAssist(CP, self.events_sp)  # HL-FEAT(stop-assist)
+    self.stop_sign = StopSign(CP, self.events_sp)  # HL-FEAT(stop-sign)
     self.resolver = SpeedLimitResolver()
     self.scc = SmartCruiseControl()
     self.resolver = SpeedLimitResolver()
@@ -207,4 +209,5 @@ class LongitudinalPlannerSP:
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
 
     self.stop_assist.fill(longitudinalPlanSP.stopAssist)  # HL-FEAT(stop-assist)
+    self.stop_sign.fill(longitudinalPlanSP.stopSign)  # HL-FEAT(stop-sign)
     pm.send('longitudinalPlanSP', plan_sp_send)
