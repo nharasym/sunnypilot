@@ -133,6 +133,14 @@ class Destination:
     return f"{self.user}@{self.host}:{self.path}"
 
 
+def dest_identity(dest: Destination) -> str:
+  """HL-FIX(log-archive-dest-scope): the full identity of an archive destination, user@host:port:path (port 22 when none is given, one
+  trailing '/' on the path ignored). The index line carries it and the delete checks compare it: the same host with another path or
+  user is ANOTHER destination (r97; r95 compared the host only)."""
+  path = dest.path.rstrip("/") or "/"
+  return f"{dest.user}@{dest.host}:{dest.port or 22}:{path}"
+
+
 _USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 _HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?")
 _PATH_RE = re.compile(r"/[A-Za-z0-9._/+=,@~-]{0,1023}")

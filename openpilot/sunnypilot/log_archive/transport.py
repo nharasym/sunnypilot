@@ -149,7 +149,8 @@ def _common_flags() -> list[str]:
 
 
 def transfer_argv(cfg: TransportConfig, batch_list: str = BATCH_PATH) -> list[str]:
-  """HL-FEAT(log-archive-chunks): one rsync per CHUNK of segments (r95; or one boot/crash batch): --files-from with the source root, never a delete flag (2.4.7).
+  """HL-FEAT(log-archive-chunks): one rsync per CHUNK of segments (r95; or one boot/crash batch): --files-from with the source root,
+  never a delete flag (2.4.7).
   -v lists each file as it finishes: the live counter's input, display only (archiver.ChunkProgress)."""
   root = _check(_SAFE_PATH, cfg.root, "source root")
   if not root.endswith("/"):

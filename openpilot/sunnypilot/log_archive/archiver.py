@@ -34,7 +34,7 @@ import stat
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Container, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from openpilot.system.loggerd import xattr_cache
@@ -320,9 +320,13 @@ def _dir_sort_key(d: str) -> list[str]:
 
 def parse_segment_name(name: str) -> tuple[str, int] | None:
   route, sep, seg = name.rpartition("--")
-  if not sep or not route or not seg.isdigit():
+  # isdigit() is also true for '²' and other non-ASCII digits that int() refuses (r97): such a name is not a segment, it must not raise
+  if not sep or not route or not seg.isascii() or not seg.isdigit():
     return None
-  return route, int(seg)
+  try:
+    return route, int(seg)
+  except ValueError:
+    return None
 
 
 class Keep:
@@ -338,6 +342,7 @@ class Keep:
   UNMARKED = "unmarked"         # a payload file is not marked: the normal scan decides
   YOUNG = "young"               # a file changed within the quiet period
   GONE = "gone"                 # already removed by someone else (the stock deleter)
+  NOT_COVERED = "not_covered"   # r97: a payload file the index does not show (at this size) was sent to the CURRENT destination
   OTHER_SERVER = "other_server"  # not in the caller's `only` set: the index does not show it was sent to the CURRENT server (r95, DL-3)
 
 
@@ -578,7 +583,7 @@ class Archiver:
   # -- delete after archiving (r91) -------------------------------------------------------------------------------------------------
 
   def _delete_plan(self, name: str, dirs: Iterable[str], started: bool, current_route: str | None,
-                   include_qcamera: bool, only: Container[str] | None = None) -> tuple[str | None, list[tuple[str, int]]]:
+                   include_qcamera: bool, only: Mapping[str, Mapping[str, Container[int]]] | None = None) -> tuple[str | None, list[tuple[str, int]]]:
     """(Keep reason, []) or (None, [(path, bytes), ...] in delete order). Everything is read from the disk in this call: the
     directory itself, its listing, the locks, the marks (uncached) and the mtimes. Raises OSError when something vanishes."""
     parsed = parse_segment_name(name)
@@ -610,6 +615,13 @@ class Archiver:
     if not all(self.marks.is_marked_fresh(os.path.join(path, n)) for n in logs + extra):
       return Keep.UNMARKED, []
     stats = {n: e.stat(follow_symlinks=False) for n, e in entries.items()}
+    if only is not None:
+      # HL-FIX(log-archive-dest-scope): marks are per file, not per server, so a mark alone proves nothing about THIS destination (a
+      # qlog marked for server A and an rlog sent to server B would look whole). Every payload file must be in an index line for the
+      # current destination, at the size it has now (a file that grew after its send is not covered either).
+      covered = only[name]
+      if not all(stats[n].st_size in covered.get(n, ()) for n in logs + extra):
+        return Keep.NOT_COVERED, []
     if self._wall() - max(st.st_mtime for st in stats.values()) < self._quiet_s:
       return Keep.YOUNG, []
     # the marked logs go last: until the directory is gone they keep saying "archived", so a delete cut short (power, an error)
@@ -619,13 +631,14 @@ class Archiver:
     return None, [(os.path.join(path, n), stats[n].st_size) for n in order]
 
   def delete_archived(self, name: str, started: bool, current_route: str | None, include_qcamera: bool,
-                      dirs: Iterable[str] | None = None, only: Container[str] | None = None) -> DeleteOutcome:
+                      dirs: Iterable[str] | None = None, only: Mapping[str, Mapping[str, Container[int]]] | None = None) -> DeleteOutcome:
     """Remove the whole segment directory `name` when, checked right now, it is a real segment directory inside the log root, not
     the live route's newest segment, without a *.lock, quiet, and every payload file under the current qcamera switch is marked
     (at least one log). Never raises; never touches the deleted-before-archive counter. A file or the directory that someone
     else removed first (the stock deleter, the uploader) is fine; any other error stops this delete and parks the name for
-    DELETE_RETRY_S. `only`, when given, is the set of segment names the index shows were sent to the CURRENT server: any other name
-    is kept (Keep.OTHER_SERVER)."""
+    DELETE_RETRY_S. `only`, when given, is what the index shows was sent to the CURRENT destination: {segment name: {file name: sizes
+    sent}} (see log_archived._sent_proof). A name not in it is kept (Keep.OTHER_SERVER); so is one with a payload file that is not in
+    it at its current size (Keep.NOT_COVERED, r97)."""
     path = os.path.join(self.log_root, name)
     try:
       kept, plan = self._delete_plan(name, self._list_dirs() if dirs is None else dirs, started, current_route or None,
@@ -667,7 +680,7 @@ class Archiver:
       s.dir_count -= 1
 
   def sweep_archived(self, started: bool, current_route: str | None, include_qcamera: bool, max_delete: int, max_examine: int,
-                     should_stop: Callable[[], bool] = lambda: False, only: Container[str] | None = None) -> SweepOutcome:
+                     should_stop: Callable[[], bool] = lambda: False, only: Mapping[str, Mapping[str, Container[int]]] | None = None) -> SweepOutcome:
     """The backlog: segment directories archived earlier, oldest first. One call examines at most `max_examine` directories and
     deletes at most `max_delete`, and stops early when should_stop() says so (asked before every directory); the rest waits in
     the queue for the next call. An empty queue is filled from one listing of the log root, at most every SWEEP_RELIST_S.
@@ -715,10 +728,12 @@ def _iso_utc(ts: float, z: bool) -> str:
 
 
 def index_line(batch: Batch, meta: dict, pushed_ts: float) -> dict:
-  """{"v", "route", "seg", "files", "dir_mtime", "pushed", "host", "commit", "release", "dongle"}; dir_mtime and pushed are UTC."""
+  """{"v", "route", "seg", "files", "dir_mtime", "pushed", "host", "commit", "release", "dongle", "dest"}; dir_mtime and pushed are UTC.
+  HL-FIX(log-archive-dest-scope): "dest" = rules.dest_identity of the destination the segment was sent to. Lines written before r97
+  have no "dest": the delete checks never match them (a host alone cannot prove the same folder)."""
   return {"v": 1, "route": batch.route, "seg": batch.seg, "files": dict(batch.sizes), "dir_mtime": _iso_utc(batch.dir_mtime, False),
           "pushed": _iso_utc(pushed_ts, True), "host": meta.get("host"), "commit": meta.get("commit"), "release": meta.get("release"),
-          "dongle": meta.get("dongle")}
+          "dongle": meta.get("dongle"), "dest": meta.get("dest")}
 
 
 class ArchiveIndex:
@@ -802,6 +817,7 @@ class ChunkOutcome:
   vanished: bool
   retry: bool
   lines: tuple[dict, ...]
+  moved: bool = False   # HL-FIX(log-archive-dest-scope): rsync exited 0 but the destination changed meanwhile: nothing indexed, marked or deleted
 
 
 # HL-FEAT(log-archive-chunks): one rsync per chunk of segments (r95), see transfer_chunk
@@ -888,9 +904,17 @@ def _batch_gone(batch: Batch) -> bool:
   return any(not os.path.lexists(f) for f in batch.files)
 
 
+def _still_valid(check: Callable[[], bool]) -> bool:
+  try:
+    return bool(check())
+  except Exception:
+    return False   # an unreadable destination is a changed destination
+
+
 def transfer_chunk(archiver: Archiver, batches: Sequence[Batch], cfg: TransportConfig, runner, meta: dict | None = None,
                    should_stop: Callable[[], bool] = lambda: False, batch_list: str = BATCH_PATH,
-                   on_line: Callable[[str], None] | None = None) -> ChunkOutcome:
+                   on_line: Callable[[str], None] | None = None,
+                   still_valid: Callable[[], bool] | None = None) -> ChunkOutcome:
   """Write ONE --files-from list (every batch's payload, the index once, last), run rsync once, then:
   exit 0 -> for each batch in order: index line + fsync, THEN its marks (complete());
   exit 24, or exit 23 whose only errors are missing sources -> the batches whose files are really gone are noted vanished (one count
@@ -911,6 +935,10 @@ def transfer_chunk(archiver: Archiver, batches: Sequence[Batch], cfg: TransportC
   argv = transfer_argv(cfg, batch_list)
   result = runner.run(argv, should_stop) if on_line is None else runner.run(argv, should_stop, on_line=on_line)
   if result.exit_code == 0:
+    if still_valid is not None and not _still_valid(still_valid):
+      # HL-FIX(log-archive-dest-scope): the destination changed while rsync ran: these segments went to the OLD server. Index and
+      # mark nothing (they are sent again to the new one) and let nothing be deleted on the strength of this send.
+      return ChunkOutcome(tuple(live), tuple(gone), result, False, False, False, (), True)
     lines = tuple(archiver.complete(b, meta) for b in live)
     return ChunkOutcome(tuple(live), tuple(gone), result, True, False, False, lines)
   vanished_exit = result.exit_code == EXIT_VANISHED or (result.exit_code == EXIT_PARTIAL and only_vanished_errors(result.stderr))

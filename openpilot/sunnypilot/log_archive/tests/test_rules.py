@@ -355,6 +355,15 @@ class TestDestination(unittest.TestCase):
     d = rules.parse_destination("archive@nas.lan:2222:/inbox")
     self.assertEqual((d.user, d.host, d.port, d.path, d.target), ("archive", "nas.lan", 2222, "/inbox", "archive@nas.lan:/inbox"))
 
+  def test_identity_is_user_host_port_and_path(self):   # HL-FIX(log-archive-dest-scope)
+    def ident(t):
+      return rules.dest_identity(rules.parse_destination(t))
+    self.assertEqual(ident("archive@nas.lan:/inbox"), "archive@nas.lan:22:/inbox")
+    self.assertEqual(ident("archive@nas.lan:22:/inbox/"), ident("archive@nas.lan:/inbox"))   # port 22 = none, trailing slash ignored
+    self.assertEqual(ident("u@h:/"), "u@h:22:/")
+    for other in ("archive@nas.lan:/other", "other@nas.lan:/inbox", "archive@nas.lan:2222:/inbox", "archive@nas2.lan:/inbox"):
+      self.assertNotEqual(ident(other), ident("archive@nas.lan:/inbox"), other)
+
   def test_invalid(self):
     for text in ("", None, "host:/x", "user@host", "user@host:inbox", "user@host:0:/x", "user@host:70000:/x", "user@ho st:/x",
                  "user@host:/in box", "-oProxyCommand=x@host:/", "user@-host:/", "user@host:/x;rm", "user@host:22:33:/x"):
