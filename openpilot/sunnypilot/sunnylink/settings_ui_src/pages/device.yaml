@@ -91,6 +91,18 @@ sections:
     - type: param
       key: LogArchiveEnabled
       equals: true
+  # HL-FEAT(log-archive-delete): off by default; the text must say what else is deleted with a segment
+  - key: LogArchiveDeleteAfterUpload
+    widget: toggle
+    title: Delete From Device After Archiving
+    description: Once a drive segment has been copied to the server it is deleted from the device, including its small preview files,
+      so drives not yet sent to comma connect may be missing there. The whole segment goes, also what was never copied, such as
+      HD video and, when its switch is off, the low-res video. Segments copied earlier are deleted too, while parked, but only
+      those copied to the server that is set now. Drive data then lives only on the server. Default off.
+    enablement:
+    - type: param
+      key: LogArchiveEnabled
+      equals: true
   - key: LogArchiveDestination
     widget: info
     blocked: true

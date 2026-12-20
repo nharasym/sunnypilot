@@ -33,7 +33,7 @@ CHECKLIST_SSH = " ".join([
 ])
 CHECKLIST_TRANSFER = " ".join([
   "rsync -rt --sparse -z --skip-compress=zst/ts --partial --partial-dir=.rsync-partial --timeout=30",
-  "--files-from=/tmp/archtest_batch.txt -e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/ 'comma-archive@<SERVER_IP>:/'",
+  "-v --files-from=/tmp/archtest_batch.txt -e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/ 'comma-archive@<SERVER_IP>:/'",
 ])
 CHECKLIST_PROBE = " ".join([
   "rsync -rt --sparse -z --skip-compress=zst/ts --partial --partial-dir=.rsync-partial --timeout=30 --ignore-times",
@@ -65,7 +65,7 @@ class FakeRunner:
     self.results = list(results)
     self.calls: list[list[str]] = []
 
-  def run(self, argv, should_stop=lambda: False):
+  def run(self, argv, should_stop=lambda: False, on_line=None):
     self.calls.append(list(argv))
     return self.results.pop(0)
 
@@ -76,11 +76,11 @@ class FakeRunner:
 class TestArgv(unittest.TestCase):
   def test_transfer_argv_exact(self):
     argv = T.transfer_argv(_cfg(), "/dev/shm/hihy_log_archive/batch.txt")
-    self.assertEqual(argv[:9], ["rsync", "-rt", "--sparse", "-z", "--skip-compress=zst/ts", "--partial", "--partial-dir=.rsync-partial",
-                                "--timeout=30", "--files-from=/dev/shm/hihy_log_archive/batch.txt"])
-    self.assertEqual(argv[9], "-e")
-    self.assertEqual(argv[11:], ["/data/", "comma-archive@192.168.2.50:/"])
-    self.assertEqual(len(argv), 13)
+    self.assertEqual(argv[:10], ["rsync", "-rt", "--sparse", "-z", "--skip-compress=zst/ts", "--partial", "--partial-dir=.rsync-partial",
+                                 "--timeout=30", "-v", "--files-from=/dev/shm/hihy_log_archive/batch.txt"])
+    self.assertEqual(argv[10], "-e")
+    self.assertEqual(argv[12:], ["/data/", "comma-archive@192.168.2.50:/"])
+    self.assertEqual(len(argv), 14)
 
   def test_ssh_option_string(self):
     ssh = T.ssh_command(_cfg())
@@ -223,6 +223,49 @@ class TestFilesFrom(unittest.TestCase):
       self.assertEqual(os.listdir(os.path.dirname(path)), ["batch.txt"])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class TestChunkListAndStream(unittest.TestCase):
+  def test_chunk_list_has_every_payload_then_the_index_once(self):
+    lines = T.files_from_lines_chunk("/data/", "/data/media/0/realdata",
+                                     [["/data/media/0/realdata/a--0/rlog.zst", "/data/media/0/realdata/a--0/qlog.zst"],
+                                      ["/data/media/0/realdata/a--1/rlog.zst"]], "/data/hihy/log_archive/archive_index.jsonl")
+    self.assertEqual(lines, ["media/0/realdata/./a--0/rlog.zst", "media/0/realdata/./a--0/qlog.zst", "media/0/realdata/./a--1/rlog.zst",
+                             "hihy/log_archive/./archive_index.jsonl"])
+    with self.assertRaises(ValueError):
+      T.files_from_lines_chunk("/data/", "/data/media/0/realdata", [["/etc/passwd"]], "/data/hihy/log_archive/archive_index.jsonl")
+
+  def test_runner_hands_each_whole_stdout_line_over_while_the_child_runs(self):
+    got = []
+    runner = T.RsyncRunner(wait_step_s=0.05)
+    res = runner.run(["sh", "-c", "printf 'hihy:a/rlog.zst\\nhihy:a/ql'; sleep 0.3; printf 'og.zst\\nlast-no-newline'"], on_line=got.append)
+    self.assertEqual(res.exit_code, 0)
+    self.assertEqual(got, ["hihy:a/rlog.zst", "hihy:a/qlog.zst"])              # a line split across two reads arrives whole; no half line
+    self.assertIn("last-no-newline", res.stdout)                                # the bounded stdout copy is unchanged
+
+  def test_lines_arrive_before_the_child_ends(self):
+    seen = []
+    runner = T.RsyncRunner(wait_step_s=0.05)
+    t0 = time.monotonic()
+    res = runner.run(["sh", "-c", "echo first; sleep 1.5; echo second"], on_line=lambda ln: seen.append((ln, time.monotonic() - t0)))
+    self.assertEqual([ln for ln, _ in seen], ["first", "second"])
+    self.assertLess(seen[0][1], 1.0)                                            # streamed, not collected at the end
+    self.assertEqual(res.exit_code, 0)
+
+  def test_a_raising_callback_and_an_endless_line_do_not_hurt_the_child(self):
+    def boom(line):
+      raise RuntimeError("display bug")
+    runner = T.RsyncRunner(wait_step_s=0.05)
+    res = runner.run(["sh", "-c", "echo a; head -c 200000 /dev/zero | tr '\\0' x; echo; echo b; exit 0"], on_line=boom)
+    self.assertEqual(res.exit_code, 0)
+    got = []
+    runner.run(["sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x; echo; echo b"], on_line=got.append)
+    self.assertEqual(got[-1], "b")                                              # the huge line was dropped, the next one arrived
+    self.assertTrue(all(len(x) < 5 * T.OUTPUT_KEEP for x in got))
+
+  def test_no_callback_changes_nothing(self):
+    res = T.RsyncRunner(wait_step_s=0.05).run(["sh", "-c", "echo out; echo err >&2"])
+    self.assertEqual((res.stdout.strip(), res.stderr.strip()), ("out", "err"))
 
 
 class TestRsyncRunner(unittest.TestCase):

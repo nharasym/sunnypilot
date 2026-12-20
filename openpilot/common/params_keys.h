@@ -322,6 +322,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // SSIDs and keys never live in a param (files under /data/hihy/log_archive). Five keys are in sunnylinkd BLOCKED_PARAMS.
     {"LogArchiveEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"LogArchiveIncludeQcamera", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"LogArchiveDeleteAfterUpload", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"LogArchiveDestination", {PERSISTENT | DONT_LOG, STRING}},
     {"LogArchivePublicKey", {PERSISTENT | DONT_LOG, STRING}},
     {"LogArchiveStats", {PERSISTENT | DONT_LOG, JSON}},
