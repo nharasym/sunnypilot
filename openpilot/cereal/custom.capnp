@@ -380,6 +380,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     reason @10 :Reason;       # why the last episode ended or an arm was refused
     queue @11 :Bool;          # this episode is the stop after a car ahead left (ToyotaStopSignStopQueue)
     queueEnabled @12 :Bool;   # the ToyotaStopSignStopQueue setting
+    go @13 :Bool;             # the model's planner entry was raised this frame (go after the accelerator at a sign)
 
     enum State {
       off @0;

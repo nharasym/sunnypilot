@@ -35,6 +35,16 @@ has the car, as stock. HERE THE COMMA DOES NOT AGREE WITH ANYTHING: this part ac
 Evidence is 6 logged cases with the true stop 1.5-7.5 m beyond the lead's rear bumper, so expect errors of a car's
 half-length either way.
 
+Go after the accelerator (go(), no switch of its own). The hold ends on the accelerator, but stopped at the sign the
+model keeps asking to stop, so the planner would brake again the moment the foot lifts. The accelerator pressed at a
+standstill at a sign is the driver's go: until the car has rolled SIGN_GO_TRAVEL_M and reached SIGN_GO_V the model's
+entry in the planner's list loses its stop flag and is raised to at least SIGN_GO_ACCEL. "At a sign" is one of two
+things, nothing else: the accelerator ended this feature's HOLD and the car is still within SIGN_GO_HELD_M of that spot
+(no brake and no disengage since), or the camera reports the sign right now with no car standing close ahead (that
+one is the queue's or the follow planner's). The lead and cruise entries and every Stop Assist entry are untouched, so
+a car ahead still limits it. The brake, a disengage or the model braking harder than SIGN_GO_MODEL_BRAKE end it at
+once; SIGN_GO_MAX_S after the foot lifted it is given up. An error in it turns the feature off (fault), as elsewhere.
+
 Contract as StopAssist: update(sm, candidates) -> [] or [(float accel, SOURCE_E2E, bool should_stop)], fill(struct)
 writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept = reads nothing.
 """
@@ -99,6 +109,13 @@ class StopSign(StopAssist):
     self._q_t0 = 0
     self._q_requeue_t0: int | None = None
     self._q_episode = False
+    # go after the accelerator
+    self._f = None             # this frame's inputs (None: nothing was read)
+    self._go_on = False
+    self._go_held_s: float | None = None   # odometer where the accelerator ended a HOLD (None: not, or cancelled since)
+    self._go_s0 = 0.0
+    self._go_t_rel: int | None = None   # when the foot lifted (None while it is down)
+    self._go_out = False       # the model's entry was changed this frame
 
   # ---------------------------------------------------------------- settings, inputs
 
@@ -119,6 +136,10 @@ class StopSign(StopAssist):
     self._cam = False
     self._q_reset()
     return super()._off()
+
+  def _step(self, sm, candidates) -> list:
+    self._f = None
+    return super()._step(sm, candidates)
 
   def _read_frame(self, sm):
     t_last = self._t_last_stop
@@ -144,6 +165,7 @@ class StopSign(StopAssist):
         math.isfinite(f.v)):
       self._s += max(f.v, 0.0) * f.dt
       f.s = self._s
+    self._f = f
     return f
 
   @staticmethod
@@ -174,12 +196,77 @@ class StopSign(StopAssist):
       ss.reason = int(self._reason)
       ss.queue = bool(self._q_episode)
       ss.queueEnabled = bool(self._queue_on)
+      ss.go = bool(self._go_out)
     except Exception:
       self._fault("fill")
       try:
         ss.state = int(State.FAULTED)
       except Exception:
         pass
+
+  def go(self, candidates) -> list:
+    """After update(), on the planner's full list: the list itself, or a copy whose model entry (index 2, source e2e:
+    the stock planner's order) is (max(accel, the go accel), e2e, False). Never raises."""
+    try:
+      self._go_out = False
+      f, self._f = self._f, None
+      if f is None or self._faulted or not self._setting_on:
+        self._go_on = False
+        self._go_held_s = None
+        return candidates
+      a_go = self._go_step(f)
+      if a_go is None or len(candidates) < 3 or candidates[2][1] != SOURCE_E2E:
+        return candidates
+      out = list(candidates)
+      out[2] = (max(float(candidates[2][0]), a_go), SOURCE_E2E, False)
+      self._go_out = True
+      return out
+    except Exception:
+      self._go_on = False
+      self._go_held_s = None
+      self._go_out = False
+      try:
+        self._fault("go")
+      except Exception:
+        pass
+      return candidates
+
+  def _go_step(self, f) -> float | None:
+    """The go accel of this frame, or None (not latched, or the foot is still down: the driver has the car)."""
+    if f.brake or not f.enabled:
+      self._go_on = False
+      self._go_held_s = None
+      return None
+    if self._go_held_s is not None and not (f.s - self._go_held_s <= C.SIGN_GO_HELD_M):
+      self._go_held_s = None  # the car has left the spot it was held at
+    if not self._go_on:
+      if not (f.gas and f.standstill):
+        return None
+      lead_close = f.lead_present and f.lead_drel <= C.SIGN_Q_LEAD_MAX
+      by_camera = self._cam and not lead_close and self._state in (State.IDLE, State.CONFIRM, State.RELEASED)
+      if self._go_held_s is None and not by_camera:
+        return None
+      self._go_on = True
+      self._go_s0 = f.s
+      self._go_t_rel = None
+      if self._state in (State.IDLE, State.CONFIRM):
+        self._release(f, Reason.GAS)  # this sign is not taken again (re-arm only after RELEASED_TRAVEL_M)
+      return None
+    if (f.s - self._go_s0 >= C.SIGN_GO_TRAVEL_M and f.v >= C.SIGN_GO_V) or f.a_model < -C.SIGN_GO_MODEL_BRAKE:
+      self._go_on = False
+      self._go_held_s = None
+      return None
+    if f.gas:
+      self._go_t_rel = None
+      return None
+    if self._go_t_rel is None:
+      self._go_t_rel = f.t
+    since = (f.t - self._go_t_rel) / 1e9
+    if since >= C.SIGN_GO_MAX_S:
+      self._go_on = False
+      self._go_held_s = None
+      return None
+    return min(C.SIGN_GO_ACCEL, C.SIGN_GO_A0 + C.SIGN_GO_JERK * since)
 
   def _add_event(self) -> None:
     """Only the fault notice is an alert. A stop raises none: on the comma four any alert takes the top of the screen and
@@ -202,6 +289,8 @@ class StopSign(StopAssist):
     """FINAL and HOLD. The pedals and a disengage first, whatever else is wrong with the frame; then nothing but the
     setting (FINAL eases out, a hold stays) and a long model gap in FINAL end the stop."""
     if f.gas:
+      if self._state == State.HOLD and f.standstill:
+        self._go_held_s = f.s  # go(): the driver's go at this sign
       return self._release(f, Reason.GAS)
     if f.brake or not f.long_active or not f.enabled:
       return self._end(State.IDLE, Reason.BRAKE if f.brake else Reason.DISENGAGED)
