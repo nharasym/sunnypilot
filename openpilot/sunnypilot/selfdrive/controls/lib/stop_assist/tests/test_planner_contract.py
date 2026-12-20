@@ -28,6 +28,7 @@ SP = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "controls", "lib", "long
 LONG_MPC = os.path.join(OPENPILOT, "selfdrive", "controls", "lib", "longitudinal_mpc_lib", "long_mpc.py")
 HOOK = "candidates += self.stop_assist.update(sm, candidates)"
 MARKER = "# HL-FEAT(stop-assist)"
+GO = "candidates = self.stop_sign.go(candidates)"
 
 
 def _read(path):
@@ -61,7 +62,10 @@ class TestStockPlannerContract(unittest.TestCase):
     self.update = _method(self.tree, "LongitudinalPlanner", "update")
     body = self.update.body
     idx = [i for i, s in enumerate(body) if isinstance(s, ast.Assign) and _touches_candidates(s)]
-    assert len(idx) == 1, "the candidates list must be built exactly once, unconditionally, at the top of update()"
+    # HL-FEAT(stop-sign) go after the accelerator: the one other assignment, StopSign.go() on the finished list (it
+    # can only raise the model's own entry and clear that entry's stop flag: test_sign_go)
+    assert len(idx) == 2, "the candidates list must be built exactly once, unconditionally, at the top of update()"
+    assert ast.unparse(body[idx[1]]) == GO, ast.unparse(body[idx[1]])
     self.i = idx[0]
     self.body = body
 
@@ -79,7 +83,8 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_hook_line_follows_the_list_then_min_then_any(self):
     # HL-FEAT(stop-sign): its hook is the second one, right after Stop Assist's and before the selection
-    hook, hook2, select, flag = self.body[self.i + 1], self.body[self.i + 2], self.body[self.i + 3], self.body[self.i + 4]
+    hook, hook2, go, select, flag = (self.body[self.i + k] for k in range(1, 6))
+    assert isinstance(go, ast.Assign) and ast.unparse(go) == GO, ast.unparse(go)
     assert isinstance(hook, ast.AugAssign) and ast.unparse(hook) == HOOK, ast.unparse(hook)
     assert isinstance(hook2, ast.AugAssign) and ast.unparse(hook2) == "candidates += self.stop_sign.update(sm, candidates)", ast.unparse(hook2)
     assert isinstance(select, ast.Assign) and ast.unparse(select.value) == "min(candidates, key=lambda c: c[0])"
@@ -96,9 +101,9 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_nothing_overrides_the_selection_afterwards(self):
     # the min() and the OR are final: only the stock clip follows, and no later statement reassigns either output
-    nxt = self.body[self.i + 5]
+    nxt = self.body[self.i + 6]
     assert ast.unparse(nxt) == "self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)", ast.unparse(nxt)
-    for stmt in self.body[self.i + 6:]:
+    for stmt in self.body[self.i + 7:]:
       for node in ast.walk(stmt):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
           targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -130,7 +135,7 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_nothing_else_touches_the_list(self):
     touched = [n for n in ast.walk(self.update) if _touches_candidates(n)]
-    assert len(touched) == 3, [ast.unparse(n) for n in touched]  # the list, our hook and HL-FEAT(stop-sign)'s
+    assert len(touched) == 4, [ast.unparse(n) for n in touched]  # the list, our hook, HL-FEAT(stop-sign)'s and its go()
 
   def test_the_hunk_is_one_marked_line_and_nothing_else(self):
     lines = [ln for ln in self.src.splitlines() if "stop_assist" in ln or "HL-FEAT(stop-assist)" in ln]

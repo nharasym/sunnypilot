@@ -132,3 +132,15 @@ SIGN_Q_JERK = 3.0           # slew of the creep's command
 SIGN_Q_HOLD_REM = 1.5       # a standstill within this of the target is our stop: hold. Farther off, something else stopped the car
 SIGN_Q_MAX_S = 20.0         # a creep longer than this is given up
 SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIGN_Q_LEAD_MAX: it only moved up one place
+
+# --- go after the accelerator at a stop sign (StopSign.go). Measured 2026-12: at 3 sign stops the hold was released by
+# the accelerator, but stopped at the sign the model keeps its stop flag up, so the brake came back 0.15-0.25 s after
+# the foot lifted (2-6 taps each). Once rolling the model itself asked to go (+0.4 m/s^2 by 0.7 m/s) ---
+SIGN_GO_ACCEL = 0.6         # the model's entry is raised to at least this (the owner's own starts there: 1.0-2.6) ...
+SIGN_GO_A0 = 0.1            # ... from this (the planner's own "go" threshold, GO_ACCEL) ...
+SIGN_GO_JERK = 1.0          # ... at this rate from the moment the foot lifts
+SIGN_GO_TRAVEL_M = 3.0      # done after this much travel ...
+SIGN_GO_V = 1.34            # ... at or above this speed (3 mph): the model drives on by itself from here
+SIGN_GO_MAX_S = 5.0         # given up this long after the foot lifted if the car has not got there (something is in the way)
+SIGN_GO_HELD_M = 1.5        # "this feature held the car here": within this of where the accelerator ended the hold
+SIGN_GO_MODEL_BRAKE = 0.5   # the model braking harder than this ends it (standing at a sign it asks -0.1 to +0.1; rolling, +0.4 and up)
