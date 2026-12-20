@@ -102,8 +102,10 @@ class TestGo(unittest.TestCase):
       self.assertEqual((type(a1), after[2][1], after[2][2]), (float, SOURCE_E2E, False))
       self.assertGreaterEqual(a1, a0)
       self.assertLessEqual(a1, max(a0, C.SIGN_GO_ACCEL) + 1e-9)
-    # eased in: the first raised value is the go threshold, not the full go accel
-    self.assertAlmostEqual(cam.changed[0][1][2][0], C.SIGN_GO_A0, delta=0.06)
+    # while the foot was down only the stop flag was cleared; then eased in from the go threshold, not the full go accel
+    raised = [(b, a) for b, a in cam.changed if a[2][0] != float(b[2][0])]
+    self.assertEqual(cam.changed[0][1][2][0], float(cam.changed[0][0][2][0]))
+    self.assertAlmostEqual(raised[0][1][2][0], C.SIGN_GO_A0, delta=0.06)
     # it ended by travel: the last changed frame is within a few metres
     self.assertLess(len(cam.changed), int(C.SIGN_GO_MAX_S / 0.05))
 
@@ -155,9 +157,38 @@ class TestGo(unittest.TestCase):
     self.assertEqual(ss.state, State.IDLE)
     x0 = sim.x
     tap(sim)
-    self.assertEqual((ss.state, ss.reason), (State.RELEASED, Reason.GAS))
-    sim.run(200)
+    self.assertEqual(ss.state, State.IDLE)        # a go on the camera alone leaves the state machine alone ...
+    recs = sim.run(200)
     self.assertGreater(sim.x - x0, 10.0)
+    self.assertFalse(any(r['entries'] for r in recs))   # ... and the sign at the line is not taken again
+
+  def test_a_tap_far_short_of_the_sign_does_not_lose_the_sign(self):
+    p = Params(True, False)
+    ss = StopSign(NS(openpilotLongitudinalControl=True), FakeEvents(), p)
+    cam = GoCam(ss)
+    sim = StuckSim(cam, v0=0.0, stop_at=60.0)   # standing 60 m short, the camera already reports the sign
+    sim.run(10)
+    tap(sim, frames=100)                         # the driver drives up to speed
+    self.assertFalse(ss._go_on)
+    self.assertGreater(sim.v, C.ARM_V_MIN)
+    self.assertLess(sim.x, 30.0)
+    r = sim.run_until(lambda r: r['state'] == State.HOLD, max_frames=1200)
+    self.assertLess(r['v'], 0.05)
+    self.assertLess(sim.x, 60.0)
+    self.assertGreater(sim.x, 55.0)
+
+  def test_a_foot_held_down_at_a_crawl_keeps_no_go_alive(self):
+    sim, cam, ss = held()
+    sim.gas = True
+    for _ in range(int(C.SIGN_GO_END_M / 0.05) + 40):
+      sim.v = min(sim.v, 1.0)                    # crawling below SIGN_GO_V with the foot down
+      sim.step()
+    self.assertFalse(ss._go_on)
+    n = len(cam.changed)
+    sim.gas = False
+    sim.a_model_override = -0.2
+    sim.run(40)
+    self.assertEqual(len(cam.changed), n)
 
   def test_no_sign_no_go(self):
     sim, cam, ss = held()
@@ -195,7 +226,9 @@ class TestGo(unittest.TestCase):
   def test_pressing_longer_is_the_driver_driving(self):
     sim, cam, ss = held()
     tap(sim, frames=120)          # the foot stays down until well past the end condition
-    self.assertFalse(cam.changed)
+    self.assertTrue(cam.changed)
+    for before, after in cam.changed:   # the stop flag only: the model's accel is never raised under the driver's foot
+      self.assertEqual((after[2][0], after[2][2]), (float(before[2][0]), False))
     self.assertFalse(ss._go_on)
 
   def test_go_never_raises(self):
@@ -303,13 +336,32 @@ class TestGoOnlyAtTheSign(unittest.TestCase):
 
   def test_given_up_after_the_timeout_and_the_stop_flag_is_back(self):
     sim, cam, ss = held()
-    sim.cruise_accel = 0.0           # something keeps the car from rolling although nothing asks for a stop
-    sim.mpc_accel = 0.0
+    sim.cruise_accel = 0.12          # the car only creeps (nothing asks for a stop): it does not get there in time
+    sim.mpc_accel = 0.12
+    x0 = sim.x
     tap(sim, frames=1)
-    recs = sim.run(int(C.SIGN_GO_MAX_S / 0.05) + 20)
+    self.assertTrue(ss._go_on)
+    sim.run(int(C.SIGN_GO_MAX_S / 0.05) - 2)
+    self.assertTrue(ss._go_on)
+    self.assertLess(sim.x - x0, C.SIGN_GO_TRAVEL_M)
+    sim.run(4)
     self.assertFalse(ss._go_on)
-    self.assertTrue(recs[-1]['out_stop'])
-    self.assertLessEqual(len(cam.changed), int(C.SIGN_GO_MAX_S / 0.05) + 1)
+    n = len(cam.changed)
+    sim.run(20)
+    self.assertEqual(len(cam.changed), n)
+
+
+class TestGoFault(unittest.TestCase):
+  def test_a_fault_in_go_during_a_hold_keeps_the_car_held(self):
+    sim, _, ss = held()
+    x0 = sim.x
+    ss._go_step = None                # go() raises on its next frame
+    with quiet_faults() as log:
+      recs = sim.run(60)
+    self.assertEqual(log.exceptions, 1)
+    self.assertEqual(ss.state, State.FAULTED)
+    self.assertTrue(all(r['out_stop'] for r in recs))
+    self.assertEqual(sim.x, x0)
 
 
 class TestGoWiring(unittest.TestCase):
@@ -338,7 +390,8 @@ class TestGoWiring(unittest.TestCase):
   def test_constants(self):
     self.assertEqual((C.SIGN_GO_ACCEL, C.SIGN_GO_A0, C.SIGN_GO_JERK, C.SIGN_GO_TRAVEL_M, C.SIGN_GO_V, C.SIGN_GO_MAX_S),
                      (0.6, 0.1, 1.0, 3.0, 1.34, 5.0))
-    self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE), (1.5, 0.5))
+    self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE, C.SIGN_GO_END_M, C.SIGN_GO_ARM_BLOCK_M), (1.5, 0.3, 6.0, 10.0))
+    self.assertGreater(C.SIGN_GO_END_M, C.SIGN_GO_TRAVEL_M)
     self.assertLess(C.SIGN_GO_HELD_M, C.SIGN_GO_TRAVEL_M)
     self.assertEqual(C.SIGN_GO_A0, C.GO_ACCEL)
     self.assertLess(C.SIGN_GO_TRAVEL_M, C.RELEASED_TRAVEL_M)

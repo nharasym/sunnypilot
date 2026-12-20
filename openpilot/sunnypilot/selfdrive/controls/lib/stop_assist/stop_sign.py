@@ -43,7 +43,10 @@ things, nothing else: the accelerator ended this feature's HOLD and the car is s
 (no brake and no disengage since), or the camera reports the sign right now with no car standing close ahead (that
 one is the queue's or the follow planner's). The lead and cruise entries and every Stop Assist entry are untouched, so
 a car ahead still limits it. The brake, a disengage or the model braking harder than SIGN_GO_MODEL_BRAKE end it at
-once; SIGN_GO_MAX_S after the foot lifted it is given up. An error in it turns the feature off (fault), as elsewhere.
+once; SIGN_GO_MAX_S after the foot lifted it is given up, and SIGN_GO_END_M of travel end it whatever the speed. While
+the foot is down only the stop flag is cleared (so the start is not delayed by the planner's stop debounce). A go
+taken on the camera alone leaves the state machine alone: it only blocks arming for SIGN_GO_ARM_BLOCK_M of travel, so
+the sign at the line is not taken again but one still ahead is. An error in it turns the feature off (fault).
 
 Contract as StopAssist: update(sm, candidates) -> [] or [(float accel, SOURCE_E2E, bool should_stop)], fill(struct)
 writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept = reads nothing.
@@ -114,6 +117,7 @@ class StopSign(StopAssist):
     self._go_on = False
     self._go_held_s: float | None = None   # odometer where the accelerator ended a HOLD (None: not, or cancelled since)
     self._go_s0 = 0.0
+    self._go_arm_block_s: float | None = None   # no arming before this odometer (a go taken on the camera alone)
     self._go_t_rel: int | None = None   # when the foot lifted (None while it is down)
     self._go_out = False       # the model's entry was changed this frame
 
@@ -218,7 +222,8 @@ class StopSign(StopAssist):
       if a_go is None or len(candidates) < 3 or candidates[2][1] != SOURCE_E2E:
         return candidates
       out = list(candidates)
-      out[2] = (max(float(candidates[2][0]), a_go), SOURCE_E2E, False)
+      a = float(candidates[2][0])
+      out[2] = (a if a >= a_go else a_go, SOURCE_E2E, False)  # not max(): a NaN accel stays NaN (never selected, as stock)
       self._go_out = True
       return out
     except Exception:
@@ -232,7 +237,8 @@ class StopSign(StopAssist):
       return candidates
 
   def _go_step(self, f) -> float | None:
-    """The go accel of this frame, or None (not latched, or the foot is still down: the driver has the car)."""
+    """The least accel of the model's entry in this frame (-inf while the foot is down: the stop flag only), or None
+    (not latched)."""
     if f.brake or not f.enabled:
       self._go_on = False
       self._go_held_s = None
@@ -242,23 +248,25 @@ class StopSign(StopAssist):
     if not self._go_on:
       if not (f.gas and f.standstill):
         return None
-      lead_close = f.lead_present and f.lead_drel <= C.SIGN_Q_LEAD_MAX
+      lead_close = f.lead_present and not (f.lead_drel > C.SIGN_Q_LEAD_MAX)  # a distance that is not a number is close
       by_camera = self._cam and not lead_close and self._state in (State.IDLE, State.CONFIRM, State.RELEASED)
       if self._go_held_s is None and not by_camera:
         return None
+      if self._go_held_s is None:
+        self._go_arm_block_s = f.s + C.SIGN_GO_ARM_BLOCK_M  # the sign at the line is not taken again; one ahead is
       self._go_on = True
       self._go_s0 = f.s
       self._go_t_rel = None
-      if self._state in (State.IDLE, State.CONFIRM):
-        self._release(f, Reason.GAS)  # this sign is not taken again (re-arm only after RELEASED_TRAVEL_M)
-      return None
-    if (f.s - self._go_s0 >= C.SIGN_GO_TRAVEL_M and f.v >= C.SIGN_GO_V) or f.a_model < -C.SIGN_GO_MODEL_BRAKE:
+      return -math.inf
+    travel = f.s - self._go_s0
+    if ((travel >= C.SIGN_GO_TRAVEL_M and f.v >= C.SIGN_GO_V) or not (travel < C.SIGN_GO_END_M) or
+        f.a_model < -C.SIGN_GO_MODEL_BRAKE):
       self._go_on = False
       self._go_held_s = None
       return None
     if f.gas:
       self._go_t_rel = None
-      return None
+      return -math.inf
     if self._go_t_rel is None:
       self._go_t_rel = f.t
     since = (f.t - self._go_t_rel) / 1e9
@@ -314,6 +322,10 @@ class StopSign(StopAssist):
   # ---------------------------------------------------------------- states
 
   def _arm_check(self, f) -> tuple[bool, int]:
+    if self._go_arm_block_s is not None:
+      if f.s < self._go_arm_block_s:
+        return False, Reason.NONE
+      self._go_arm_block_s = None
     if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel or f.t < self._arm_block_until:
       return False, Reason.NONE
     if f.d_raw is None or f.s_raw is None or not self._cam:
