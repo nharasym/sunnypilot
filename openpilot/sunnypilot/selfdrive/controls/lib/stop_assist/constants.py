@@ -143,4 +143,6 @@ SIGN_GO_TRAVEL_M = 3.0      # done after this much travel ...
 SIGN_GO_V = 1.34            # ... at or above this speed (3 mph): the model drives on by itself from here
 SIGN_GO_MAX_S = 5.0         # given up this long after the foot lifted if the car has not got there (something is in the way)
 SIGN_GO_HELD_M = 1.5        # "this feature held the car here": within this of where the accelerator ended the hold
-SIGN_GO_MODEL_BRAKE = 0.5   # the model braking harder than this ends it (standing at a sign it asks -0.1 to +0.1; rolling, +0.4 and up)
+SIGN_GO_MODEL_BRAKE = 0.3   # the model braking harder than this ends it (standing at a sign it asks -0.1 to +0.1; rolling, +0.4 and up)
+SIGN_GO_END_M = 6.0         # this much travel ends it whatever the speed (a foot held down at a crawl keeps no go alive)
+SIGN_GO_ARM_BLOCK_M = 10.0  # a go taken on the camera alone: no arming for this much travel (as RELEASED_TRAVEL_M)
