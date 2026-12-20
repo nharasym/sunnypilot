@@ -70,6 +70,25 @@ def stop_assist_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMast
     Priority.LOWER, VisualAlert.none, AudibleAlert.none, .1)
 
 
+# HL-FEAT(stop-sign): plannerd re-adds stopSign every frame while "Stop Sign: Full Stop" brakes for or holds a stop and
+# for 3 s after a fault; the text follows longitudinalPlanSP.stopSign.state. Silent and small, LOWER like Stop Assist's
+# (it must not hide a DM prompt for a whole hold). Never raises.
+def stop_sign_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  text1, text2, priority = "Stopping for stop sign", "", Priority.LOWER
+  try:
+    state = sm['longitudinalPlanSP'].stopSign.state
+    if state == 'faulted':
+      text1, text2, priority = "Stop Sign Stop Off", "Turned off for this drive", Priority.LOW
+    elif state == 'hold':
+      text1 = "Stop sign: tap gas to go"
+  except Exception:
+    pass
+  return Alert(
+    text1, text2,
+    AlertStatus.normal, AlertSize.small,
+    priority, VisualAlert.none, AudibleAlert.none, .1)
+
+
 def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   speed_conv = CV.MS_TO_KPH if metric else CV.MS_TO_MPH
   v_cruise_cluster = CS.vCruiseCluster
@@ -380,6 +399,11 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # must exist: selfdrived indexes EVENTS_SP by the raw event number, and a missing one is a KeyError there.
   EventNameSP.stopAssist: {
     ET.WARNING: stop_assist_alert,
+  },
+
+  # HL-FEAT(stop-sign): ET.WARNING only, like stopAssist above (and it must exist for the same reason)
+  EventNameSP.stopSign: {
+    ET.WARNING: stop_sign_alert,
   },
 
   # HL-FEAT(brake-hold): Toyota standstill hold after the driver's brake press at an openpilot stop

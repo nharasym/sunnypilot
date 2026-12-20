@@ -1,0 +1,339 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+HL-FEAT(stop-sign): "Stop Sign: Full Stop".
+
+The owner's rule: brake for a stop sign only when the car's own camera AND the comma agree. The camera side is the
+Toyota camera's sign report (carStateSP.stopSignCam: 0x36D byte 3 == 0x71, under 2.5 s old). The comma has no stop-sign
+detector, so its side is its plan: the slowest planned point is at SIGN_STOP_V or less within SIGN_MAX_STOP_DIST (at
+stop signs the model plans a roll of about 2 m/s, never a stop). When both hold in every model frame for SIGN_CONFIRM_S
+the car brakes to a full stop SIGN_OFFSET_M before that point and holds it until the accelerator. It never sets off by
+itself: the model's go is ignored (at a stop sign it asks to go almost at once).
+
+It is a second Stop Assist: the same extra planner candidate (it can only add braking or hold a stop), the same stop
+point tracker, braking law, ramp-out and fault handling, inherited from StopAssist. What differs:
+  arm      camera AND plan, continuous; no "model already braking" test; fixed offset; need at most SIGN_MAX_NEED
+  approach also ends (ramps out) when the camera has been silent SIGN_CAM_LOST_S with more than FREEZE_M to go
+  final    committed: inside FREEZE_M / below FREEZE_V the stop is finished whatever the plan or the camera then say
+           (the plan is the car's own speed down there). Only the accelerator, the brake or a disengage end it
+  hold     until the accelerator; a model gap or a planner without the model candidate keep it; the setting going
+           off keeps it too (a settings change never releases a stopped car)
+Stop Assist itself is untouched and independent; with both on the planner takes the firmer request.
+
+The stop after a car ahead left (its own switch, ToyotaStopSignStopQueue). Stopped behind a car at a camera-confirmed
+sign, the plan gives no stop point once that car leaves (below ~3 m/s it is the car's own speed). So the line is
+taken to be where the car ahead's front bumper stood: its radar distance while both stood + SIGN_Q_LEAD_LEN, less the
+offset. From there the entry is a speed envelope (creep at most SIGN_Q_V_MAX, down to 0 at the target) and then the
+same hold. If the car ahead stops again close by, it only moved up a place: the episode ends and the follow planner
+has the car, as stock. HERE THE COMMA DOES NOT AGREE WITH ANYTHING: this part acts on the camera and the radar alone.
+Evidence is 6 logged cases with the true stop 1.5-7.5 m beyond the lead's rear bumper, so expect errors of a car's
+half-length either way.
+
+Contract as StopAssist: update(sm, candidates) -> [] or [(float accel, SOURCE_E2E, bool should_stop)], fill(struct)
+writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept = reads nothing.
+"""
+import math
+
+from openpilot.cereal import custom
+from openpilot.common.params import Params
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import (
+  SOURCE_E2E, Reason as _Reason, State as _State, StopAssist, _clip, _ns,
+)
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
+  blocking_lead, median, points_agree, required_decel,
+)
+
+
+class State(_State):
+  """Plain ints equal to custom.LongitudinalPlanSP.StopSign.State (pinned by test_stop_sign)."""
+  QUEUE = 9
+
+
+class Reason(_Reason):
+  """Plain ints equal to custom.LongitudinalPlanSP.StopSign.Reason (pinned by test_stop_sign)."""
+  CAMERA_LOST = 14
+  QUEUE_TIMEOUT = 15
+  QUEUE_STOPPED = 16
+
+
+def sign_planned_stop(x, v) -> float | None:
+  """Distance (m) to the plan's slowest point if the comma side holds in this frame, else None: that point is at
+  SIGN_STOP_V or less, is not the first point (the plan starts at the car's own speed) and lies within
+  (0, SIGN_MAX_STOP_DIST]. A plan with a non-finite speed has none."""
+  n = min(len(x), len(v))
+  if n < 2:
+    return None
+  speeds = [float(v[k]) for k in range(n)]
+  if not all(math.isfinite(s) for s in speeds):
+    return None
+  i = min(range(n), key=speeds.__getitem__)
+  if i < 1 or not speeds[i] <= C.SIGN_STOP_V:
+    return None
+  d = float(x[i])
+  if not (math.isfinite(d) and 0.0 < d <= C.SIGN_MAX_STOP_DIST):
+    return None
+  return d
+
+
+class StopSign(StopAssist):
+  def __init__(self, CP, events_sp, params=None):
+    super().__init__(CP, events_sp, params)
+    self._offset_setting_m = C.SIGN_OFFSET_M
+    self._offset_m = C.SIGN_OFFSET_M
+    self._set_rules(False)
+    self._queue_on = False
+    self._cam = False
+    self._cam_t = 0            # last frame the camera side was true (approach, queue)
+    # the stop after a car ahead left
+    self._q_d: list[float] = []
+    self._q_t_lead = 0
+    self._q_s = 0.0
+    self._q_cam_t: int | None = None
+    self._q_t0 = 0
+    self._q_requeue_t0: int | None = None
+    self._q_episode = False
+
+  # ---------------------------------------------------------------- settings, inputs
+
+  def _read_settings(self) -> None:
+    if self.params is None:
+      self.params = Params()
+    self._setting_on = bool(self.params.get_bool("ToyotaStopSignStop"))
+    self._queue_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopQueue"))
+    self._offset_setting_m = C.SIGN_OFFSET_M
+
+  def _set_rules(self, more: bool) -> None:
+    """Fixed rules (the ones the replay used): a through-going lead does not block, SIGN_MAX_NEED, SIGN_NEW_STOP_M."""
+    self._lead_through = True
+    self._arm_need = C.SIGN_MAX_NEED
+    self._new_stop_m = C.SIGN_NEW_STOP_M
+
+  def _off(self) -> list:
+    self._cam = False
+    self._q_reset()
+    return super()._off()
+
+  def _read_frame(self, sm):
+    t_last = self._t_last_stop
+    f = super()._read_frame(sm)
+    # the comma side of this frame replaces Stop Assist's planned stop (plan minimum below 1 m/s)
+    md = sm['modelV2']
+    self._t_last_stop = t_last
+    f.d_raw = sign_planned_stop(md.position.x, md.velocity.x)
+    f.s_raw = None
+    if f.d_raw is not None:
+      age = _clip((f.t - int(md.timestampEof)) / 1e9, 0.0, C.EOF_AGE_MAX_S)
+      s_raw = f.s - f.v * age + f.d_raw
+      if math.isfinite(s_raw):
+        f.s_raw = s_raw
+        self._t_last_stop = f.t
+      else:
+        f.d_raw = None
+    self._plan_stop_m = f.d_raw if f.d_raw is not None else -1.0
+    self._cam = self._read_camera(sm, f.t)
+    return f
+
+  @staticmethod
+  def _read_camera(sm, t: int) -> bool:
+    """The camera side: carStateSP.stopSignCam from a message no older than SIGN_CAM_AGE_S. Anything else (no message,
+    an old one, a read error) is no sign."""
+    try:
+      t_cs = int(sm.logMonoTime['carStateSP'])
+      return t_cs > 0 and abs(t - t_cs) <= _ns(C.SIGN_CAM_AGE_S) and bool(sm['carStateSP'].stopSignCam)
+    except Exception:
+      return False
+
+  # ---------------------------------------------------------------- planner interface
+
+  def fill(self, ss) -> None:
+    try:
+      out = self._out[0] if self._out else None
+      ss.state = int(State.FAULTED if self._faulted else self._state)
+      ss.enabled = bool(self._setting_on)
+      ss.active = out is not None
+      ss.camera = bool(self._cam)
+      ss.planStopM = float(self._plan_stop_m)
+      ss.remainingM = float(self._remaining)
+      ss.aCandidate = float(out[0]) if out is not None else 0.0
+      ss.aNeed = float(self._a_need)
+      ss.shouldStop = bool(out[2]) if out is not None else False
+      ss.holdS = float(self._hold_s)
+      ss.reason = int(self._reason)
+      ss.queue = bool(self._q_episode)
+      ss.queueEnabled = bool(self._queue_on)
+    except Exception:
+      self._fault("fill")
+      try:
+        ss.state = int(State.FAULTED)
+      except Exception:
+        pass
+
+  def _add_event(self) -> None:
+    event = int(custom.OnroadEventSP.EventName.stopSign)
+    if not self.events_sp.has(event):
+      self.events_sp.add(event)
+
+  def _run(self, f, candidates) -> list:
+    out = super()._run(f, candidates)
+    if self._state == State.QUEUE:  # the guards above did not end it (they change the state when they do)
+      return self._queue(f, min(float(c[0]) for c in candidates))
+    return out
+
+  def _cut(self, reason: int) -> list:
+    """A model gap or a planner without the model candidate never release a held stop."""
+    if self._state == State.HOLD:
+      self._add_event()
+      return [self._entry(0.0, True)]
+    return super()._cut(reason)
+
+  def _end(self, state: int, reason: int) -> list:
+    self._q_episode = False
+    self._q_requeue_t0 = None
+    self._q_reset()
+    return super()._end(state, reason)
+
+  # ---------------------------------------------------------------- states
+
+  def _arm_check(self, f) -> tuple[bool, int]:
+    if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel or f.t < self._arm_block_until:
+      return False, Reason.NONE
+    if f.d_raw is None or f.s_raw is None or not self._cam:
+      return False, Reason.NONE
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw, f.v, self._lead_through):
+      return False, Reason.LEAD
+    if not required_decel(f.v, f.d_raw - C.SIGN_OFFSET_M) <= self._arm_need:
+      return False, Reason.TOO_LATE
+    return True, Reason.NONE
+
+  def _idle(self, f) -> list:
+    if self._queue_on and self._queue_watch(f):
+      return []
+    ok, why = self._arm_check(f)
+    if not ok:
+      if why in (Reason.TOO_LATE, Reason.LEAD):
+        self._reason = why
+      return []
+    self._state = State.CONFIRM
+    self._reason = Reason.NONE
+    self._confirm_t0 = f.t
+    self._window = [f.s_raw]
+    return []
+
+  def _confirm(self, f, stock_min: float) -> list:
+    ok, why = self._arm_check(f)
+    if not ok:  # one failing frame restarts the clock
+      return self._end(State.IDLE, why)
+    self._window.append(f.s_raw)
+    del self._window[:-C.CONFIRM_FRAMES]
+    if f.t - self._confirm_t0 < _ns(C.SIGN_CONFIRM_S) or len(self._window) < C.SIGN_CONFIRM_MIN or not points_agree(self._window):
+      return []
+    self._offset_m = C.SIGN_OFFSET_M
+    self._tracker.start(self._window, self._offset_m, f.s)
+    self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)  # start from the planner's current output: the first entry is no step
+    self._t_our_stop = f.t
+    self._cam_t = f.t
+    self._state = State.APPROACH
+    return self._approach(f, stock_min, seeded=True)
+
+  def _approach(self, f, stock_min: float, seeded: bool = False) -> list:
+    if self._cam:
+      self._cam_t = f.t
+    elif f.t - self._cam_t >= _ns(C.SIGN_CAM_LOST_S) and self._tracker.target - f.s > C.FREEZE_M:
+      return self._ramp(Reason.CAMERA_LOST, f, stock_min)
+    return super()._approach(f, stock_min, seeded)
+
+  def _final(self, f, stock_min: float) -> list:
+    if f.standstill:
+      self._state = State.HOLD
+      self._hold_t0 = f.t
+      return self._hold(f)
+    return self._law(f, clamp=False)
+
+  def _hold(self, f) -> list:
+    """Until the accelerator (the guards in _run), the brake or a disengage. The model's go is not read."""
+    self._add_event()
+    return [self._entry(0.0, True)]
+
+  # ---------------------------------------------------------------- the stop after a car ahead left
+
+  def _q_reset(self) -> None:
+    self._q_d = []
+    self._q_cam_t = None
+
+  def _queue_watch(self, f) -> bool:
+    """IDLE. Standing behind a standing car with the camera's stop sign: remember how far ahead it stands. The frame
+    we move off: start the creep to where its front bumper stood (True), if all of that is recent."""
+    if f.standstill:
+      self._q_s = f.s
+      if self._cam:
+        self._q_cam_t = f.t
+      standing = (f.lead_present and math.isfinite(f.lead_drel) and math.isfinite(f.lead_vrel) and
+                  0.0 < f.lead_drel <= C.SIGN_Q_LEAD_MAX and abs(f.v + f.lead_vrel) < C.SIGN_Q_LEAD_STILL)
+      if standing:
+        self._q_d.append(f.lead_drel)
+        del self._q_d[:-C.SIGN_Q_SAMPLES]
+        self._q_t_lead = f.t
+      elif self._q_d and f.t - self._q_t_lead > _ns(C.SIGN_Q_MEMORY_S):
+        self._q_d = []
+      return False
+    ok = (len(self._q_d) >= C.SIGN_Q_SAMPLES_MIN and f.t - self._q_t_lead <= _ns(C.SIGN_Q_MEMORY_S) and
+          self._q_cam_t is not None and f.t - self._q_cam_t <= _ns(C.SIGN_CAM_LOST_S) and
+          f.v < C.ARM_V_MIN and not f.force_decel and f.t >= self._arm_block_until)
+    d0 = median(self._q_d) if ok else 0.0
+    self._q_reset()
+    if not ok:
+      return False
+    self._tracker.reset()
+    self._tracker.target = self._q_s + d0 + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M
+    self._tracker.frozen = True
+    self._offset_m = C.SIGN_OFFSET_M
+    self._state = State.QUEUE
+    self._reason = Reason.NONE
+    self._q_episode = True
+    self._q_t0 = f.t
+    self._q_requeue_t0 = None
+    self._cam_t = f.t
+    self._a_cmd = C.SIGN_Q_A_MAX
+    return True
+
+  def _queue(self, f, stock_min: float) -> list:
+    rem = self._tracker.target - f.s
+    if not self._queue_on:
+      return self._ramp(Reason.SETTING_OFF, f, stock_min)
+    if f.t - self._q_t0 > _ns(C.SIGN_Q_MAX_S):
+      return self._ramp(Reason.QUEUE_TIMEOUT, f, stock_min)
+    # the car ahead standing again close by: it only moved up one place, the follow planner has this
+    again = (f.lead_present and math.isfinite(f.lead_drel) and math.isfinite(f.lead_vrel) and
+             f.lead_drel <= C.SIGN_Q_LEAD_MAX and f.v + f.lead_vrel < C.SIGN_Q_LEAD_STILL)
+    if not again:
+      self._q_requeue_t0 = None
+    else:
+      if self._q_requeue_t0 is None:
+        self._q_requeue_t0 = f.t
+      if f.t - self._q_requeue_t0 >= _ns(C.SIGN_Q_REQUEUE_S):
+        return self._end(State.IDLE, Reason.LEAD)
+    if self._cam:
+      self._cam_t = f.t
+    elif f.t - self._cam_t >= _ns(C.SIGN_CAM_LOST_S) and rem > C.FREEZE_M:
+      return self._ramp(Reason.CAMERA_LOST, f, stock_min)
+    if f.standstill and f.t - self._q_t0 >= _ns(C.HOLD_MIN_S):
+      if rem <= C.SIGN_Q_HOLD_REM:
+        self._state = State.HOLD
+        self._hold_t0 = f.t
+        return self._hold(f)
+      return self._end(State.IDLE, Reason.QUEUE_STOPPED)
+
+    v_t = min(C.SIGN_Q_V_MAX, math.sqrt(2.0 * C.SIGN_Q_DECEL * max(rem - C.RESERVE_M, 0.0)))
+    a = _clip(C.SIGN_Q_K * (v_t - f.v), -C.A_CAP, C.SIGN_Q_A_MAX)
+    step = C.SIGN_Q_JERK * self._dt(f)
+    a = _clip(a, self._a_cmd - step, self._a_cmd + step)
+    self._a_cmd = a
+    self._add_event()
+    return [self._entry(a, f.v < C.STOP_V and v_t < C.STOP_V)]
+
+
+__all__ = ["SOURCE_E2E", "Reason", "State", "StopSign", "sign_planned_stop"]

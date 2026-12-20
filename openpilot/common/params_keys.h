@@ -288,6 +288,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(stop-assist): r87 Take More Stops: the through-going-lead rule and the looser too-late limit and new-stop
     // distance (stop_assist/constants.py), all or none; read every 3 s, latched per stop; sunnylink Vehicle page; default OFF
     {"StopAssistLightsMoreStops", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(stop-sign): "Stop Sign: Full Stop" (stop_assist/stop_sign.py): a full stop, held until the accelerator, where the car
+    // camera's stop sign (0x36D) and openpilot's own plan agree; and its second switch, the stop at the line after a car ahead
+    // left. Both read every 3 s, no restart; sunnylink Vehicle page; default OFF
+    {"ToyotaStopSignStop", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"ToyotaStopSignStopQueue", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(curve-slowdown-toggle): upstream's gentle slowdown before sharp curves (#39307); default ON = stock
     {"CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(brake-hold): Toyota, brake at an openpilot stop keeps the car's own hold; accelerator or RES hands back.

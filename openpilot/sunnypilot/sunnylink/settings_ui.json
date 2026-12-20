@@ -2652,6 +2652,42 @@
           ]
         },
         {
+          "key": "ToyotaStopSignStop",
+          "widget": "toggle",
+          "title": "Stop Sign: Full Stop",
+          "description": "When the car's own camera shows a stop sign and openpilot is already planning to slow almost to a stop there, the car brakes to a complete stop about 3 ft before the point openpilot aims for and stays stopped until you tap the accelerator. It never sets off by itself. It only acts when both agree, so it will miss some stop signs; a stop-sign icon beside the MAX box shows what it sees (hollow = the camera sees a sign, solid = the car is stopping for it). No solid icon means the stop is yours. Your pedals always override. Highlander only. Default off.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "ToyotaStopSignStopQueue",
+          "widget": "toggle",
+          "title": "Stop Sign: Also After A Car Ahead Leaves",
+          "description": "When you were stopped behind a car at a stop sign and it drives off, the car creeps up to about where that car's front bumper stood, stops again and stays stopped until you tap the accelerator. The stop point is a guess from where the car ahead stood (the camera gives no distance and openpilot's plan is no help at walking speed), so it can be several feet off the line either way. If the car ahead only moved up one place in a queue, the car follows it as usual. Default off.",
+          "enablement": [
+            {
+              "type": "param",
+              "key": "ToyotaStopSignStop",
+              "equals": true
+            }
+          ]
+        },
+        {
           "key": "ToyotaStandstillBrakeHold",
           "widget": "toggle",
           "needs_onroad_cycle": true,

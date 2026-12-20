@@ -205,6 +205,7 @@ def new_planner(lights: bool, offset_ft=3, boost=True, curve=True, more=False):
   CP = car.CarParams.new_message(openpilotLongitudinalControl=True, brand="toyota", longitudinalActuatorDelay=0.15)
   planner = LP.LongitudinalPlanner(CP, custom.CarParamsSP.new_message())
   planner.stop_assist.params = FakeParams(lights, offset_ft, more)  # before the first update: never the real params
+  planner.stop_sign.params = planner.stop_assist.params  # HL-FEAT(stop-sign): the same fake, its switches off
   planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   return planner
 
@@ -401,6 +402,21 @@ class TestPlannerIntegration(unittest.TestCase):
         p.publish(sm, pm)
       assert _outputs(off, pm_off) == _outputs(ref, pm_ref)
     assert off.stop_assist.state == State.OFF and not off.stop_assist._faulted
+
+  def test_stop_sign_off_is_bit_identical_to_no_hook(self):
+    # HL-FEAT(stop-sign): with its switch off the second hook returns nothing and reads nothing, in the REAL planner
+    off, ref = new_planner(lights=False), new_planner(lights=False)
+    ref.stop_sign.update = lambda sm, candidates: []
+    seen = []
+    real = off.stop_sign._read_frame
+    off.stop_sign._read_frame = lambda sm: seen.append(1) or real(sm)
+    pm_off, pm_ref = FakePM(), FakePM()
+    for sm in _random_frames(1219, 300):
+      for p, pm in ((off, pm_off), (ref, pm_ref)):
+        p.update(sm)
+        p.publish(sm, pm)
+      assert _outputs(off, pm_off) == _outputs(ref, pm_ref)
+    assert not seen and int(off.stop_sign.state) == 0 and not off.stop_sign._faulted
 
   def test_setting_on_brakes_for_the_planned_stop_with_the_e2e_source(self):
     drive = Drive(new_planner(lights=True))
