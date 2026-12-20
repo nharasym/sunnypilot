@@ -314,6 +314,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its
     // start like RecordFront; default "1" = stock recording (C++ get has no default fallback, so it must be declared)
     {"RecordRoadVideo", {PERSISTENT | BACKUP, BOOL, "1"}},
+    // HL-FEAT(dm-eye): a less strict eyes-closed check in driver monitoring (sunnypilot/selfdrive/monitoring/eye_strictness.py),
+    // read once by dmonitoringd at its start; default "0" = the stock check
+    {"DmEyeLessStrict", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(log-archive): the log archive watcher (sunnypilot/log_archive): the two switches (BACKUP, writable from sunnylink), the
     // destination and the device's public key (DONT_LOG: never in initData), counters, the status and the page's one-shot request.
     // SSIDs and keys never live in a param (files under /data/hihy/log_archive). Five keys are in sunnylinkd BLOCKED_PARAMS.

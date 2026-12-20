@@ -28,6 +28,15 @@ sections:
     widget: toggle
     title: Always-On Driver Monitoring
     description: Enable driver monitoring even when sunnypilot is not engaged.
+  - key: DmEyeLessStrict
+    # HL-FEAT(dm-eye): raises the one number the eyes-closed check compares the model's score with (0.865 -> 0.90), see
+    # sunnypilot/selfdrive/monitoring/eye_strictness.py. Read once by dmonitoringd at its start. Default off = the stock check.
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Less Strict Eyes-Closed Check
+    description: Driver monitoring sometimes reads open eyes as closed and asks you to pay attention again and again. On makes
+      that one check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's
+      driver monitoring numbers may get the device banned from comma's servers. Takes effect at the next start. Default off.
   - key: IsMetric
     widget: toggle
     title: Use Metric System
