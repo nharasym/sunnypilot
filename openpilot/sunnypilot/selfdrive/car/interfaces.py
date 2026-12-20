@@ -33,6 +33,19 @@ def panda_runs_this_build(panda_version, git_commit) -> bool:
   return match is not None and git_commit.startswith(match.group(1))
 
 
+def set_slip_pause_switch(CI: CarInterfaceBase, params: Params) -> None:
+  """HL-FEAT(slip-pause): the SlipPause setting, written to the car port's slip indicator rule (opendbc
+  sunnypilot/car/toyota/slip_pause.py). card calls this at its start and from its params thread, so the switch works while
+  driving. A car without the rule has nothing to write to; a setting that cannot be read leaves the rule as it is."""
+  rule = getattr(CI.CS, "slip_pause", None)
+  if rule is None:
+    return
+  try:
+    rule.enabled = bool(params.get_bool("SlipPause"))
+  except Exception:
+    cloudlog.exception("slip pause: the SlipPause setting could not be read")
+
+
 def _enforce_torque_lateral_control(CP: structs.CarParams, params: Params | None = None, enabled: bool = False) -> bool:
   if params is None:
     params = Params()

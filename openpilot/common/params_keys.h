@@ -314,6 +314,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // with only the set speed changed), also read at car start. No BACKUP: it makes the comma transmit a frame, so a sunnylink
     // restore must never switch it on; default OFF
     {"ToyotaLowSetSpeedDash", {PERSISTENT, BOOL, "0"}},
+    // HL-FEAT(slip-pause): "Slip Pause". While the car's slip indicator light is on (and it is not a pull-away), openpilot's
+    // steering pauses; a light that lasts or repeats cancels cruise (opendbc sunnypilot/car/toyota/slip_pause.py). Read by card
+    // while driving, so it takes effect at once; default ON
+    {"SlipPause", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(blendful-readout): the comma four's Blendful number box (removed by sunnypilot #2172); display only; default ON
     {"BlendfulReadout", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its

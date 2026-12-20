@@ -478,6 +478,10 @@ struct OnroadEventSP @0xda96579883444c35 {
     torqueCapHeld @35;
     torqueCapEnded @36;
     stopSign @37;  # HL-FEAT(stop-sign)
+    # HL-FEAT(slip-pause): the car's slip indicator paused steering / cancelled cruise, see
+    # opendbc sunnypilot/car/toyota/slip_pause.py
+    slipSteeringPaused @38;
+    slipCruiseCanceled @39;
   }
 }
 
@@ -621,6 +625,17 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # HL-FEAT(stop-sign): the car camera reports a stop sign (0x36D byte 3 == 0x71, under 2.5 s old) and that byte while fresh
   stopSignCam @11 :Bool;
   roadSignCode @12 :UInt8;
+  # HL-FEAT(slip-pause): the car's slip indicator rule (opendbc sunnypilot/car/toyota/slip_pause.py), filled on the measured
+  # car only. As received, on every drive whatever the SlipPause setting: the 3-bit slip indicator value of 0x3B7 (0 = light
+  # off, and 0 once that message is stale) and the two reference bits of 0x226 (bit 36 "stability control active", bit 59
+  # "ABS active": both unproven on this car)
+  slipLamp @13 :UInt8;
+  slipVscBit @14 :Bool;
+  slipAbsBit @15 :Bool;
+  # HL-FEAT(slip-pause): the rule's two results, False with the SlipPause setting off: controlsd stops steering while
+  # slipPause, the Toyota car controller asks the car to cancel cruise while slipCancel, selfdrived shows the alerts
+  slipPause @16 :Bool;
+  slipCancel @17 :Bool;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

@@ -114,6 +114,24 @@ class CarSpecificEventsSP:
         self.torque_cap_start_frames += 1
         events_sp.add(EventNameSP.torqueCapArmed)
 
+  def steering_assist_engaged(self) -> bool:
+    """HL-FEAT(slip-pause): what controlsd steers on: MADS where it is available, else openpilot itself. False before
+    selfdrived is attached."""
+    if self.sd is None:
+      return False
+    mads = self.sd.mads
+    return bool(mads.active if mads.enabled_toggle else self.sd.active)
+
+  def update_slip_pause_alerts(self, CS_SP, events_sp: EventsSP) -> None:
+    """HL-FEAT(slip-pause): the two alerts of the car port's slip indicator rule (opendbc
+    sunnypilot/car/toyota/slip_pause.py). Both results are False with the SlipPause setting off and on every car without
+    the rule, so nothing is raised there. "Steering Paused" only while steering assist is engaged: with it off there is
+    nothing to pause. A carStateSP without the two fields (None, or a stand-in) raises nothing."""
+    if getattr(CS_SP, "slipCancel", False):
+      events_sp.add(EventNameSP.slipCruiseCanceled)
+    if getattr(CS_SP, "slipPause", False) and self.steering_assist_engaged():
+      events_sp.add(EventNameSP.slipSteeringPaused)
+
   def update(self, CS: structs.CarState, CS_SP, events: Events):
     events_sp = EventsSP()
 
@@ -147,6 +165,9 @@ class CarSpecificEventsSP:
 
       # HL-FEAT(torque-cap): the steering torque limit's start and end notices
       self.update_torque_cap_notices(events_sp)
+
+      # HL-FEAT(slip-pause): "Slippery Road" while steering is paused, and when cruise is cancelled
+      self.update_slip_pause_alerts(CS_SP, events_sp)
 
       # HL-FEAT(bsm-approaching): audible alert when the driver signals toward a side where the
       # factory BSM radar flags a fast-APPROACHING vehicle (closing from the rear quarter, not
