@@ -4,6 +4,8 @@ car pull away although the model keeps its stop flag up; the brake, a disengage 
 still limits it; nothing happens without a sign, while moving or with the setting off. Fake params only; no pytest
 fixtures (the on-device unittest shim imports this module too).
 """
+import itertools
+import math
 import os
 import unittest
 from types import SimpleNamespace as NS
@@ -351,6 +353,218 @@ class TestGoOnlyAtTheSign(unittest.TestCase):
     self.assertEqual(len(cam.changed), n)
 
 
+class TestGoEnd(unittest.TestCase):
+  def test_the_floor_eases_out_when_the_model_wants_less(self):
+    sim, cam, ss = held()
+    tap(sim)
+    sim.run_until(lambda r: r['v'] > 0.5)
+    sim.a_model_override = 0.0       # once rolling the model only wants to coast: the floor is what moves the car
+    sim.run_until(lambda r: not ss._go_on, max_frames=400)
+    self.assertIsNotNone(ss._go_fade)
+    n = len(cam.changed)
+    recs = sim.run(40)
+    self.assertIsNone(ss._go_fade)
+    fade = [after[2] for before, after in cam.changed[n - 1:]]
+    self.assertGreaterEqual(len(fade), 6)                       # 0.6 -> 0 at 1.5 m/s^3 = 0.4 s = 8 frames
+    self.assertAlmostEqual(fade[0][0], C.SIGN_GO_ACCEL, delta=1e-6)
+    for a, b in itertools.pairwise(fade):
+      self.assertAlmostEqual(a[0] - b[0], C.SIGN_GO_FADE_JERK * 0.05, delta=1e-6)   # no step
+    self.assertLess(fade[-1][0], C.SIGN_GO_FADE_JERK * 0.05 + 1e-6)
+    self.assertTrue(all(r['out_a'] >= -1e-9 for r in recs))
+
+  def test_no_fade_when_the_model_already_asks_for_more(self):
+    sim, _, ss = held()
+    tap(sim)
+    sim.run_until(lambda r: r['v'] > 0.5)
+    sim.a_model_override = 1.0
+    sim.run_until(lambda r: not ss._go_on, max_frames=400)
+    self.assertIsNone(ss._go_fade)
+
+  def test_brake_ends_the_fade_at_once(self):
+    sim, cam, ss = held()
+    tap(sim)
+    sim.run_until(lambda r: r['v'] > 0.5)
+    sim.a_model_override = 0.0
+    sim.run_until(lambda r: not ss._go_on, max_frames=400)
+    n = len(cam.changed)
+    sim.brake = True
+    sim.run(5)
+    self.assertIsNone(ss._go_fade)
+    self.assertEqual(len(cam.changed), n)
+
+  def test_the_camera_still_reporting_the_sign_just_left_starts_no_new_go(self):
+    sim, cam, ss = held()
+    sim.brake = True
+    sim.step()
+    sim.brake = False
+    sim.run(5)
+    x0 = sim.x
+    tap(sim)                         # a go on the camera alone
+    sim.run_until(lambda r: not ss._go_on and ss._go_fade is None, max_frames=400)
+    self.assertIsNotNone(ss._go_done_s)
+    sim.stop_at = None
+    sim.a_model_override = -0.25     # stopping again a few metres on, e.g. a light right after; the camera still says sign
+    sim.run_until(lambda r: r['v'] < 1e-3, max_frames=2000)
+    sim.a_model_override = None
+    sim.run(10)
+    self.assertLess(sim.x - x0, C.SIGN_GO_CAM_PAST_M)
+    self.assertTrue(cam.cam)
+    n = len(cam.changed)
+    x1 = sim.x
+    tap(sim, frames=2)
+    recs = sim.run(60)
+    self.assertEqual(len(cam.changed), n)
+    self.assertFalse(ss._go_on)
+    self.assertTrue(all(r['out_stop'] for r in recs[5:]))
+    self.assertLess(sim.x - x1, 0.3)
+
+  def test_far_enough_past_the_camera_counts_again(self):
+    sim, cam, ss = held()
+    sim.brake = True
+    sim.step()
+    sim.brake = False
+    sim.run(5)
+    tap(sim)
+    sim.run_until(lambda r: not ss._go_on and ss._go_fade is None, max_frames=400)
+    sim.stop_at = None
+    cam.cam = False
+    sim.gas = True
+    sim.run_until(lambda r: ss._go_done_s is None, max_frames=2000)
+    sim.gas = False
+    sim.a_model_override = -0.25
+    sim.run_until(lambda r: r['v'] < 1e-3, max_frames=2000)
+    sim.a_model_override = None
+    cam.cam = True                   # another sign
+    sim.run(10)
+    n = len(cam.changed)
+    tap(sim)
+    sim.run(20)
+    self.assertGreater(len(cam.changed), n)
+
+  def test_a_go_that_timed_out_can_be_tapped_again(self):
+    sim, _, ss = held()
+    sim.brake = True
+    sim.step()
+    sim.brake = False
+    sim.cruise_accel = 0.12
+    sim.mpc_accel = 0.12
+    tap(sim, frames=1)
+    sim.run(int(C.SIGN_GO_MAX_S / 0.05) + 5)
+    self.assertFalse(ss._go_on)
+    self.assertIsNone(ss._go_done_s)
+    sim.cruise_accel = -1.0          # the creep is stopped again (a car ahead), then the way is clear
+    sim.run_until(lambda r: r['v'] < 1e-3, max_frames=400)
+    sim.cruise_accel = 0.4
+    sim.mpc_accel = 0.6
+    sim.run(3)
+    x1 = sim.x
+    tap(sim)
+    sim.run(200)
+    self.assertGreater(sim.x - x1, 10.0)
+
+
+def frame(**kw):
+  """One frame for _go_step: rolling at 2 m/s, 4 m on, foot off, the model coasting."""
+  d = {'t': 10 ** 10, 'dt': 0.05, 'gap': False, 'v': 2.0, 's': 4.0, 'standstill': False, 'gas': False, 'brake': False,
+       'enabled': True, 'a_model': 0.0, 'lead_present': False, 'lead_drel': 0.0}
+  d.update(kw)
+  return NS(**d)
+
+
+def fresh(cam=True):
+  ss = StopSign(NS(openpilotLongitudinalControl=True), FakeEvents(), Params(True, False))
+  ss._setting_on = True
+  ss._state = State.IDLE
+  ss._cam = cam
+  return ss
+
+
+class TestGoStepRules(unittest.TestCase):
+  def _latched(self, a=0.6):
+    ss = fresh()
+    ss._go_on, ss._go_s0, ss._go_t_rel, ss._go_a = True, 0.0, 10 ** 10 - 10 ** 9, a
+    return ss
+
+  def test_the_ease_out_leaves_the_stop_flag_and_ends_on_gas_gap_and_model_brake(self):
+    for kw, ends in (({}, False), ({'gas': True}, True), ({'gap': True}, True), ({'dt': None}, True),
+                     ({'a_model': -C.SIGN_GO_MODEL_BRAKE - 0.01}, True)):
+      ss = fresh()
+      ss._go_fade = 0.5
+      step = ss._go_step(frame(**kw), 0.0)
+      if ends:
+        self.assertIsNone(step, kw)
+        self.assertIsNone(ss._go_fade, kw)
+      else:
+        self.assertEqual(step, (0.5 - C.SIGN_GO_FADE_JERK * 0.05, False))   # False: the flag is the model's
+    # through go(): a model entry with its stop flag up keeps it during the ease-out
+    ss = fresh()
+    ss._go_fade = 0.5
+    ss._f = frame()
+    out = ss.go([(0.5, 1, False), (0.4, 0, False), (0.0, SOURCE_E2E, True)])
+    self.assertEqual(out[2], (0.5 - C.SIGN_GO_FADE_JERK * 0.05, SOURCE_E2E, True))
+
+  def test_the_ease_out_stops_at_zero_and_at_the_entry_not_the_raw_model(self):
+    ss = fresh()
+    ss._go_fade = 0.05
+    self.assertIsNone(ss._go_step(frame(a_model=-0.2), -0.2))    # the next value would be below 0: over
+    ss = fresh()
+    ss._go_fade = 0.5
+    self.assertIsNone(ss._go_step(frame(a_model=0.0), 0.45))     # the entry (model + offsets) already has it
+    ss = fresh()
+    ss._go_fade = 0.5
+    self.assertIsNotNone(ss._go_step(frame(a_model=0.45), 0.1))  # the raw model does, the entry does not: goes on
+
+  def test_end_by_travel_eases_out_only_with_the_foot_off_and_the_floor_above(self):
+    ss = self._latched()
+    self.assertEqual(ss._go_step(frame(), 0.0), (0.6, False))    # the same floor as the frame before: no step
+    self.assertEqual((ss._go_on, ss._go_done_s), (False, 4.0))
+    ss = self._latched()
+    self.assertIsNone(ss._go_step(frame(gas=True), 0.0))         # the foot is down on the end frame
+    self.assertIsNone(ss._go_fade)
+    ss = self._latched(a=-math.inf)
+    self.assertIsNone(ss._go_step(frame(), 0.0))                 # it was down until this frame
+    self.assertIsNone(ss._go_fade)
+    ss = self._latched()
+    self.assertIsNone(ss._go_step(frame(), 0.8))                 # the entry already asks for more
+    self.assertIsNone(ss._go_fade)
+
+  def test_an_end_by_model_braking_or_timeout_is_not_a_sign_left(self):
+    ss = self._latched()
+    self.assertIsNone(ss._go_step(frame(a_model=-0.4, s=1.0, v=0.5), -0.4))
+    self.assertEqual((ss._go_on, ss._go_done_s, ss._go_fade), (False, None, None))
+    ss = self._latched()
+    ss._go_t_rel = 10 ** 10 - int(C.SIGN_GO_MAX_S * 1e9)
+    self.assertIsNone(ss._go_step(frame(s=1.0, v=0.5), 0.0))
+    self.assertEqual((ss._go_on, ss._go_done_s, ss._go_fade), (False, None, None))
+
+  def test_the_sign_just_left_blocks_the_camera_start_only(self):
+    stand = {'v': 0.0, 'standstill': True, 'gas': True, 's': 12.0}
+    ss = fresh()
+    ss._go_done_s = 4.0
+    self.assertIsNone(ss._go_step(frame(**stand), 0.0))          # the camera alone: no
+    self.assertFalse(ss._go_on)
+    ss = fresh()
+    ss._go_done_s = 4.0
+    ss._go_held_s = 11.5                                         # the feature held the car here: yes
+    self.assertEqual(ss._go_step(frame(**stand), 0.0), (-math.inf, True))
+    self.assertIsNone(ss._go_arm_block_s)
+    ss = fresh(cam=False)                                        # the report dropped once: the next report is another sign
+    ss._go_done_s = 4.0
+    ss._go_step(frame(), 0.0)
+    self.assertIsNone(ss._go_done_s)
+    ss._cam = True
+    self.assertEqual(ss._go_step(frame(**stand), 0.0), (-math.inf, True))
+    self.assertEqual(ss._go_arm_block_s, 12.0 + C.SIGN_GO_ARM_BLOCK_M)
+
+  def test_a_model_accel_that_is_not_a_number_stays_so(self):
+    for gas in (True, False):
+      ss = self._latched()
+      ss._f = frame(s=1.0, v=0.0, gas=gas, a_model=math.nan)
+      out = ss.go([(0.5, 1, False), (0.4, 0, False), (math.nan, SOURCE_E2E, True)])
+      self.assertTrue(math.isnan(out[2][0]), gas)
+      self.assertEqual(min(out, key=lambda c: c[0])[0], 0.4)     # as stock: never selected
+
+
 class TestGoFault(unittest.TestCase):
   def test_a_fault_in_go_during_a_hold_keeps_the_car_held(self):
     sim, _, ss = held()
@@ -392,6 +606,7 @@ class TestGoWiring(unittest.TestCase):
                      (0.6, 0.1, 1.0, 3.0, 1.34, 5.0))
     self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE, C.SIGN_GO_END_M, C.SIGN_GO_ARM_BLOCK_M), (1.5, 0.3, 6.0, 10.0))
     self.assertGreater(C.SIGN_GO_END_M, C.SIGN_GO_TRAVEL_M)
+    self.assertEqual((C.SIGN_GO_FADE_JERK, C.SIGN_GO_CAM_PAST_M), (1.5, 40.0))
     self.assertLess(C.SIGN_GO_HELD_M, C.SIGN_GO_TRAVEL_M)
     self.assertEqual(C.SIGN_GO_A0, C.GO_ACCEL)
     self.assertLess(C.SIGN_GO_TRAVEL_M, C.RELEASED_TRAVEL_M)
