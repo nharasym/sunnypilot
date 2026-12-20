@@ -114,6 +114,8 @@ SIGN_CAM_LOST_S = 2.0       # during the approach the camera may be silent this 
                             # ... while more than FREEZE_M remain; nearer than that the stop is finished without it (the code
                             # dropped before the stop in 7 of 121 full stops, always within 3.2 m)
 
+SIGN_FINAL_GAP_MAX_S = 2.0  # FINAL rides through a model-stream gap up to this long (the odometer is advanced by speed x gap); longer ends it
+
 # --- the stop after a car ahead left (ToyotaStopSignStopQueue). Weak evidence: 6 logged cases, see stop_sign.py ---
 SIGN_Q_LEAD_MAX = 10.0      # the car ahead stood at most this far ahead while we stood behind it ...
 SIGN_Q_LEAD_STILL = 0.3     # ... slower than this
