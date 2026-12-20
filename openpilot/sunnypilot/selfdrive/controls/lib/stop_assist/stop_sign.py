@@ -182,6 +182,10 @@ class StopSign(StopAssist):
         pass
 
   def _add_event(self) -> None:
+    """Only the fault notice is an alert. A stop raises none: on the comma four any alert takes the top of the screen and
+    hides the stop-sign icon and its hold caption, which are the display for a stop (longitudinalPlanSP.stopSign.state)."""
+    if not self._faulted:
+      return
     event = int(custom.OnroadEventSP.EventName.stopSign)
     if not self.events_sp.has(event):
       self.events_sp.add(event)
