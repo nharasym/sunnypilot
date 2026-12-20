@@ -46,7 +46,11 @@ a car ahead still limits it. The brake, a disengage or the model braking harder 
 once; SIGN_GO_MAX_S after the foot lifted it is given up, and SIGN_GO_END_M of travel end it whatever the speed. While
 the foot is down only the stop flag is cleared (so the start is not delayed by the planner's stop debounce). A go
 taken on the camera alone leaves the state machine alone: it only blocks arming for SIGN_GO_ARM_BLOCK_M of travel, so
-the sign at the line is not taken again but one still ahead is. An error in it turns the feature off (fault).
+the sign at the line is not taken again but one still ahead is. A go that ends by travel while its floor is still
+above the entry's own accel eases out at SIGN_GO_FADE_JERK down to that accel, never below 0 (no step up, and it
+holds off no braking); every other end is at once. The camera goes on reporting a sign for some seconds after the car
+left it, so after a go ended by travel the camera alone starts no new one until that report has dropped once or the
+car is SIGN_GO_CAM_PAST_M on. An error in it turns the feature off (fault).
 
 Contract as StopAssist: update(sm, candidates) -> [] or [(float accel, SOURCE_E2E, bool should_stop)], fill(struct)
 writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept = reads nothing.
@@ -118,6 +122,9 @@ class StopSign(StopAssist):
     self._go_held_s: float | None = None   # odometer where the accelerator ended a HOLD (None: not, or cancelled since)
     self._go_s0 = 0.0
     self._go_arm_block_s: float | None = None   # no arming before this odometer (a go taken on the camera alone)
+    self._go_a = -math.inf                      # the floor of the last frame of the go
+    self._go_fade: float | None = None          # the floor while a go that ended by travel eases out
+    self._go_done_s: float | None = None        # odometer where the last go ended by travel (the car left that sign)
     self._go_t_rel: int | None = None   # when the foot lifted (None while it is down)
     self._go_out = False       # the model's entry was changed this frame
 
@@ -210,25 +217,27 @@ class StopSign(StopAssist):
 
   def go(self, candidates) -> list:
     """After update(), on the planner's full list: the list itself, or a copy whose model entry (index 2, source e2e:
-    the stock planner's order) is (max(accel, the go accel), e2e, False). Never raises."""
+    the stock planner's order) is raised to the go accel, with its stop flag cleared while the go runs (kept while it
+    eases out). Never raises."""
     try:
       self._go_out = False
       f, self._f = self._f, None
       if f is None or self._faulted or not self._setting_on:
-        self._go_on = False
-        self._go_held_s = None
+        self._go_clear()
         return candidates
-      a_go = self._go_step(f)
-      if a_go is None or len(candidates) < 3 or candidates[2][1] != SOURCE_E2E:
+      has_model = len(candidates) >= 3 and candidates[2][1] == SOURCE_E2E
+      a = float(candidates[2][0]) if has_model else f.a_model   # the entry itself: the model's action + curve offset + boost
+      step = self._go_step(f, a)
+      if step is None or not has_model:
         return candidates
+      a_go, clear = step
       out = list(candidates)
-      a = float(candidates[2][0])
-      out[2] = (a if a >= a_go else a_go, SOURCE_E2E, False)  # not max(): a NaN accel stays NaN (never selected, as stock)
+      # a NaN accel stays NaN (never selected, as stock): only an accel that is below the floor is replaced
+      out[2] = (a_go if a < a_go else a, SOURCE_E2E, False if clear else bool(candidates[2][2]))
       self._go_out = True
       return out
     except Exception:
-      self._go_on = False
-      self._go_held_s = None
+      self._go_clear()
       self._go_out = False
       try:
         self._fault("go")
@@ -236,20 +245,40 @@ class StopSign(StopAssist):
         pass
       return candidates
 
-  def _go_step(self, f) -> float | None:
-    """The least accel of the model's entry in this frame (-inf while the foot is down: the stop flag only), or None
-    (not latched)."""
+  def _go_clear(self) -> None:
+    self._go_on = False
+    self._go_held_s = None
+    self._go_fade = None
+
+  def _go_step(self, f, a_entry: float) -> tuple[float, bool] | None:
+    """(the least accel of the model's entry in this frame, whether its stop flag is cleared), or None: nothing to do.
+    The accel is -inf while the foot is down (the stop flag only). a_entry: the accel of the model's entry as the
+    planner has it."""
     if f.brake or not f.enabled:
-      self._go_on = False
-      self._go_held_s = None
+      self._go_clear()
       return None
     if self._go_held_s is not None and not (f.s - self._go_held_s <= C.SIGN_GO_HELD_M):
       self._go_held_s = None  # the car has left the spot it was held at
+    if self._go_done_s is not None and (not self._cam or not (f.s - self._go_done_s < C.SIGN_GO_CAM_PAST_M)):
+      self._go_done_s = None  # the report of the sign it left is over, or the car is far past it: the camera counts again
+    if self._go_fade is not None:
+      # a go that ended by travel eases out: the floor falls at SIGN_GO_FADE_JERK until the entry's own accel has it,
+      # and never below 0 (it holds off no braking)
+      if f.gas or f.gap or f.dt is None or f.a_model < -C.SIGN_GO_MODEL_BRAKE:
+        self._go_fade = None
+        return None
+      self._go_fade -= C.SIGN_GO_FADE_JERK * f.dt
+      if not self._go_fade > max(a_entry, 0.0):
+        self._go_fade = None
+        return None
+      return self._go_fade, False
     if not self._go_on:
       if not (f.gas and f.standstill):
         return None
       lead_close = f.lead_present and not (f.lead_drel > C.SIGN_Q_LEAD_MAX)  # a distance that is not a number is close
-      by_camera = self._cam and not lead_close and self._state in (State.IDLE, State.CONFIRM, State.RELEASED)
+      # the camera goes on reporting a sign for some seconds after the car left it: not this sign again
+      by_camera = (self._cam and not lead_close and self._go_done_s is None and
+                   self._state in (State.IDLE, State.CONFIRM, State.RELEASED))
       if self._go_held_s is None and not by_camera:
         return None
       if self._go_held_s is None:
@@ -257,24 +286,31 @@ class StopSign(StopAssist):
       self._go_on = True
       self._go_s0 = f.s
       self._go_t_rel = None
-      return -math.inf
+      self._go_a = -math.inf
+      return -math.inf, True
+    if f.a_model < -C.SIGN_GO_MODEL_BRAKE:
+      self._go_clear()
+      return None
     travel = f.s - self._go_s0
-    if ((travel >= C.SIGN_GO_TRAVEL_M and f.v >= C.SIGN_GO_V) or not (travel < C.SIGN_GO_END_M) or
-        f.a_model < -C.SIGN_GO_MODEL_BRAKE):
-      self._go_on = False
-      self._go_held_s = None
+    if (travel >= C.SIGN_GO_TRAVEL_M and f.v >= C.SIGN_GO_V) or not (travel < C.SIGN_GO_END_M):
+      self._go_clear()
+      self._go_done_s = f.s
+      if not f.gas and self._go_a > max(a_entry, 0.0):   # the floor is still what moves the car: ease it out
+        self._go_fade = self._go_a
+        return self._go_fade, False
       return None
     if f.gas:
       self._go_t_rel = None
-      return -math.inf
+      self._go_a = -math.inf
+      return -math.inf, True
     if self._go_t_rel is None:
       self._go_t_rel = f.t
     since = (f.t - self._go_t_rel) / 1e9
     if since >= C.SIGN_GO_MAX_S:
-      self._go_on = False
-      self._go_held_s = None
+      self._go_clear()
       return None
-    return min(C.SIGN_GO_ACCEL, C.SIGN_GO_A0 + C.SIGN_GO_JERK * since)
+    self._go_a = min(C.SIGN_GO_ACCEL, C.SIGN_GO_A0 + C.SIGN_GO_JERK * since)
+    return self._go_a, True
 
   def _add_event(self) -> None:
     """Only the fault notice is an alert. A stop raises none: on the comma four any alert takes the top of the screen and

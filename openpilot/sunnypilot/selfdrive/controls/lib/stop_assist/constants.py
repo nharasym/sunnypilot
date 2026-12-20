@@ -146,3 +146,6 @@ SIGN_GO_HELD_M = 1.5        # "this feature held the car here": within this of w
 SIGN_GO_MODEL_BRAKE = 0.3   # the model braking harder than this ends it (standing at a sign it asks -0.1 to +0.1; rolling, +0.4 and up)
 SIGN_GO_END_M = 6.0         # this much travel ends it whatever the speed (a foot held down at a crawl keeps no go alive)
 SIGN_GO_ARM_BLOCK_M = 10.0  # a go taken on the camera alone: no arming for this much travel (as RELEASED_TRAVEL_M)
+SIGN_GO_FADE_JERK = 1.5     # a go that ended by travel eases its floor out at this rate (0.6 -> 0 in 0.4 s)
+SIGN_GO_CAM_PAST_M = 40.0   # after a go ended by travel the camera alone starts no new one for this much travel (its report
+                            # outlived the sign by about 5 s / 15-20 m in the 2026-12 logs)
