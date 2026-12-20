@@ -27,7 +27,7 @@ S1 = "00000010--abcdef0123--2"
 S2 = "00000010--abcdef0123--10"
 S0 = "0000000f--fedcba9876--0"
 LIVE = "00000010--abcdef0123"
-META = {"host": "192.168.2.50", "commit": "dd139d21", "release": "r82", "dongle": "60995ab70d87ca2e"}
+META = {"host": "192.168.2.50", "commit": "dd139d21", "release": "r82", "dongle": "60995ab70d87ca2e", "dest": "comma-archive@192.168.2.50:22:/redhihy"}
 
 
 class FakeRunner:
@@ -413,12 +413,12 @@ class TestIndex(_Base):
       a = self.arch()
       boot, seg = a.pending(False, None, False)
       line = a.complete(seg, META, pushed_ts=1765600000.0)
-      self.assertEqual(set(line), {"v", "route", "seg", "files", "dir_mtime", "pushed", "host", "commit", "release", "dongle"})
+      self.assertEqual(set(line), {"v", "route", "seg", "files", "dir_mtime", "pushed", "host", "commit", "release", "dongle", "dest"})
       self.assertEqual((line["v"], line["route"], line["seg"]), (1, "00000010--abcdef0123", 2))
       self.assertEqual(line["files"], {"rlog.zst": 100, "qlog.zst": 100})
       self.assertEqual(line["pushed"], "2025-12-13T04:26:40Z")
       self.assertRegex(line["dir_mtime"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
-      self.assertEqual((line["host"], line["commit"], line["release"], line["dongle"]), tuple(META.values()))
+      self.assertEqual((line["host"], line["commit"], line["release"], line["dongle"], line["dest"]), tuple(META.values()))
       bl = a.complete(boot, META)
       self.assertEqual((bl["route"], bl["seg"], bl["files"]), ("boot", None, {"b1": 100}))
       self.assertEqual(A.ArchiveIndex(self.files.index).lines(), [line, bl])
@@ -700,6 +700,30 @@ class TestTransferChunk(_Base):
   def three(self):
     for i in range(3):
       self.mk(f"0000000f--fedcba9876--{i}")
+    a = self.arch()
+    return a, a.pending(False, None, False)
+
+  def test_a_destination_that_moved_during_the_send_indexes_and_marks_nothing(self):   # HL-FIX(log-archive-dest-scope)
+    try:
+      def unreadable():
+        raise OSError("unreadable")
+      self.three()
+      for still_valid in (lambda: False, unreadable):                          # moved, or not even readable = moved
+        a, bs = self._fresh_three()
+        out = A.transfer_chunk(a, bs, self.cfg(), FakeRunner([_ok()]), META, batch_list=self.batch_list(), still_valid=still_valid)
+        self.assertTrue(out.moved)
+        self.assertFalse(out.completed)
+        self.assertEqual(out.lines, ())
+        self.assertEqual(self.marks.marked, set())
+        self.assertFalse(os.path.exists(self.files.index) and A.ArchiveIndex(self.files.index).lines())
+        self.assertEqual(len(a.pending(False, None, False)), 3)                # every segment is still to be sent
+      a, bs = self._fresh_three()
+      out = A.transfer_chunk(a, bs, self.cfg(), FakeRunner([_ok()]), META, batch_list=self.batch_list(), still_valid=lambda: True)
+      self.assertTrue(out.completed and not out.moved)
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def _fresh_three(self):
     a = self.arch()
     return a, a.pending(False, None, False)
 
@@ -1019,6 +1043,15 @@ class _DeleteBase(_Base):
 
   def left(self):
     return sorted(os.listdir(self.log_root))
+
+  def proof(self, *names, skip=()):
+    """what the index would show was sent to the current destination for these segments: every payload file at its size on the disk now"""
+    out = {}
+    for n in names:
+      d = os.path.join(self.log_root, n)
+      out[n] = {f: frozenset({os.path.getsize(os.path.join(d, f))}) for f in ("rlog.zst", "qlog.zst", "qcamera.ts")
+                if f not in skip and os.path.exists(os.path.join(d, f))}
+    return out
 
 
 class TestDeleteArchived(_DeleteBase):
@@ -1422,11 +1455,56 @@ class TestDeleteArchived(_DeleteBase):
     try:
       p1, p2 = self.archived(S1), self.archived(S2)
       a = self.arch()
-      self.assertEqual(a.delete_archived(S1, False, None, True, only={S2}).kept, A.Keep.OTHER_SERVER)
+      self.assertEqual(a.delete_archived(S1, False, None, True, only=self.proof(S2)).kept, A.Keep.OTHER_SERVER)
       self.assertEqual(len(os.listdir(p1)), 4)
-      self.assertTrue(a.delete_archived(S2, False, None, True, only={S2}).deleted)
+      self.assertTrue(a.delete_archived(S2, False, None, True, only=self.proof(S2)).deleted)
       self.assertFalse(os.path.lexists(p2))
-      self.assertEqual(a.delete_archived(S1, False, None, True, only=set()).kept, A.Keep.OTHER_SERVER)
+      self.assertEqual(a.delete_archived(S1, False, None, True, only={}).kept, A.Keep.OTHER_SERVER)
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  # HL-FIX(log-archive-dest-scope) (r97): marks are per file, not per server; `only` must prove EVERY payload file, at its size
+
+  def test_a_file_the_index_does_not_show_keeps_the_folder(self):          # a qlog marked for server A, an rlog sent to server B
+    try:
+      p = self.archived(S1)
+      a = self.arch()
+      out = a.delete_archived(S1, False, None, True, only=self.proof(S1, skip=("qlog.zst",)))
+      self.assertEqual((out.deleted, out.kept), (False, A.Keep.NOT_COVERED))
+      self.assertEqual(len(os.listdir(p)), 4)
+      out = a.delete_archived(S1, False, None, True, only=self.proof(S1, skip=("qcamera.ts",)))   # qcamera counts while its switch is on ...
+      self.assertEqual(out.kept, A.Keep.NOT_COVERED)
+      self.assertTrue(a.delete_archived(S1, False, None, False, only=self.proof(S1, skip=("qcamera.ts",))).deleted)   # ... and not when off
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_a_file_that_grew_after_it_was_sent_keeps_the_folder(self):
+    try:
+      p = self.archived(S1)
+      a = self.arch()
+      proof = self.proof(S1)
+      with open(os.path.join(p, "rlog.zst"), "ab") as f:
+        f.write(b"more")
+      old = os.stat(os.path.join(p, "qlog.zst")).st_mtime   # as old as the others: only its size differs
+      os.utime(os.path.join(p, "rlog.zst"), (old, old))
+      self.assertEqual(a.delete_archived(S1, False, None, True, only=proof).kept, A.Keep.NOT_COVERED)
+      self.assertTrue(a.delete_archived(S1, False, None, True, only=self.proof(S1)).deleted)     # sent again at the new size: covered
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_a_name_with_a_non_ascii_digit_is_not_a_segment_and_wedges_nothing(self):
+    try:
+      self.assertIsNone(A.parse_segment_name("x--²"))
+      self.assertIsNone(A.parse_segment_name("x--٣"))
+      self.assertEqual(A.parse_segment_name("x--12"), ("x", 12))
+      self.archived(S1)
+      os.makedirs(os.path.join(self.log_root, "x--²"))
+      a = self.arch()
+      a.pending(False, None, False)                                             # does not raise
+      self.assertEqual(a.delete_archived("x--²", False, None, True).kept, A.Keep.NOT_SEGMENT)
+      out = a.sweep_archived(False, None, True, 10, 10)
+      self.assertEqual((out.deleted, out.error), (1, None))
+      self.assertEqual(self.left(), ["x--²"])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -1435,7 +1513,7 @@ class TestDeleteArchived(_DeleteBase):
       self.archived(S1)
       self.archived(S2)
       a = self.arch()
-      out = a.sweep_archived(False, None, True, 10, 10, only={S1})
+      out = a.sweep_archived(False, None, True, 10, 10, only=self.proof(S1))
       self.assertEqual((out.deleted, out.examined), (1, 1))
       self.assertEqual(self.left(), [S2])
     finally:

@@ -656,7 +656,7 @@ class TestDeleteAfterUpload(_Base):
     if delete is not None:
       self.params.d[D.DELETE_KEY] = delete
 
-  def backlog(self, n, route="00000100--aaaaaaaaaa"):
+  def backlog(self, n, route="00000100--aaaaaaaaaa", legacy=False):
     """n segment folders archived in an earlier session (every payload file marked), plus HD video that was never payload"""
     dirs = []
     for i in range(n):
@@ -666,14 +666,22 @@ class TestDeleteAfterUpload(_Base):
       t = self.clock.wall() - 100.0
       os.utime(os.path.join(d, "fcamera.hevc"), (t, t))
       self.marks.marked |= {os.path.join(d, "rlog.zst"), os.path.join(d, "qlog.zst")}
-      self.sent(route, i)
+      self.sent(route, i, legacy=legacy)
       dirs.append(d)
     return dirs
 
-  def sent(self, route, seg, host=None):
-    """the index line an earlier session wrote for this segment (the sweep only deletes what the index shows went to the CURRENT host)"""
-    A.ArchiveIndex(self.files.index).append({"v": 1, "route": route, "seg": seg, "files": {"rlog.zst": 3000, "qlog.zst": 1000},
-                                              "host": host or R.parse_destination(DEST).host})
+  def sent(self, route, seg, host=None, dest=None, legacy=False):
+    """the index line an earlier session wrote for this segment (the sweep only deletes what the index shows went to the CURRENT
+    destination: user, host, port and path). `host` = the same destination on another host; `dest` = an explicit identity;
+    `legacy` = a line from before r97 (host only, no "dest" key)"""
+    d = R.parse_destination(DEST)
+    seg_dir = os.path.join(self.log_root, f"{route}--{seg}")
+    files = {n: os.path.getsize(os.path.join(seg_dir, n)) if os.path.exists(os.path.join(seg_dir, n)) else s
+             for n, s in (("rlog.zst", 3000), ("qlog.zst", 1000))}
+    line = {"v": 1, "route": route, "seg": seg, "files": files, "host": host or d.host}
+    if not legacy:
+      line["dest"] = dest or R.dest_identity(R.Destination(d.user, host or d.host, d.port, d.path))
+    A.ArchiveIndex(self.files.index).append(line)
 
   def left(self):
     return sorted(os.listdir(self.log_root))
@@ -1426,6 +1434,120 @@ class TestDeleteAfterUpload(_Base):
       self.sent("00000100--aaaaaaaaaa", 0, host="10.9.9.9")                     # the index now shows one went to the new server
       self.tick(dm, 80)
       self.assertEqual(self.left(), ["00000100--aaaaaaaaaa--1", "00000200--bbbbbbbbbb--0", "00000200--bbbbbbbbbb--1"])
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  # HL-FIX(log-archive-dest-scope) (r97): the destination is user + host + port + path, not the host alone
+
+  def test_sweep_does_not_match_the_same_host_with_another_path(self):
+    try:
+      self.ready()
+      self.backlog(3)                                                           # sent to comma-archive@HOST:/inbox
+      self.params.d[D.DESTINATION_KEY] = f"comma-archive@{HOST}:/elsewhere"     # same host (already trusted), another folder
+      dm = self.logged()
+      self.tick(dm, 80)
+      self.assertEqual(len(self.left()), 3)
+      self.params.d[D.DESTINATION_KEY] = f"other-user@{HOST}:/inbox"            # same host and path, another account
+      self.tick(dm, 80)
+      self.assertEqual(len(self.left()), 3)
+      self.params.d[D.DESTINATION_KEY] = f"comma-archive@{HOST}:22:/inbox/"     # same destination spelled with the port and a slash
+      self.tick(dm, 80)
+      self.assertEqual(self.left(), [])
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_index_lines_from_before_r97_never_license_a_sweep(self):
+    try:
+      self.ready()
+      self.backlog(3, legacy=True)                                              # host only, no "dest" key
+      dm = self.logged()
+      self.tick(dm, 80)
+      self.assertEqual(len(self.left()), 3)
+      self.assertEqual(self.log.named("log_archive_deleted"), [])
+      self.backlog(2, route="00000200--bbbbbbbbbb")                             # lines with a "dest" are still swept
+      self.tick(dm, 80)
+      self.assertEqual(sorted(self.left()), sorted(f"00000100--aaaaaaaaaa--{i}" for i in range(3)))
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_destination_changed_during_a_chunk_records_and_deletes_nothing(self):
+    try:
+      self.ready()
+      d1 = self.segment(SEG1)
+      other = f"comma-archive@{HOST}:/elsewhere"
+
+      def move_then_ok(should_stop):
+        self.params.d[D.DESTINATION_KEY] = other                                # the owner changes it while rsync runs
+        return _ok()
+      self.runner.transfers = [move_then_ok]
+      dm = self.logged()
+      self.tick(dm, 10)
+      self.assertEqual(self.index_lines(), [])                                  # went to the OLD folder: no index line ...
+      self.assertEqual(self.marks.marked, set())                                # ... no marks ...
+      self.assertTrue(os.path.isdir(d1))                                        # ... and no delete
+      self.assertEqual(len(self.log.named("log_archive_destination_changed")), 1)
+      self.assertEqual(self.log.named("log_archive_deleted"), [])
+      self.assertNotEqual(dm.mem.phase, R.Phase.ERROR)
+      self.tick(dm, 90)                                                         # the next session sends it again, to the new folder
+      lines = self.index_lines()
+      self.assertEqual([(ln["route"], ln["seg"]) for ln in lines], [("000001a7--ed20da60da", 3)])
+      self.assertEqual(lines[0]["dest"], R.dest_identity(R.parse_destination(other)))
+      self.assertFalse(os.path.isdir(d1))                                       # and now it is deleted: sent to the CURRENT destination
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_a_send_split_across_a_server_change_is_never_deleted(self):
+    try:
+      self.ready()
+      d1 = self.segment(SEG1)
+      route, seg = SEG1.rsplit("--", 1)
+      a = R.parse_destination(DEST)
+      sent_to_a = {n: os.path.getsize(os.path.join(d1, n)) for n in ("qlog.zst", "qcamera.ts") if os.path.exists(os.path.join(d1, n))}
+      A.ArchiveIndex(self.files.index).append({"v": 1, "route": route, "seg": int(seg), "files": sent_to_a, "host": a.host,
+                                               "dest": R.dest_identity(a)})
+      self.marks.marked |= {os.path.join(d1, n) for n in sent_to_a}             # server A got everything but the rlog
+      self.params.d[D.DESTINATION_KEY] = f"comma-archive@{HOST}:/elsewhere"     # then the destination became server B
+      dm = self.logged()
+      self.tick(dm, 90)
+      self.assertEqual(self.runner.calls.count("transfer"), 1)                  # the batch sent only the unmarked rlog to B
+      self.assertTrue(os.path.isdir(d1))                                        # B never got the qlog: nothing is deleted
+      self.assertEqual(self.log.named("log_archive_deleted"), [])
+      self.assertEqual(sorted(os.listdir(d1)), ["qlog.zst", "rlog.zst"])
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_a_destination_that_moves_between_the_marks_and_the_delete_keeps_the_folder(self):
+    try:
+      self.ready()
+      d1 = self.segment(SEG1)
+      here = R.dest_identity(R.parse_destination(DEST))
+      calls = []
+
+      def dest_now(_self):
+        calls.append(1)
+        return here if len(calls) == 1 else f"comma-archive@{HOST}:22:/elsewhere"      # unchanged at the send, moved a moment later
+      with mock.patch.object(D.LogArchiveDaemon, "_dest_now", dest_now), mock.patch.object(D.LogArchiveDaemon, "_sweep", lambda self: None):
+        dm = self.logged()
+        self.tick(dm, 10)
+      self.assertEqual(len(self.index_lines()), 1)                              # recorded (the destination held at the send) ...
+      self.assertTrue(os.path.isdir(d1))                                        # ... but not deleted on a destination that moved since
+      self.assertEqual(self.log.named("log_archive_deleted"), [])
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_unreadable_destination_after_the_send_deletes_nothing(self):
+    try:
+      self.ready()
+      d1 = self.segment(SEG1)
+
+      def drop_then_ok(should_stop):
+        self.params.d.pop(D.DESTINATION_KEY)
+        return _ok()
+      self.runner.transfers = [drop_then_ok]
+      dm = self.logged()
+      self.tick(dm, 10)
+      self.assertEqual(self.index_lines(), [])
+      self.assertTrue(os.path.isdir(d1))
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 

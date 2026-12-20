@@ -22,8 +22,9 @@ Delete after archiving (LogArchiveDeleteAfterUpload, default off; every delete r
     is still transferring (a stop leaves it to the sweep);
   - the backlog sweep (segments archived earlier) runs on idle ticks only, never inside a session, and only when the car is
     parked by rule B (ignition off, or 3 consecutive Park ticks), the device is not hot, the archive is fully set up (destination,
-    trusted host, key: rules.config_blocker) and only for segments the index shows were sent to the CURRENT destination host
-    (a server move deletes nothing that only the old server holds): it needs no network, but while driving the flash belongs to
+    trusted host, key: rules.config_blocker) and only for segments the index shows were sent to the CURRENT destination (user, host,
+    port AND path: a server or folder move deletes nothing that only the old one holds; index lines from before r97 have no
+    destination and never match): it needs no network, but while driving the flash belongs to
     loggerd and the stock deleter already frees space oldest first. Each tick deletes at most SWEEP_MAX_DELETES directories,
     examines at most SWEEP_MAX_EXAMINED and stops after SWEEP_BUDGET_S,
     so the 1 s tick (request read, park counter) keeps its cadence and driving off ends the sweep within a tick;
@@ -197,7 +198,7 @@ class LogArchiveDaemon:
     self._rules_now = False
     self._delete_after = False   # LogArchiveDeleteAfterUpload as last read (fail closed: unread = off); _sweep and _delete_batch re-read it
     self._qcam = True            # LogArchiveIncludeQcamera as last read (True = the stricter delete check); the delete paths re-read it
-    self._sent_cache: tuple | None = None   # ((index size, mtime_ns, host), frozenset of segment names sent to that host)
+    self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
   # -- small helpers ----------------------------------------------------------------------------------------------------------------
@@ -672,8 +673,8 @@ class LogArchiveDaemon:
 
   # -- the session (2.4.7) ----------------------------------------------------------------------------------------------------------
 
-  def _meta(self, host: str) -> dict:
-    meta = {"host": host, "commit": None, "release": None, "dongle": self._dongle()}
+  def _meta(self, dest: rules.Destination) -> dict:
+    meta = {"host": dest.host, "dest": rules.dest_identity(dest), "commit": None, "release": None, "dongle": self._dongle()}
     try:
       commit = self.params.get("GitCommit")
       meta["commit"] = commit[:8] if isinstance(commit, str) and commit else None
@@ -697,7 +698,7 @@ class LogArchiveDaemon:
       self._maybe_write_state(force=True)
       return
     cfg = self._transport_config(dest)
-    meta = self._meta(dest.host)
+    meta = self._meta(dest)
     s = self.session = _Session(started_ts=self.wall(), t0=self.mono(), total=len(batches), bytes_total=sum(b.bytes for b in batches))
     self.log.event("log_archive_session_start", segments=s.total, bytes=s.bytes_total)
     try:
@@ -752,8 +753,15 @@ class LogArchiveDaemon:
           return stop
 
         out = archiver.transfer_chunk(self.archiver, remaining, cfg, self.runner, meta, should_stop=stop_check,
-                                      batch_list=self.batch_list, on_line=progress.feed)
+                                      batch_list=self.batch_list, on_line=progress.feed,
+                                      still_valid=lambda: self._dest_now() == meta.get("dest"))
         s.shown, s.shown_bytes = 0, 0
+        if out.moved:   # HL-FIX(log-archive-dest-scope): sent to the old server, nothing recorded; the next idle tick starts over on the new one
+          self._show(s, None)
+          self.log.event("log_archive_destination_changed")
+          if self.mem.phase == Phase.TRANSFERRING:
+            self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
+          return False
         for b in out.gone:   # the deleter took them: counted once each by the archiver, off the queue, not an error
           self._pending = [p for p in self._pending if p.name != b.name]
           s.handled += 1
@@ -762,7 +770,7 @@ class LogArchiveDaemon:
         if out.completed:
           for b in out.batches:
             self._pending = [p for p in self._pending if p.name != b.name]
-            self._delete_batch(b)   # before _batch_done: its one stats write carries the delete counters too
+            self._delete_batch(b, meta.get("dest"))   # before _batch_done: its one stats write carries the delete counters too
             self._batch_done(s, b)
           remaining = []
           continue
@@ -815,7 +823,7 @@ class LogArchiveDaemon:
     self._inputs()   # the pruned queue's pending count goes into this write
     self._maybe_write_state(force=True)
 
-  # -- HL-FEAT(log-archive-delete): delete after archiving (r91) -------------------------------------------------------------------------------------------------
+  # -- HL-FEAT(log-archive-delete): delete after archiving (r91) -----------------------------------------------------------------------------------------
 
   def _live_route(self, started: bool) -> str | None:
     """CurrentRoute for the live-segment rule; only read while started (it raises to its caller: no route = no delete)."""
@@ -824,25 +832,39 @@ class LogArchiveDaemon:
     route = self.params.get("CurrentRoute")
     return route if isinstance(route, str) and route else None
 
-  def _delete_batch(self, batch: archiver.Batch) -> None:
+  def _dest_now(self) -> str | None:
+    """HL-FIX(log-archive-dest-scope): identity of the destination as the param holds it right now (fresh read; None = unreadable or invalid)."""
+    dest = rules.parse_destination(self.params.get(DESTINATION_KEY))
+    return rules.dest_identity(dest) if dest is not None else None
+
+  def _delete_batch(self, batch: archiver.Batch, sent_to: str | None = None) -> None:
     """The segment whose batch just completed (exit 0, index line, marks). Both switches are read now, not at the session start.
+    `sent_to` = the identity of the destination it was sent to: a different destination NOW = no delete (r97).
     Nothing is written here: the caller's stats write follows."""
     try:
       if batch.immediate or self.archiver is None or self.mem.phase != Phase.TRANSFERRING or not self._car.get("device_fresh", False):
+        return
+      if sent_to is None or self._dest_now() != sent_to:
         return
       self._delete_after = self._read_delete_switch()   # also what the sweep of this tick goes by: off mid-session = off now
       if not self._delete_after:
         return
       started = bool(self._car.get("started", False))
       self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # fresh, and what this tick's sweep goes by (F2)
-      out = self.archiver.delete_archived(batch.name, started, self._live_route(started), self._qcam)
+      proof = self._sent_proof(sent_to)   # HL-FIX(log-archive-dest-scope): the marks alone say nothing about WHICH server got a file
+      if not proof:
+        return
+      out = self.archiver.delete_archived(batch.name, started, self._live_route(started), self._qcam, only=proof)
       self._count_deleted("batch", int(out.deleted), out.bytes, int(out.error is not None), out.error)
     except Exception:
       self._log_limited("delete after upload")
 
-  def _sent_names(self, host: str) -> frozenset[str] | None:
-    """Names of the segments the archive index shows were pushed to `host` (the CURRENT destination host). Cached until the index
-    file changes; None = the index cannot be read (nothing is swept then)."""
+  def _sent_proof(self, dest_id: str) -> dict[str, dict[str, frozenset[int]]] | None:
+    """What the archive index shows was pushed to `dest_id` (rules.dest_identity of the CURRENT destination: user, host, port AND path):
+    {segment name: {file name: the sizes it was sent at}}, the union over every index line of that destination (a segment sent in two
+    pieces has two lines). HL-FIX(log-archive-dest-scope), r97: r95 kept a name when ANY line had the host, so a qlog marked for
+    server A plus an rlog sent to server B counted as whole for B. Lines without a "dest" key (written before r97) never match: a host
+    alone cannot prove the same folder. Cached until the index file changes; None = the index cannot be read (nothing is deleted)."""
     idx = self.archiver.index if self.archiver is not None else None
     if idx is None:
       return None
@@ -850,13 +872,23 @@ class LogArchiveDaemon:
       st = os.stat(idx.path)
     except OSError:
       return None
-    key = (st.st_size, st.st_mtime_ns, host)
+    key = (st.st_size, st.st_mtime_ns, dest_id)
     if self._sent_cache is not None and self._sent_cache[0] == key:
       return self._sent_cache[1]
-    names = frozenset(f"{ln['route']}--{ln['seg']}" for ln in idx.lines()
-                      if ln.get("host") == host and isinstance(ln.get("route"), str) and isinstance(ln.get("seg"), int))
-    self._sent_cache = (key, names)
-    return names
+    proof: dict[str, dict[str, set[int]]] = {}
+    for ln in idx.lines():
+      if ln.get("dest") != dest_id or not isinstance(ln.get("route"), str) or not isinstance(ln.get("seg"), int):
+        continue
+      files = ln.get("files")
+      if not isinstance(files, dict):
+        continue
+      per = proof.setdefault(f"{ln['route']}--{ln['seg']}", {})
+      for fname, size in files.items():
+        if isinstance(fname, str) and isinstance(size, int) and not isinstance(size, bool):
+          per.setdefault(fname, set()).add(size)
+    frozen = {n: {f: frozenset(s) for f, s in per.items()} for n, per in proof.items()}
+    self._sent_cache = (key, frozen)
+    return frozen
 
   def _sweep(self) -> None:
     """One bounded piece of the backlog sweep, on an idle tick (see the module docstring for when and why). A delete cannot be taken
@@ -877,8 +909,8 @@ class LogArchiveDaemon:
         return
       self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # a raise = no sweep this tick
       dest = rules.parse_destination(self.params.get(DESTINATION_KEY))
-      only = self._sent_names(dest.host) if dest is not None else None
-      if not only:   # None (no index / no destination) or empty (nothing was ever sent to this server): nothing can be proven
+      only = self._sent_proof(rules.dest_identity(dest)) if dest is not None else None
+      if not only:   # None (no index / no destination) or empty (nothing was ever sent to this destination): nothing can be proven
         return
       t0 = self.mono()
       out = self.archiver.sweep_archived(inp.started, self._live_route(inp.started), self._qcam, SWEEP_MAX_DELETES, SWEEP_MAX_EXAMINED,
