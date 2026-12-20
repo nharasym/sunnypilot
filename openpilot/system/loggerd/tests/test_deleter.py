@@ -79,3 +79,26 @@ class TestDeleter(UploaderTestCase):
 
     assert deleter.deleter_step() == (True, None)
     assert f_path.exists(), "File deleted when locked"
+
+  def test_directory_removed_under_the_deleter_is_skipped(self):
+    # HL-FIX(deleter-gone): another remover (the log archive) took the oldest directory after the listing; the deleter must go on to the next
+    gone = self.make_file_with_data(self.seg_format.format(0), self.f_type)
+    kept = self.make_file_with_data(self.seg_format.format(1), self.f_type)
+    real_listdir = deleter.listdir_by_creation
+
+    def listing_then_vanish(path):
+      dirs = real_listdir(path)
+      import shutil
+      shutil.rmtree(gone.parent)
+      return dirs
+
+    with mock.patch.object(deleter, "listdir_by_creation", listing_then_vanish):
+      assert deleter.deleter_step() == (True, str(kept.parent))
+    assert not kept.exists()
+
+  def test_locked_or_gone_helper(self):
+    f_path = self.make_file_with_data(self.seg_dir, self.f_type)
+    assert not deleter._locked_or_gone(str(f_path.parent))
+    assert deleter._locked_or_gone(str(f_path.parent / "nope"))
+    self.make_file_with_data(self.seg_dir, "rlog.lock")
+    assert deleter._locked_or_gone(str(f_path.parent))
