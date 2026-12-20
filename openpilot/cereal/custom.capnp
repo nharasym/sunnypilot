@@ -553,15 +553,18 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # Cruise Below 18 is latched on (False otherwise, and 0.3 s after the last 0x361 frame)
   cruiseLeverMinus @5 :Bool;
   cruiseLeverPlus @6 :Bool;
-  # HL-FEAT(low-set-speed): the comma's own cruise ceiling while it holds a speed below the car's lowest set speed: as the true
-  # speed (m/s, like cruiseState.speed) and as the number to show (m/s in the dash's units, like cruiseState.speedCluster).
-  # Both are 0 unless a low speed is held with the car's cruise active
+  # HL-FEAT(low-set-speed): the comma's own cruise ceiling while it holds a speed of its own under the car's number (below the
+  # car's lowest set speed, and from r93 above it too until the car's number is not above it): as the true speed (m/s, like
+  # cruiseState.speed) and as the number to show (m/s in the dash's units, like cruiseState.speedCluster). Both are 0 unless
+  # a speed is held with the car's cruise active
   cruiseLowSpeed @7 :Float32;
   cruiseLowSpeedCluster @8 :Float32;
-  # HL-FEAT(low-set-speed): the comma's own "-" press after a driver "+" (opendbc sunnypilot/car/toyota/low_set_speed.py
-  # MinusPress): 0 idle, 1 waiting for the lever, 2 pressing, 3 watching the dash, 4 it worked, 5 no effect: off for the
-  # rest of the drive
-  cruiseLowMinusPress @9 :UInt8;
+  # HL-FEAT(low-set-speed): r90-r92 only, the comma's own "-" press after a driver "+" (removed in r93: proven inert on the
+  # car). Never filled from r93
+  cruiseLowMinusPressDEPRECATED @9 :UInt8;
+  # HL-FEAT(low-set-speed): the experiment "the dash shows the comma's number": the whole-mph set speed the comma is putting
+  # on the dash in the car's 0x399 frame (byte 3), 0 = not sending (the dash shows the car's own number)
+  cruiseLowDash @10 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

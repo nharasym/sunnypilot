@@ -237,14 +237,13 @@ sections:
     widget: toggle
     needs_onroad_cycle: true
     title: Cruise Below 18
-    description: 'The car''s cruise will not take a set speed below 18 mph. With this on, the comma holds a lower speed
-      itself: press SET while driving below 18 mph and it holds the speed you are at, or tap "-" with the dash already at 18
-      to go down 1 mph per tap (holding "-" keeps going down, about 4 mph per second). The dash keeps the car''s number; the
-      MAX box on the comma turns red and shows the speed it is holding. "+" steps back up. Each "+" also raises the number
-      on the dash by 1, so when the comma''s speed reaches 18 the car goes on to the dash number, not to 18. Holding "+"
-      jumps the dash to the next multiples of 5 and the comma''s speed goes up as much, so it is quickly back on the dash
-      number. After braking, RES returns to the low speed. Highlander Hybrid only. Needs openpilot longitudinal control
-      and a dash in mph. Takes effect at the next car start.'
+    description: 'The car''s cruise will not take a set speed below 18 mph. With this on, the comma holds a speed itself:
+      press SET while driving below 18 mph and it holds the speed you are at, or tap "-" with the dash already at 18 to go
+      down 1 mph per tap (holding "-" keeps going down, about 4 mph per second). The MAX box on the comma turns red and shows
+      the speed it is holding. "+" steps back up 1 mph per tap, past 18 too: each "+" also raises the car''s own number, so
+      the comma keeps holding its own number until the car''s is no higher, and the speed never jumps at 18. To get the
+      car''s normal cruise back, brake or cancel, then press SET while driving at 18 mph or more. After braking, RES returns
+      to the comma''s speed. Highlander Hybrid only. Needs openpilot longitudinal control and a dash in mph. Takes effect at the next car start.'
     enablement:
     - $ref: '#/macros/offroad'
     - $ref: '#/macros/longitudinal'
@@ -277,16 +276,17 @@ sections:
     - type: param
       key: ToyotaLowSetSpeed
       equals: true
-  - key: ToyotaLowSetSpeedMinusPress
-    # HL-FEAT(low-set-speed): the experiment, off by default and never in a backup: it makes the comma send one "-" press of
-    # its own after a driver "+". Read with the switch at car start
+  - key: ToyotaLowSetSpeedDash
+    # HL-FEAT(low-set-speed): the experiment, off by default and never in a backup: it makes the comma send the car's own
+    # dash frame (0x399) with only the set speed changed. Read with the switch at car start
     widget: toggle
     needs_onroad_cycle: true
-    title: 'Cruise Below 18: Hold The Dash Number (Experiment)'
-    description: 'Experiment, it may do nothing on this car. A "+" press while the comma holds a speed below 18 also raises
-      the car''s own number by 1. With this on, the comma then sends one "-" press of its own so the dash goes back. While
-      it tries, about two seconds after your "+", a "-" press of yours is not counted. If the dash has not come back within
-      about two seconds, it stops trying until the next car start. Takes effect at the next car start.'
+    title: 'Cruise Below 18: Show The Comma''s Number On The Dash (Experiment)'
+    description: 'Experiment, it may do nothing on this car. While the comma holds a speed of its own, it tells the dash to
+      show that number instead of the car''s, so the dash and the MAX box agree. It can only ever show a lower number than
+      the car''s own, only while the cruise is on; after a brake or cancel the dash shows no number, as without it. If it
+      does not work on this car the dash keeps the car''s number and nothing else changes. Takes effect at the next car
+      start.'
     enablement:
     - $ref: '#/macros/offroad'
     - $ref: '#/macros/longitudinal'

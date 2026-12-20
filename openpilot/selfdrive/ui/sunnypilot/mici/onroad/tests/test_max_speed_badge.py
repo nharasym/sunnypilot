@@ -172,6 +172,11 @@ class TestLowSpeedView(unittest.TestCase):
     for car_mph in (18, 19, 40):
       self.assertEqual(msb.MaxSpeedView("12", True), self._view(LOW_12, car_kph=car_mph * CV.MPH_TO_KPH), car_mph)
 
+  def test_above_18_the_comma_number_is_red_too(self):
+    # r93: after "+" past 18 the comma keeps holding its own number while the car's is higher, and the box stays red
+    for mph, car_mph in ((19, 27), (25, 33), (40, 48)):
+      self.assertEqual(msb.MaxSpeedView(str(mph), True), self._view(_float32(mph * CV.MPH_TO_MS), car_kph=car_mph * CV.MPH_TO_KPH), mph)
+
   def test_a_dead_or_invalid_message_shows_the_car_number(self):
     self.assertEqual(msb.MaxSpeedView("18", False), self._view(LOW_12, trusted=False))
     self.assertEqual(msb.MaxSpeedView("29", False), self._view(LOW_12, trusted=False, is_metric=True))
