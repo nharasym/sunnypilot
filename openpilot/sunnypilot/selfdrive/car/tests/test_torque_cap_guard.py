@@ -92,7 +92,7 @@ DEFAULTS = {
   "DisengageOnAccelerator": False,
   "ToyotaLowSetSpeed": False,  # HL-FEAT(low-set-speed): r90's three keys, in the list before the guarded one
   "ToyotaLowSetSpeedFloor": 5,
-  "ToyotaLowSetSpeedMinusPress": False,
+  "ToyotaLowSetSpeedDash": False,
   KEY: TORQUE_CAP_BASE,
 }
 
@@ -171,7 +171,7 @@ class TestInitializeParams(unittest.TestCase):
                      "TeslaMadsScreenButton", "ToyotaEnforceStockLongitudinal", "ToyotaStopAndGoHack", "ToyotaEnhancedBsm",
                      "ToyotaTSS2Smooth", "ToyotaStockHudLatOff", "ToyotaStandstillBrakeHold", "DisengageOnAccelerator"]
     # HL-FEAT(low-set-speed): r90's three keys follow r85's; the guarded key stays last
-    self.r90_keys = ["ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedMinusPress"]
+    self.r90_keys = ["ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedDash"]
 
   def test_matching_version_passes_the_value(self):
     for value in (1550, 2100, 3800):

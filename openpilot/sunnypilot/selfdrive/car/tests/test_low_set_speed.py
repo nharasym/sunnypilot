@@ -54,7 +54,7 @@ ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
 
 MARKER = "HL-FEAT(low-set-speed)"
-SWITCH, FLOOR, EXPERIMENT = "ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedMinusPress"
+SWITCH, FLOOR, EXPERIMENT = "ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedDash"
 KEYS = (SWITCH, FLOOR, EXPERIMENT)
 TORQUE_MAX = "ToyotaSteerTorqueMax"
 # the three declarations, as written in params_keys.h: (flags, type, default)
@@ -66,7 +66,7 @@ DECLARED = {
 TITLES = {
   SWITCH: "Cruise Below 18",
   FLOOR: "Cruise Below 18: Lowest Speed",
-  EXPERIMENT: "Cruise Below 18: Hold The Dash Number (Experiment)",
+  EXPERIMENT: "Cruise Below 18: Show The Comma's Number On The Dash (Experiment)",
 }
 
 OP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
@@ -289,7 +289,7 @@ class TestLowSetSpeedHook(unittest.TestCase):
     self.assertAlmostEqual(20., ceiling, places=4)
     # a port that holds nothing (every other car, and this one with the switch off) leaves the fields at 0
     idle = convert_to_capnp(structs.CarStateSP())
-    self.assertEqual((0., 0., 0), (idle.cruiseLowSpeed, idle.cruiseLowSpeedCluster, idle.cruiseLowMinusPress))
+    self.assertEqual((0., 0., 0), (idle.cruiseLowSpeed, idle.cruiseLowSpeedCluster, idle.cruiseLowDash))
     given, ceiling, _ = self.frame(car_state(), idle)
     self.assertIs(given, ceiling)
 
@@ -428,12 +428,13 @@ class TestInitializeParams(unittest.TestCase):
     values, _ = self.initialize(**{FLOOR: 9})
     self.assertEqual({SWITCH: False, FLOOR: 9, EXPERIMENT: False}, {key: values[key] for key in KEYS})
 
-  def test_the_five_fields_keep_their_places_and_types(self):
+  def test_the_six_fields_keep_their_places_and_types(self):
     # a port that lands an upstream field on one of these numbers must renumber ours, not silently collide: the drive
     # logs are read by number
     fields = custom.CarStateSP.schema.fields
     self.assertEqual({"cruiseLeverMinus": (5, "bool"), "cruiseLeverPlus": (6, "bool"), "cruiseLowSpeed": (7, "float32"),
-                      "cruiseLowSpeedCluster": (8, "float32"), "cruiseLowMinusPress": (9, "uint8")},
+                      "cruiseLowSpeedCluster": (8, "float32"), "cruiseLowMinusPressDEPRECATED": (9, "uint8"),
+                      "cruiseLowDash": (10, "uint8")},
                      {name: (fields[name].proto.ordinal.explicit, fields[name].proto.slot.type.which())
                       for name in fields if name.startswith(("cruiseLever", "cruiseLow"))})
 
@@ -584,9 +585,10 @@ class TestSettings(unittest.TestCase):
       self.assertEqual(fields["description"], self.items[key]["description"], key)
       self.assertTrue(self.items[key]["description"].endswith("Takes effect at the next car start."), key)
     self.assertIn("below 18 mph", self.items[SWITCH]["description"])
-    # what the driver has to know before the first "+": the car's own number goes up with it
-    self.assertIn('Each "+" also raises the number on the dash by 1', self.items[SWITCH]["description"])
-    self.assertIn("the car goes on to the dash number, not to 18", self.items[SWITCH]["description"])
+    # what the driver has to know before the first "+": the car's own number goes up with it, and there is no jump at 18
+    self.assertIn("each \"+\" also raises the car's own number", self.items[SWITCH]["description"])
+    self.assertIn("the speed never jumps at 18", self.items[SWITCH]["description"])
+    self.assertIn("brake or cancel, then press SET while driving at 18 mph or more", self.items[SWITCH]["description"])
     self.assertIn("Highlander Hybrid only.", self.items[SWITCH]["description"])  # the car start latches it on no other car
     self.assertTrue(self.items[EXPERIMENT]["description"].startswith("Experiment, it may do nothing on this car."))
 

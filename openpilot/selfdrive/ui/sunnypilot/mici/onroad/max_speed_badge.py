@@ -60,7 +60,8 @@ def max_speed_text(available: bool, engaged: bool, v_cruise_cluster: float, is_m
 def max_speed_view(available: bool, engaged: bool, v_cruise_cluster: float, is_metric: bool,
                    low_speed_cluster: float = 0.0, low_trusted: bool = False) -> MaxSpeedView:
   """HL-FEAT(low-set-speed): max_speed_text plus the red state. low_speed_cluster is carStateSP.cruiseLowSpeedCluster: the comma's
-  own speed below the car's lowest set speed, m/s in the dash's units like cruiseState.speedCluster, 0 = none. low_trusted =
+  own speed (below 18 mph, and from r93 above it too while the car's number is higher), m/s in the dash's units like
+  cruiseState.speedCluster, 0 = none. low_trusted =
   carStateSP alive AND valid. The red number only ever REPLACES the car's number (the comma lowers only a ceiling the car has
   set): no box and the dash stay as they are, and a dead or invalid carStateSP, or a value that is not a speed (0, negative, NaN,
   infinite, at or past "no max speed"), shows the car's number as before. A wrong red number would promise a speed the comma is
