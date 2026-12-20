@@ -21,7 +21,10 @@ PRESERVE_COUNT = 5
 
 
 def has_preserve_xattr(d: str) -> bool:
-  return getxattr(os.path.join(Paths.log_root(), d), PRESERVE_ATTR_NAME) == PRESERVE_ATTR_VALUE
+  try:
+    return getxattr(os.path.join(Paths.log_root(), d), PRESERVE_ATTR_NAME) == PRESERVE_ATTR_VALUE
+  except FileNotFoundError:
+    return False   # HL-FIX(deleter-gone): the directory vanished after the listing (see _locked_or_gone)
 
 
 def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:
@@ -47,6 +50,16 @@ def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:
   return preserved
 
 
+def _locked_or_gone(path: str) -> bool:
+  # HL-FIX(deleter-gone): True = skip this directory. The archive watcher (LogArchiveDeleteAfterUpload) also removes segment directories,
+  # so one can vanish between our listing and this check; stock lets that FileNotFoundError kill the deleter thread, and the manager
+  # never restarts a dead process (a full disk would then free nothing until reboot).
+  try:
+    return any(name.endswith(".lock") for name in os.listdir(path))
+  except OSError:
+    return True
+
+
 def deleter_step() -> tuple[bool, str | None]:
   out_of_bytes = get_available_bytes(default=MIN_BYTES + 1) < MIN_BYTES
   out_of_percent = get_available_percent(default=MIN_PERCENT + 1) < MIN_PERCENT
@@ -61,7 +74,7 @@ def deleter_step() -> tuple[bool, str | None]:
   for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):
     delete_path = os.path.join(Paths.log_root(), delete_dir)
 
-    if any(name.endswith(".lock") for name in os.listdir(delete_path)):
+    if _locked_or_gone(delete_path):
       continue
 
     try:
@@ -86,7 +99,7 @@ def deleter_thread(exit_event: threading.Event):
       for delete_dir in sorted(dirs, key=lambda d: (d in DELETE_LAST, d in preserved_dirs)):
         delete_path = os.path.join(Paths.log_root(), delete_dir)
 
-        if any(name.endswith(".lock") for name in os.listdir(delete_path)):
+        if _locked_or_gone(delete_path):
           continue
 
         if Path(Paths.log_root_external()).is_mount():
