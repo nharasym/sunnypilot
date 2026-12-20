@@ -392,7 +392,7 @@ class TestGoEnd(unittest.TestCase):
     self.assertIsNone(ss._go_fade)
     self.assertEqual(len(cam.changed), n)
 
-  def test_the_camera_still_reporting_the_sign_just_left_starts_no_new_go(self):
+  def test_the_camera_still_reporting_the_sign_just_left_starts_no_new_go_behind_a_car(self):
     sim, cam, ss = held()
     sim.brake = True
     sim.step()
@@ -406,6 +406,7 @@ class TestGoEnd(unittest.TestCase):
     sim.a_model_override = -0.25     # stopping again a few metres on, e.g. a light right after; the camera still says sign
     sim.run_until(lambda r: r['v'] < 1e-3, max_frames=2000)
     sim.a_model_override = None
+    sim.lead = (20.0, 0.0)           # a car ahead, beyond the queue distance
     sim.run(10)
     self.assertLess(sim.x - x0, C.SIGN_GO_CAM_PAST_M)
     self.assertTrue(cam.cam)
@@ -417,6 +418,24 @@ class TestGoEnd(unittest.TestCase):
     self.assertFalse(ss._go_on)
     self.assertTrue(all(r['out_stop'] for r in recs[5:]))
     self.assertLess(sim.x - x1, 0.3)
+
+  def test_with_nobody_ahead_a_second_tap_after_creeping_up_is_a_go(self):
+    sim, _, ss = held()
+    x0 = sim.x
+    tap(sim)                         # the first go, from the hold
+    sim.run_until(lambda r: not ss._go_on and ss._go_fade is None, max_frames=400)
+    self.assertIsNotNone(ss._go_done_s)
+    sim.stop_at = None
+    sim.a_model_override = -0.25     # the driver's view was blocked: the car stops again a few metres on
+    sim.run_until(lambda r: r['v'] < 1e-3, max_frames=2000)
+    sim.a_model_override = None
+    sim.run(10)
+    self.assertGreater(sim.x - x0, C.SIGN_GO_HELD_M)
+    self.assertLess(sim.x - x0, C.SIGN_GO_CAM_PAST_M)
+    x1 = sim.x
+    tap(sim)
+    sim.run(200)
+    self.assertGreater(sim.x - x1, 10.0)
 
   def test_far_enough_past_the_camera_counts_again(self):
     sim, cam, ss = held()
@@ -537,23 +556,29 @@ class TestGoStepRules(unittest.TestCase):
     self.assertIsNone(ss._go_step(frame(s=1.0, v=0.5), 0.0))
     self.assertEqual((ss._go_on, ss._go_done_s, ss._go_fade), (False, None, None))
 
-  def test_the_sign_just_left_blocks_the_camera_start_only(self):
+  def test_the_sign_just_left_blocks_the_camera_start_only_and_only_behind_a_car(self):
     stand = {'v': 0.0, 'standstill': True, 'gas': True, 's': 12.0}
+    near = {'lead_present': True, 'lead_drel': C.SIGN_GO_PAST_LEAD_M - 1.0}
+    for lead in (near, {'lead_present': True, 'lead_drel': math.nan}):
+      ss = fresh()
+      ss._go_done_s = 4.0
+      self.assertIsNone(ss._go_step(frame(**stand, **lead), 0.0), lead)   # the camera alone, a car ahead: no
+      self.assertFalse(ss._go_on)
+    for lead in ({}, {'lead_present': True, 'lead_drel': C.SIGN_GO_PAST_LEAD_M + 1.0}):
+      ss = fresh()
+      ss._go_done_s = 4.0
+      self.assertEqual(ss._go_step(frame(**stand, **lead), 0.0), (-math.inf, True), lead)   # nobody ahead: yes
     ss = fresh()
     ss._go_done_s = 4.0
-    self.assertIsNone(ss._go_step(frame(**stand), 0.0))          # the camera alone: no
-    self.assertFalse(ss._go_on)
-    ss = fresh()
-    ss._go_done_s = 4.0
-    ss._go_held_s = 11.5                                         # the feature held the car here: yes
-    self.assertEqual(ss._go_step(frame(**stand), 0.0), (-math.inf, True))
+    ss._go_held_s = 11.5                                         # the feature held the car here: yes, car ahead or not
+    self.assertEqual(ss._go_step(frame(**stand, **near), 0.0), (-math.inf, True))
     self.assertIsNone(ss._go_arm_block_s)
     ss = fresh(cam=False)                                        # the report dropped once: the next report is another sign
     ss._go_done_s = 4.0
     ss._go_step(frame(), 0.0)
     self.assertIsNone(ss._go_done_s)
     ss._cam = True
-    self.assertEqual(ss._go_step(frame(**stand), 0.0), (-math.inf, True))
+    self.assertEqual(ss._go_step(frame(**stand, **near), 0.0), (-math.inf, True))
     self.assertEqual(ss._go_arm_block_s, 12.0 + C.SIGN_GO_ARM_BLOCK_M)
 
   def test_a_model_accel_that_is_not_a_number_stays_so(self):
@@ -606,7 +631,8 @@ class TestGoWiring(unittest.TestCase):
                      (0.6, 0.1, 1.0, 3.0, 1.34, 5.0))
     self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE, C.SIGN_GO_END_M, C.SIGN_GO_ARM_BLOCK_M), (1.5, 0.3, 6.0, 10.0))
     self.assertGreater(C.SIGN_GO_END_M, C.SIGN_GO_TRAVEL_M)
-    self.assertEqual((C.SIGN_GO_FADE_JERK, C.SIGN_GO_CAM_PAST_M), (1.5, 40.0))
+    self.assertEqual((C.SIGN_GO_FADE_JERK, C.SIGN_GO_CAM_PAST_M, C.SIGN_GO_PAST_LEAD_M), (1.5, 40.0, 30.0))
+    self.assertGreater(C.SIGN_GO_PAST_LEAD_M, C.SIGN_Q_LEAD_MAX)
     self.assertLess(C.SIGN_GO_HELD_M, C.SIGN_GO_TRAVEL_M)
     self.assertEqual(C.SIGN_GO_A0, C.GO_ACCEL)
     self.assertLess(C.SIGN_GO_TRAVEL_M, C.RELEASED_TRAVEL_M)

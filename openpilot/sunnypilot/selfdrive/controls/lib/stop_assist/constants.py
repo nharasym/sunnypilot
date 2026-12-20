@@ -149,3 +149,5 @@ SIGN_GO_ARM_BLOCK_M = 10.0  # a go taken on the camera alone: no arming for this
 SIGN_GO_FADE_JERK = 1.5     # a go that ended by travel eases its floor out at this rate (0.6 -> 0 in 0.4 s)
 SIGN_GO_CAM_PAST_M = 40.0   # after a go ended by travel the camera alone starts no new one for this much travel (its report
                             # outlived the sign by about 5 s / 15-20 m in the 2026-12 logs)
+SIGN_GO_PAST_LEAD_M = 30.0  # ... and only while a car is ahead within this (the owner, 2026-12-20: with nobody ahead the second
+                            # press after creeping up is a go; with someone ahead it is not)
