@@ -18,9 +18,12 @@ point tracker, braking law, ramp-out and fault handling, inherited from StopAssi
   arm      camera AND plan, continuous; no "model already braking" test; fixed offset; need at most SIGN_MAX_NEED
   approach also ends (ramps out) when the camera has been silent SIGN_CAM_LOST_S with more than FREEZE_M to go
   final    committed: inside FREEZE_M / below FREEZE_V the stop is finished whatever the plan or the camera then say
-           (the plan is the car's own speed down there). Only the accelerator, the brake or a disengage end it
-  hold     until the accelerator; a model gap or a planner without the model candidate keep it; the setting going
-           off keeps it too (a settings change never releases a stopped car)
+           (the plan is the car's own speed down there). Only the accelerator, the brake or a disengage end it at
+           once; the setting going off eases it out; a model gap longer than SIGN_FINAL_GAP_MAX_S ends it. A shorter
+           gap, a big/small model switch and a planner frame without the model candidate do not
+  hold     until the accelerator; a model gap, a model switch or a planner without the model candidate keep it; the
+           setting going off keeps it too (a settings change never releases a stopped car)
+FINAL and HOLD never go through StopAssist's guards (_committed): the driver's pedals are read first, always.
 Stop Assist itself is untouched and independent; with both on the planner takes the firmer request.
 
 The stop after a car ahead left (its own switch, ToyotaStopSignStopQueue). Stopped behind a car at a camera-confirmed
@@ -135,6 +138,12 @@ class StopSign(StopAssist):
         f.d_raw = None
     self._plan_stop_m = f.d_raw if f.d_raw is not None else -1.0
     self._cam = self._read_camera(sm, f.t)
+    # FINAL rides through a short model gap: the base odometer skips a gap, so advance it by the speed now (the car is
+    # braking: this overstates the travel, which stops the car earlier, never later)
+    if (self._state == State.FINAL and f.gap and f.dt is not None and 0.0 < f.dt <= C.SIGN_FINAL_GAP_MAX_S and
+        math.isfinite(f.v)):
+      self._s += max(f.v, 0.0) * f.dt
+      f.s = self._s
     return f
 
   @staticmethod
@@ -178,17 +187,30 @@ class StopSign(StopAssist):
       self.events_sp.add(event)
 
   def _run(self, f, candidates) -> list:
+    if self._state in (State.FINAL, State.HOLD):
+      return self._committed(f, candidates)
     out = super()._run(f, candidates)
     if self._state == State.QUEUE:  # the guards above did not end it (they change the state when they do)
       return self._queue(f, min(float(c[0]) for c in candidates))
     return out
 
-  def _cut(self, reason: int) -> list:
-    """A model gap or a planner without the model candidate never release a held stop."""
+  def _committed(self, f, candidates) -> list:
+    """FINAL and HOLD. The pedals and a disengage first, whatever else is wrong with the frame; then nothing but the
+    setting (FINAL eases out, a hold stays) and a long model gap in FINAL end the stop."""
+    if f.gas:
+      return self._release(f, Reason.GAS)
+    if f.brake or not f.long_active or not f.enabled:
+      return self._end(State.IDLE, Reason.BRAKE if f.brake else Reason.DISENGAGED)
     if self._state == State.HOLD:
-      self._add_event()
-      return [self._entry(0.0, True)]
-    return super()._cut(reason)
+      return self._hold(f)
+    stock_min = min((float(c[0]) for c in candidates), default=0.0)
+    if f.gap:
+      if not (f.dt is not None and 0.0 < f.dt <= C.SIGN_FINAL_GAP_MAX_S):
+        return self._end(State.IDLE, Reason.MODEL_GAP)
+      f.dt = C.MODEL_GAP_S  # the law's slew for this frame: at most one gap limit's worth, not the whole gap
+    if not self._setting_on:
+      return self._ramp(Reason.SETTING_OFF, f, stock_min)
+    return self._final(f, stock_min)
 
   def _end(self, state: int, reason: int) -> list:
     self._q_episode = False

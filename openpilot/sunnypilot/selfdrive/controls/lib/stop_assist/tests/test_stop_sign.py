@@ -251,6 +251,48 @@ class TestEpisode(unittest.TestCase):
     r = sim.run_until(lambda r: r['state'] != State.FINAL, 400)
     self.assertEqual(r['state'], State.HOLD)
 
+  def test_final_survives_a_short_gap_a_model_switch_and_no_model_candidate(self):
+    for upset in ("gap", "switch", "no_e2e"):
+      sim, cam, ss, *_ = make(v0=8.0, stop_at=45.0)
+      sim.run_until(lambda r: r['state'] == State.FINAL)
+      sim.run(3)
+      if upset == "gap":
+        r = sim.step(DT_NS * 10)             # 0.5 s without a model frame
+      elif upset == "switch":
+        sim.big = True
+        r = sim.step()
+      else:
+        sim.with_e2e = False
+        r = sim.step()
+      self.assertEqual(r['state'], State.FINAL, upset)
+      self.assertTrue(r['entries'] and r['entries'][0][0] < 0.0, upset)
+      r = sim.run_until(lambda r: r['state'] != State.FINAL, 400)
+      self.assertEqual(r['state'], State.HOLD, upset)
+      self.assertLess(sim.x, 45.0 + 0.5, upset)
+
+  def test_final_ends_on_a_long_gap_and_eases_out_on_switch_off(self):
+    sim, cam, ss, ev, p = make(v0=8.0, stop_at=45.0)
+    sim.run_until(lambda r: r['state'] == State.FINAL)
+    r = sim.step(DT_NS * 60)                 # 3 s
+    self.assertEqual((r['state'], r['reason'], r['entries']), (State.IDLE, Reason.MODEL_GAP, []))
+    sim, cam, ss, ev, p = make(v0=8.0, stop_at=45.0)
+    sim.run_until(lambda r: r['state'] == State.FINAL)
+    p.d["ToyotaStopSignStop"] = False
+    r = sim.run_until(lambda r: r['state'] != State.FINAL, 80)
+    self.assertEqual(r['reason'], Reason.SETTING_OFF)
+    self.assertIn(r['state'], (State.RAMP_OUT, State.OFF))
+
+  def test_pedals_end_final_and_hold_even_without_the_model_candidate(self):
+    for state in (State.FINAL, State.HOLD):
+      for pedal, want in (("gas", (State.RELEASED, Reason.GAS)), ("brake", (State.IDLE, Reason.BRAKE)),
+                          ("long_active", (State.IDLE, Reason.DISENGAGED))):
+        sim, cam, ss, *_ = make(v0=8.0, stop_at=45.0)
+        sim.run_until(lambda r, state=state: r['state'] == state)
+        sim.with_e2e = False
+        setattr(sim, pedal, pedal != "long_active")
+        r = sim.step(DT_NS * 10)             # and a model gap in the same frame
+        self.assertEqual((r['state'], r['reason'], r['entries']), (*want, []), (state, pedal))
+
   def test_hold_survives_model_gap_no_model_candidate_and_switch_off(self):
     sim, cam, ss, ev, p = make(v0=8.0, stop_at=45.0)
     sim.run_until(lambda r: r['state'] == State.HOLD)
@@ -259,6 +301,8 @@ class TestEpisode(unittest.TestCase):
     sim.with_e2e = False
     self.assertTrue(all(rec['out_stop'] for rec in sim.run(10)))
     sim.with_e2e = True
+    sim.big = True                           # a big/small model switch
+    self.assertTrue(all(rec['out_stop'] for rec in sim.run(10)))
     p.d["ToyotaStopSignStop"] = False
     recs = sim.run(200)                      # read every 3 s
     self.assertFalse(filled(ss).enabled)
