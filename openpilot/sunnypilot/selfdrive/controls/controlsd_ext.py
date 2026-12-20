@@ -10,6 +10,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
+from opendbc.sunnypilot.car.toyota.slip_pause import slip_pause_supported  # HL-FEAT(slip-pause)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
@@ -41,6 +42,11 @@ class ControlsExt(ModelStateBase):
     self.sm_services_ext = ['radarState', 'selfdriveStateSP']
     if self.torque_cap.active:
       self.sm_services_ext.append('carStateSP')  # HL-FEAT(torque-cap): the standby latch reads epsLkaState
+    # HL-FEAT(slip-pause): steering pauses while the car port's slip indicator rule says so (carStateSP.slipPause). Only on
+    # the car that has the rule; every other car reads nothing more than today
+    self.slip_pause = slip_pause_supported(CP)
+    if self.slip_pause and 'carStateSP' not in self.sm_services_ext:
+      self.sm_services_ext.append('carStateSP')
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
@@ -63,6 +69,12 @@ class ControlsExt(ModelStateBase):
 
   def _get_lat_active(self, sm: messaging.SubMaster) -> bool:
     if self.blinker_pause_lateral.update(sm['carState']):
+      return False
+
+    # HL-FEAT(slip-pause): the slip indicator is on and it is not a pull-away (opendbc sunnypilot/car/toyota/slip_pause.py):
+    # no steering until the light has been off 1 s. Steering assist stays engaged; the lateral controller resets and
+    # the torque ramps back through the car controller's rate limit. False with the SlipPause setting off
+    if self.slip_pause and sm['carStateSP'].slipPause:
       return False
 
     ss_sp = sm['selfdriveStateSP']

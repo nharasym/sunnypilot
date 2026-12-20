@@ -177,6 +177,7 @@ class Car:
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
+    sunnypilot_interfaces.set_slip_pause_switch(self.CI, self.params)  # HL-FEAT(slip-pause): the setting, before the first update
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -303,6 +304,7 @@ class Car:
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
+      sunnypilot_interfaces.set_slip_pause_switch(self.CI, self.params)  # HL-FEAT(slip-pause): switchable while driving
 
       time.sleep(0.1)
 

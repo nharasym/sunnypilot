@@ -455,4 +455,26 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventNameSP.torqueCapEnded: {
     ET.PERMANENT: torque_cap_alert(f"Steering limit set back to {TORQUE_CAP_BASE}"),
   },
+
+  # HL-FEAT(slip-pause): the car's slip indicator paused steering or cancelled cruise (opendbc
+  # sunnypilot/car/toyota/slip_pause.py); CarSpecificEventsSP raises them. ET.PERMANENT with no NO_ENTRY: they block nothing.
+  # One chime each: an alert sounds once for as long as it stays the current one.
+  # Paused: for as long as the pause lasts, raised only while steering assist is engaged.
+  EventNameSP.slipSteeringPaused: {
+    ET.PERMANENT: Alert(
+      "Slippery Road",
+      "Steering Paused",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  # Canceled: 3 s from the cancel request. HIGH, above the disengage chime that follows when the car's cruise goes off
+  # (MID), so that chime never takes the alert's place and the driver hears this one chime, not two.
+  EventNameSP.slipCruiseCanceled: {
+    ET.PERMANENT: Alert(
+      "Slippery Road",
+      "Cruise Canceled",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
 }

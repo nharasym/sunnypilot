@@ -328,3 +328,17 @@ sections:
     - type: param
       key: ToyotaLowSetSpeed
       equals: true
+  - key: SlipPause
+    # HL-FEAT(slip-pause): read by card while driving (no car-start latch), so there is no offroad gate: it can be switched
+    # on the road and takes effect at once
+    widget: toggle
+    title: Slip Pause
+    description: 'When the car''s slip indicator light comes on (water, ice, ABS), openpilot lets go of the steering wheel
+      and shows "Slippery Road": hold the wheel. Steering comes back once the light has been off for 1 second. Wheel spin
+      while pulling away does not pause steering. While openpilot controls speed, a light that stays on for more than 2
+      seconds, or a second light within 10 seconds, cancels cruise. Highlander 2020-23 only. Takes effect at once, also
+      while driving.'
+    enablement:
+    - type: capability
+      field: toyota_tss2
+      equals: true
