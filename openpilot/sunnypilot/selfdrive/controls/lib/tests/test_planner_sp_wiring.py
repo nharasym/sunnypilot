@@ -44,8 +44,10 @@ def _planner(store, op_long=True, vision=False):
   p.accel_boost = AccelBoost()        # what the stock planner creates
   p.curve_speed = CurveSpeed(DT_MDL)  # what the stock planner creates
   p.curve_slowdown, p._curve_params, p._curve_frame = True, store, 0
-  p.events_sp = SimpleNamespace(clear=lambda: None)
+  p.calls = []
+  p.events_sp = SimpleNamespace(clear=lambda: p.calls.append("clear"))
   p.e2e_alerts_helper = SimpleNamespace(update=lambda sm, events: None)
+  p.weather_caution = SimpleNamespace(update=lambda sm: p.calls.append(("caution", sm)))  # HL-FEAT(weather-caution)
   return p
 
 
@@ -84,6 +86,14 @@ class TestUpdateWiring(unittest.TestCase):
     p = _planner(Store(boost=True, curve=True), op_long=False)
     p.update(None)
     self.assertIs(type(p.accel_boost), AccelBoost)
+
+  def test_the_caution_level_is_decided_every_frame_after_the_events_are_cleared(self):
+    # HL-FEAT(weather-caution): the planner reads the gap from it later in the same frame, and its announcement goes into
+    # this frame's events: decided before the clear, the announcement would be wiped
+    p = _planner(Store())
+    for _ in range(3):
+      p.update("sm")
+    self.assertEqual(p.calls, ["clear", ("caution", "sm")] * 3)
 
   def test_param_names_are_the_declared_keys(self):
     self.assertEqual(lp.CURVE_SLOWDOWN_PARAM, "CurveSlowdown")
