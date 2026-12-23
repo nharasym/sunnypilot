@@ -121,6 +121,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    # HL-FEAT(pass-accel): on a left signal behind a car in the lane the solver's and the model's requests are each replaced by the
+    # HL-FEAT(pass-accel): Toyota-shaped pass request when it is higher (update() decides, the lifts only apply it); the min() below still limits it
+    self.pass_accel.update(sm, v_cruise, prev_output_a_target, reset_state, self.fcw, output_a_target_mpc, output_a_target_e2e,  # HL-FEAT(pass-accel)
+                           curve_offset, self.mpc, self.v_desired_filter.x)  # HL-FEAT(pass-accel)
+    output_a_target_mpc = self.pass_accel.lift_lead(output_a_target_mpc)  # HL-FEAT(pass-accel)
+    output_a_target_e2e = self.pass_accel.lift_model(output_a_target_e2e)  # HL-FEAT(pass-accel)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

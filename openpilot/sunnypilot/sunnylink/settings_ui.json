@@ -2844,6 +2844,29 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "PassAccel",
+          "widget": "toggle",
+          "title": "Passing Acceleration",
+          "description": "When you signal left behind a car in your lane at 50 mph or more, with the set speed at least 2 mph above your speed, the car starts to pick up speed right away and gently, the way the factory cruise does, instead of holding its gap until the lane is clear. It still slows for the car ahead and for a car in the new lane. It does nothing with a car in your left blind spot, with your foot on the gas, or on a right signal. The gas or the brake pedal ends it. A change applies within about 3 s, also while driving. Default off.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
         }
       ]
     }
