@@ -96,6 +96,7 @@ _services: dict[str, tuple] = {
   "liveMapDataSP": (True, 1., 1),
   "modelDataV2SP": (True, 20., 10, QueueSize.BIG),
   "gpsLocationSP": (True, 20., 20),
+  "roadWeatherSP": (True, 1.),  # HL-FEAT(road-weather): drive log only (no decimation = not in the small log)
 
   # debug
   "uiDebug": (True, 0., 1),

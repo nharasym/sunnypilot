@@ -2673,7 +2673,7 @@ struct Event {
     customReserved16 @142 :Custom.CustomReserved16;
     customReserved17 @143 :Custom.CustomReserved17;
     customReserved18 @144 :Custom.CustomReserved18;
-    customReserved19 @145 :Custom.CustomReserved19;
+    roadWeatherSP @145 :Custom.RoadWeatherSP;  # HL-FEAT(road-weather): the last reserved slot, so an upstream message filling the next free one does not collide
 
     # *********** legacy + deprecated ***********
     model @9 :Deprecated.ModelData; # TODO: rename modelV2 and mark this as deprecated

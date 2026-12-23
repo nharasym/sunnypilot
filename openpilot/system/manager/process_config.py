@@ -67,6 +67,10 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
+def road_weather(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # HL-FEAT(road-weather): only while driving, only with the switch on (switched off mid-drive: stopped at once)
+  return started and params.get_bool("RoadWeather")
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -190,6 +194,7 @@ procs += [
   PythonProcess("log_archived", "openpilot.sunnypilot.log_archive.log_archived", always_run),
   # HL-FEAT(home-tunnel): keeps the home tunnel up when not on a trusted Wi-Fi network; always_run, off unless its switch is on
   PythonProcess("home_tunneld", "openpilot.sunnypilot.home_tunnel.home_tunneld", always_run, enabled=not PC),
+  PythonProcess("road_weatherd", "openpilot.sunnypilot.road_weather.road_weatherd", road_weather, enabled=not PC),  # HL-FEAT(road-weather)
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

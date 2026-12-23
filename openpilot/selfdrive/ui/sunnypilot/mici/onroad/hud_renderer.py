@@ -16,6 +16,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_drum as sd  # H
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import stop_sign_icon as ssi  # HL-FEAT(stop-sign)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
 from openpilot.sunnypilot.home_tunnel import status_text as tunnel_text  # HL-FEAT(home-tunnel)
+from openpilot.sunnypilot.road_weather import notice as weather_text  # HL-FEAT(road-weather)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.egpu_display import (GPU_AMBER_C, GPU_RED_C, MEM_AMBER_C, MEM_RED_C,  # HL-FEAT(egpu-quiet)
                                                                         EgpuDisplay, EgpuView)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
@@ -165,6 +166,7 @@ class HudRendererSP(HudRenderer):
     self._drum = sd.Drum()  # HL-FEAT(status-drum): the corner's items take turns
     self._tunnel_tracker = tunnel_text.IconTracker()  # HL-FEAT(home-tunnel): the tunnel's item, only once it has been down a while
     self._tunnel_down = False
+    self._weather_paused = False  # HL-FEAT(road-weather): the drum's third item
     self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
     self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
     self._stop_caption: str | None = None  # HL-FEAT(stop-sign): the hold caption at the top centre
@@ -211,6 +213,7 @@ class HudRendererSP(HudRenderer):
       self._egpu_view = EgpuView()
     # HL-FEAT(home-tunnel): every frame, also offroad and under alerts, or the tracker's wait would stall
     self._tunnel_down = self._tunnel_tracker.update(ui_state.home_tunnel_state, time.monotonic()) is not None and ui_state.started
+    self._weather_paused = weather_text.paused(sm) and ui_state.started  # HL-FEAT(road-weather): never raises
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     super().render_steering_wheel(rect)
@@ -238,12 +241,16 @@ class HudRendererSP(HudRenderer):
       items.append(sd.EGPU)
     if self._tunnel_down:
       items.append(sd.TUNNEL)
+    if self._weather_paused:  # HL-FEAT(road-weather)
+      items.append(sd.WEATHER)
     drum = self._drum.update(items, time.monotonic())
     for key, dx, k in drum.draws:
       if key == sd.EGPU and style is not None:
         self._draw_egpu_item(rect, view, style, dx, k)
       elif key == sd.TUNNEL:
         self._draw_tunnel_item(rect, dx, k)
+      elif key == sd.WEATHER:
+        self._draw_weather_item(rect, dx, k)
     self._draw_drum_dots(rect, drum)
 
   def _drum_centre(self, rect: rl.Rectangle) -> float:
@@ -270,6 +277,12 @@ class HudRendererSP(HudRenderer):
     """HL-FEAT(home-tunnel): amber, never red: no internet is a nuisance, not a fault in the driving stack."""
     self._draw_badge(rect, tunnel_text.BADGE_WORD, tunnel_text.AMBER, tunnel_text.BADGE_INK, dx, int(255 * k))
     self._draw_drum_line(rect, [(tunnel_text.BADGE_LINE, tunnel_text.AMBER)], dx, k)
+
+  def _draw_weather_item(self, rect: rl.Rectangle, dx: float, k: float) -> None:
+    """HL-FEAT(road-weather): road weather lookups are paused (the month's allowance). Amber, as the tunnel's item: a
+    nuisance, not a fault in the driving stack."""
+    self._draw_badge(rect, weather_text.DRUM_WORD, weather_text.AMBER, weather_text.BADGE_INK, dx, int(255 * k))
+    self._draw_drum_line(rect, [(weather_text.DRUM_LINE, weather_text.AMBER)], dx, k)
 
   def _draw_drum_line(self, rect: rl.Rectangle, pieces, dx: float, k: float) -> None:
     """The one text line under a badge, centred in the slot. pieces = (text, rgb or None for the dim separator)."""

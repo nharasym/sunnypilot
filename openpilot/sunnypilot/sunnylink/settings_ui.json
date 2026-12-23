@@ -1922,6 +1922,19 @@
               "description": "All of the device's internet traffic goes through your home gateway whenever it is not on a trusted Wi-Fi network. If the tunnel cannot connect there is no internet until it can, and this page cannot reach the device then, so the switch is also on the device under Settings > Device. Needs the tunnel files on the device. Default off."
             }
           ]
+        },
+        {
+          "id": "road_weather",
+          "title": "Road weather",
+          "description": "Look up the state of the road while driving",
+          "items": [
+            {
+              "key": "RoadWeather",
+              "widget": "toggle",
+              "title": "Road Weather",
+              "description": "While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it yet. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default off."
+            }
+          ]
         }
       ]
     },
