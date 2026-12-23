@@ -10,7 +10,7 @@ Three places go by that flag, through the functions here, so the driver sees one
   controlsd    the dash bars: Relaxed's bars while locked (the Toyota car controller presses the car's distance button
                until the dash agrees)
   selfdrived   the distance button: a press while locked changes nothing and raises "Following Distance Locked"
-  the screen   the comma's own gap bars: Relaxed's while locked
+  the screen   the comma's own gap bars: Relaxed's while locked, with the level's icon beside them
 The saved setting (LongitudinalPersonality) is never written by any of this, so when the level ends everything returns to
 it by itself. A longitudinalPlanSP that is not alive (the message hub's own test: none received for 0.5 s) or cannot be
 read counts as not locked. This module imports nothing: it is loaded by controlsd, selfdrived and the screen.
@@ -45,9 +45,14 @@ def gap_press(sm, personality: int) -> tuple[int, bool]:
   return (personality - 1) % SETTINGS, False
 
 
+def caution_level(sm) -> int:
+  """The level in force (0 none, 1 wet, 2 icy, 3 slip); 0 when the message is not alive or cannot be read. Never raises."""
+  try:
+    return int(sm[SERVICE].weatherCaution.level.raw) if sm.alive[SERVICE] else 0
+  except Exception:
+    return 0
+
+
 def caution_label(sm) -> str:
   """The words for the level in force ("Slippery Roads"), or "" when there is none or it cannot be read."""
-  try:
-    return LABELS.get(int(sm[SERVICE].weatherCaution.level.raw), "") if sm.alive[SERVICE] else ""
-  except Exception:
-    return ""
+  return LABELS.get(caution_level(sm), "")
