@@ -719,6 +719,11 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # slipPause, the Toyota car controller asks the car to cancel cruise while slipCancel, selfdrived shows the alerts
   slipPause @16 :Bool;
   slipCancel @17 :Bool;
+  # HL-FEAT(weather-caution): the car's own outside temperature in degrees C, the number the dash shows (Toyota 0x3B0,
+  # half-degree steps, held by the car while stopped; opendbc/sunnypilot/car/toyota/outside_temp.py), filled on the measured
+  # car only. outsideTempC is a temperature only while outsideTempValid (0.0 otherwise). Read only: nothing acts on it yet
+  outsideTempC @18 :Float32;
+  outsideTempValid @19 :Bool;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {
