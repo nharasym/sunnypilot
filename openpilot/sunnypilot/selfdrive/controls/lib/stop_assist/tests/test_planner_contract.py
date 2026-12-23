@@ -31,7 +31,8 @@ SP = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "controls", "lib", "long
 LONG_MPC = os.path.join(OPENPILOT, "selfdrive", "controls", "lib", "longitudinal_mpc_lib", "long_mpc.py")
 HOOK = "candidates += self.stop_assist.update(sm, candidates)"
 MARKER = "# HL-FEAT(stop-assist)"
-GO = "candidates = self.stop_sign.go(candidates)"
+GO = "candidates = self.stop_sign.go(candidates, reset_state)"
+GO_CRUISE = "self.a_cruise = self.stop_sign.go_cruise(self.a_cruise)"  # the cruise law's start for the NEXT frame (test_sign_go)
 
 
 def _read(path):
@@ -86,8 +87,9 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_hook_line_follows_the_list_then_min_then_any(self):
     # HL-FEAT(stop-sign): its hook is the second one, right after Stop Assist's and before the selection
-    hook, hook2, go, select, flag = (self.body[self.i + k] for k in range(1, 6))
+    hook, hook2, go, go_cruise, select, flag = (self.body[self.i + k] for k in range(1, 7))
     assert isinstance(go, ast.Assign) and ast.unparse(go) == GO, ast.unparse(go)
+    assert isinstance(go_cruise, ast.Assign) and ast.unparse(go_cruise) == GO_CRUISE, ast.unparse(go_cruise)
     assert isinstance(hook, ast.AugAssign) and ast.unparse(hook) == HOOK, ast.unparse(hook)
     assert isinstance(hook2, ast.AugAssign) and ast.unparse(hook2) == "candidates += self.stop_sign.update(sm, candidates)", ast.unparse(hook2)
     assert isinstance(select, ast.Assign) and ast.unparse(select.value) == "min(candidates, key=lambda c: c[0])"
@@ -110,10 +112,10 @@ class TestStockPlannerContract(unittest.TestCase):
     # braking the min() chose passes through as it is (weather_caution/tests/test_weather_rules.py
     # test_the_limit_never_asks_for_braking, test_a_request_under_the_limit_is_untouched; test_weather_contract.py
     # pins the statement). It never touches output_should_stop.
-    nxt = self.body[self.i + 6]
+    nxt = self.body[self.i + 7]
     limited = "self.output_a_target = self.weather_caution.limit(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX), reset_state)"
     assert ast.unparse(nxt) == limited, ast.unparse(nxt)
-    for stmt in self.body[self.i + 7:]:
+    for stmt in self.body[self.i + 8:]:
       for node in ast.walk(stmt):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
           targets = node.targets if isinstance(node, ast.Assign) else [node.target]

@@ -136,7 +136,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
     candidates += self.stop_assist.update(sm, candidates)  # HL-FEAT(stop-assist)
     candidates += self.stop_sign.update(sm, candidates)  # HL-FEAT(stop-sign)
-    candidates = self.stop_sign.go(candidates)  # HL-FEAT(stop-sign): the accelerator at a sign is the driver's go
+    candidates = self.stop_sign.go(candidates, reset_state)  # HL-FEAT(stop-sign): the accelerator at a sign is the driver's go
+    self.a_cruise = self.stop_sign.go_cruise(self.a_cruise)  # HL-FEAT(stop-sign): the foot lifts onto the go accel, not onto a ramp from 0
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)

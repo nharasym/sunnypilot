@@ -38,13 +38,18 @@ half-length either way.
 Go after the accelerator (go(), no switch of its own). The hold ends on the accelerator, but stopped at the sign the
 model keeps asking to stop, so the planner would brake again the moment the foot lifts. The accelerator pressed at a
 standstill at a sign is the driver's go: until the car has rolled SIGN_GO_TRAVEL_M and reached SIGN_GO_V the model's
-entry in the planner's list loses its stop flag and is raised to at least SIGN_GO_ACCEL. "At a sign" is one of two
+entry in the planner's list loses its stop flag and is raised to at least SIGN_GO_ACCEL, at once. "At a sign" is one of two
 things, nothing else: the accelerator ended this feature's HOLD and the car is still within SIGN_GO_HELD_M of that spot
 (no brake and no disengage since), or the camera reports the sign right now with no car standing close ahead (that
 one is the queue's or the follow planner's). The lead and cruise entries and every Stop Assist entry are untouched, so
 a car ahead still limits it. The brake, a disengage or the model braking harder than SIGN_GO_MODEL_BRAKE end it at
 once; SIGN_GO_MAX_S after the foot lifted it is given up, and SIGN_GO_END_M of travel end it whatever the speed. While
-the foot is down only the stop flag is cleared (so the start is not delayed by the planner's stop debounce). A go
+the foot is down only stop flags are cleared, no accel is raised. The foot must lift onto a plan with no stop flag
+that asks the go accel in its first frame (a stop flag there is longcontrol's stopping state, and a request below the
+hybrid's creep is held by its PCM with the brake). So while the planner is in reset (the driver has the speed: its
+cruise entry is then only the car's own accel, ~0 standing, a stop flag by the planner's rule) the cruise entry loses
+its stop flag too, and go_cruise() starts the cruise law's next frame from the go accel, not from that ~0. Never
+under forceDecel. A go
 taken on the camera alone leaves the state machine alone: it only blocks arming for SIGN_GO_ARM_BLOCK_M of travel, so
 the sign at the line is not taken again but one still ahead is. A go that ends by travel while its floor is still
 above the entry's own accel eases out at SIGN_GO_FADE_JERK down to that accel, never below 0 (no step up, and it
@@ -58,7 +63,7 @@ writes LongitudinalPlanSP.stopSign; neither raises; switch off and nothing kept 
 """
 import math
 
-from openpilot.cereal import custom
+from openpilot.cereal import custom, log
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import (
@@ -67,6 +72,10 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import 
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
   blocking_lead, median, points_agree, required_decel,
 )
+
+
+# the stock planner's cruise source as a plain int (as SOURCE_E2E: never long_mpc's enum object)
+SOURCE_CRUISE = int(log.LongitudinalPlan.LongitudinalPlanSource.cruise)
 
 
 class State(_State):
@@ -128,6 +137,7 @@ class StopSign(StopAssist):
     self._go_done_s: float | None = None        # odometer where the last go ended by travel (the car left that sign)
     self._go_t_rel: int | None = None   # when the foot lifted (None while it is down)
     self._go_out = False       # the model's entry was changed this frame
+    self._go_seed = False      # this frame the planner was in reset during a go: go_cruise() gives the go accel
 
   # ---------------------------------------------------------------- settings, inputs
 
@@ -216,12 +226,14 @@ class StopSign(StopAssist):
       except Exception:
         pass
 
-  def go(self, candidates) -> list:
+  def go(self, candidates, reset: bool = False) -> list:
     """After update(), on the planner's full list: the list itself, or a copy whose model entry (index 2, source e2e:
     the stock planner's order) is raised to the go accel, with its stop flag cleared while the go runs (kept while it
-    eases out). Never raises."""
+    eases out). reset: the planner is in reset this frame (the driver has the speed); then, while the go runs, the
+    cruise entry (index 1) loses its stop flag too, its accel untouched. Never raises."""
     try:
       self._go_out = False
+      self._go_seed = False
       f, self._f = self._f, None
       if f is None or self._faulted or not self._setting_on:
         self._go_clear()
@@ -235,16 +247,34 @@ class StopSign(StopAssist):
       out = list(candidates)
       # a NaN accel stays NaN (never selected, as stock): only an accel that is below the floor is replaced
       out[2] = (a_go if a < a_go else a, SOURCE_E2E, False if clear else bool(candidates[2][2]))
+      if clear and reset and not f.force_decel and candidates[1][1] == SOURCE_CRUISE:
+        out[1] = (candidates[1][0], candidates[1][1], False)  # in reset this entry is the car's own accel, not a request
+        self._go_seed = True
       self._go_out = True
       return out
     except Exception:
       self._go_clear()
       self._go_out = False
+      self._go_seed = False
       try:
         self._fault("go")
       except Exception:
         pass
       return candidates
+
+  def go_cruise(self, a_cruise):
+    """After go(): the accel the planner's cruise law starts its next frame from. Its own value, or SIGN_GO_ACCEL when
+    that is higher and this frame was a reset frame of a go: the law then starts at the go accel when the foot lifts
+    instead of climbing from the standing car's ~0 (it still goes below at once when the set speed asks for less: its
+    lower bound is untouched). This frame's list was built before, so nothing in this frame's plan changes; only the
+    passAccel telemetry, which reads the planner's a_cruise after the update, logs the start value as cruiseRequest on
+    those frames (standing at a sign, the driver's foot down). Never raises."""
+    try:
+      if self._go_seed and a_cruise < C.SIGN_GO_ACCEL:
+        return C.SIGN_GO_ACCEL
+    except Exception:
+      pass
+    return a_cruise
 
   def _go_clear(self) -> None:
     self._go_on = False
@@ -253,8 +283,8 @@ class StopSign(StopAssist):
 
   def _go_step(self, f, a_entry: float) -> tuple[float, bool] | None:
     """(the least accel of the model's entry in this frame, whether its stop flag is cleared), or None: nothing to do.
-    The accel is -inf while the foot is down (the stop flag only). a_entry: the accel of the model's entry as the
-    planner has it."""
+    The accel is -inf while the foot is down (the stop flag only) and the go accel from the frame it lifts. a_entry:
+    the accel of the model's entry as the planner has it."""
     if f.brake or not f.enabled:
       self._go_clear()
       return None
@@ -314,7 +344,7 @@ class StopSign(StopAssist):
     if since >= C.SIGN_GO_MAX_S:
       self._go_clear()
       return None
-    self._go_a = min(C.SIGN_GO_ACCEL, C.SIGN_GO_A0 + C.SIGN_GO_JERK * since)
+    self._go_a = C.SIGN_GO_ACCEL   # at once: a ramp up from the go threshold left the brake to the PCM (constants.py)
     return self._go_a, True
 
   def _add_event(self) -> None:

@@ -10,11 +10,13 @@ import os
 import unittest
 from types import SimpleNamespace as NS
 
-from openpilot.cereal import custom
+from openpilot.cereal import custom, log
+from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import SOURCE_E2E
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import Reason, State, StopSign
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import FakeEvents, quiet_faults
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import SOURCE_CRUISE, Reason, State, StopSign
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import CRUISE, FakeEvents, plan_parked, quiet_faults
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.test_planner_integration import FakePM, make_frame, new_planner
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.test_stop_sign import Cam, Params, SignSim, filled
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,18 +25,21 @@ OPENPILOT = os.path.abspath(os.path.join(HERE, *[os.pardir] * 6))
 
 class GoCam(Cam):
   """The planner's two calls: update(), then go() on the full list. The Sim reads `cands` after this returns, so the
-  stock part of go()'s result is written back into it. use_go False = the planner before this change."""
+  stock part of go()'s result is written back into it. use_go False = the planner before this change. The planner is
+  in reset while the foot is down (longcontrol is off under the driver's foot); use_reset False = go() as it was
+  called up to r108."""
 
   def __init__(self, ss):
     super().__init__(ss)
     self.use_go = True
+    self.use_reset = True
     self.changed: list[tuple] = []   # (stock list before, list after) of every frame go() changed
 
   def update(self, sm, cands):
     entries = super().update(sm, cands)
     if self.use_go:
       full = cands + list(entries)
-      out = self.ss.go(full)
+      out = self.ss.go(full, bool(sm['carState'].gasPressed)) if self.use_reset else self.ss.go(full)
       if out is not full:
         self.changed.append((list(full), list(out)))
       cands[:] = out[:len(cands)]
@@ -104,10 +109,10 @@ class TestGo(unittest.TestCase):
       self.assertEqual((type(a1), after[2][1], after[2][2]), (float, SOURCE_E2E, False))
       self.assertGreaterEqual(a1, a0)
       self.assertLessEqual(a1, max(a0, C.SIGN_GO_ACCEL) + 1e-9)
-    # while the foot was down only the stop flag was cleared; then eased in from the go threshold, not the full go accel
-    raised = [(b, a) for b, a in cam.changed if a[2][0] != float(b[2][0])]
-    self.assertEqual(cam.changed[0][1][2][0], float(cam.changed[0][0][2][0]))
-    self.assertAlmostEqual(raised[0][1][2][0], C.SIGN_GO_A0, delta=0.06)
+    # while the foot was down only the stop flag was cleared; the first frame after it lifted asks the whole go accel
+    # (eased in from the go threshold, the car's PCM put the brake back on for 0.4 s: 2026-12-23)
+    self.assertEqual([a[2][0] for _, a in cam.changed[:5]], [float(b[2][0]) for b, _ in cam.changed[:4]] + [C.SIGN_GO_ACCEL])
+    self.assertLess(max(float(b[2][0]) for b, _ in cam.changed[:5]), 0.0)   # the model itself asked for none of it
     # it ended by travel: the last changed frame is within a few metres
     self.assertLess(len(cam.changed), int(C.SIGN_GO_MAX_S / 0.05))
 
@@ -590,6 +595,195 @@ class TestGoStepRules(unittest.TestCase):
       self.assertEqual(min(out, key=lambda c: c[0])[0], 0.4)     # as stock: never selected
 
 
+# as logged 2026-12-23 at the sign, foot down, car standing: the solver, the cruise entry in reset, the model
+STANDING = [(1.83, 1, False), (0.08, CRUISE, True), (0.07, SOURCE_E2E, True)]
+
+
+def foot_down(**kw):
+  """A go on its first frame: held at the sign by the feature, the accelerator pressed, the car still standing."""
+  ss = fresh()
+  ss._go_held_s = 4.0
+  ss._f = frame(v=0.0, standstill=True, gas=True, s=4.0, **{'force_decel': False, **kw})
+  return ss
+
+
+class TestGoHandBack(unittest.TestCase):
+  """2026-12-23 (and both taps of 12-22): the tap released the brake, the foot lifted onto a stop flag (the cruise
+  entry's, in reset) and then onto a request that climbed from the go threshold, and the car's PCM put the brake back
+  on for 0.4 s. The foot lifts onto no stop flag and onto the whole go accel."""
+
+  def test_in_reset_the_cruise_entry_loses_its_stop_flag_and_keeps_its_accel(self):
+    ss = foot_down()
+    cands = list(STANDING)
+    out = ss.go(cands, True)
+    self.assertEqual(out, [STANDING[0], (0.08, CRUISE, False), (0.07, SOURCE_E2E, False)])
+    self.assertIs(out[0], cands[0])
+    self.assertFalse(any(c[2] for c in out))                     # the planner's OR over every entry: no stop
+    self.assertEqual(cands, STANDING)                            # the planner's own list is not written to
+    self.assertEqual(min(out, key=lambda c: c[0])[0], 0.07)      # no accel was raised under the driver's foot
+    self.assertTrue(filled(ss).go)
+
+  def test_outside_reset_the_cruise_entry_is_the_planners_request_and_stays(self):
+    for args in ((False,), ()):                                  # () = the call as it was up to r108
+      ss = foot_down()
+      out = ss.go(list(STANDING), *args)
+      self.assertEqual(out, [STANDING[0], STANDING[1], (0.07, SOURCE_E2E, False)])
+      self.assertTrue(any(c[2] for c in out))
+      self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_never_under_force_decel(self):
+    ss = foot_down(force_decel=True)
+    out = ss.go(list(STANDING), True)
+    self.assertEqual(out[1], STANDING[1])                        # the planner's forced stop keeps its flag
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_a_car_ahead_keeps_its_stop_flag(self):
+    ss = foot_down()
+    lead = (-0.4, 1, True)
+    out = ss.go([lead, STANDING[1], STANDING[2]], True)
+    self.assertIs(out[0], lead)
+    self.assertTrue(any(c[2] for c in out))
+    self.assertEqual(min(out, key=lambda c: c[0]), lead)
+
+  def test_an_entry_at_index_one_that_is_not_the_cruise_entry_is_left_alone(self):
+    ss = foot_down()
+    other = (0.08, 5, True)
+    out = ss.go([STANDING[0], other, STANDING[2]], True)
+    self.assertIs(out[1], other)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_no_go_changes_nothing(self):
+    ss = fresh(cam=False)                                        # no sign: the accelerator at a standstill is no go
+    ss._f = frame(v=0.0, standstill=True, gas=True, force_decel=False)
+    cands = list(STANDING)
+    self.assertIs(ss.go(cands, True), cands)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+    ss = foot_down()
+    ss._setting_on = False                                       # the switch off
+    self.assertIs(ss.go(cands, True), cands)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_the_cruise_law_starts_the_next_frame_from_the_go_accel(self):
+    ss = foot_down()
+    ss.go(list(STANDING), True)
+    self.assertEqual(ss.go_cruise(0.08), C.SIGN_GO_ACCEL)
+    self.assertEqual(type(ss.go_cruise(0.08)), float)
+    self.assertEqual(ss.go_cruise(-0.3), C.SIGN_GO_ACCEL)
+    self.assertEqual(ss.go_cruise(0.9), 0.9)                     # never lowered
+    self.assertTrue(math.isnan(ss.go_cruise(math.nan)))          # not a number stays so
+    # it lasts one frame: a frame that is not a reset frame of a go gives nothing
+    ss._f = frame(v=0.0, standstill=True, gas=False, s=4.0, t=10 ** 10 + 50_000_000)
+    out = ss.go([(1.5, 1, False), (0.68, CRUISE, False), (0.1, SOURCE_E2E, True)], False)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+    self.assertEqual(out[2], (C.SIGN_GO_ACCEL, SOURCE_E2E, False))   # ... and that frame asks the whole go accel
+    self.assertEqual(ss.go([1], True), [1])                      # no frame read since: nothing
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_the_foot_up_in_a_frame_that_is_still_a_reset_frame(self):
+    # carState shows the foot off one planner frame before controlsState shows longcontrol on again
+    ss = foot_down()
+    ss.go(list(STANDING), True)
+    ss._f = frame(v=0.0, standstill=True, gas=False, s=4.0, t=10 ** 10 + 50_000_000, force_decel=False)
+    out = ss.go(list(STANDING), True)
+    self.assertEqual(out, [STANDING[0], (0.08, CRUISE, False), (C.SIGN_GO_ACCEL, SOURCE_E2E, False)])
+    self.assertEqual(ss.go_cruise(0.08), C.SIGN_GO_ACCEL)
+
+  def test_go_cruise_never_raises_and_a_fault_ends_it(self):
+    ss = foot_down()
+    ss.go(list(STANDING), True)
+    for bad in (None, "0.1", [0.1], object()):
+      self.assertIs(ss.go_cruise(bad), bad)
+    ss._f = object()                                             # a frame it cannot read
+    with quiet_faults() as log:
+      cands = list(STANDING)
+      self.assertIs(ss.go(cands, True), cands)
+    self.assertEqual(log.exceptions, 1)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
+  def test_the_tap_in_the_closed_loop_leaves_no_stop_flag_at_any_frame(self):
+    for use_reset in (True, False):
+      sim, cam, ss = held()
+      cam.use_reset = use_reset
+      sim.cruise_accel = 0.08          # the planner in reset under the foot: the standing car's own accel
+      sim.gas = True
+      down = sim.run(6)
+      sim.gas = False
+      sim.cruise_accel = 0.68          # the law's first frame from the go accel
+      up = sim.run(10)
+      if use_reset:
+        self.assertFalse(any(r['out_stop'] for r in down + up))
+        self.assertTrue(all(r['out_a'] == C.SIGN_GO_ACCEL for r in up))
+      else:
+        self.assertTrue(all(r['out_stop'] for r in down))        # up to r108: the foot lifted onto a stop flag
+
+
+def sign_frame(t, v, gas=False, force_decel=False):
+  """The real planner's inputs standing at a sign the camera reports: the model keeps asking to stop."""
+  sm = make_frame(t, v, plan_parked(), -0.05, v < C.STOP_V, gas=gas)
+  sm['carStateSP'].stopSignCam = True
+  sm.logMonoTime['carStateSP'] = t - 10_000_000
+  sm['controlsState'].forceDecel = bool(force_decel)
+  return sm
+
+
+class TapAtASign:
+  """The REAL planner (only the solver is a fake) through the 12-23 sequence: standing at the sign with longcontrol
+  on, the accelerator for `down` frames with the car still reading 0 (the tap is over before the wheels count), then
+  the foot off. as_r108 True = go() without the planner's reset state and no cruise start (the calls up to r108)."""
+
+  def __init__(self, as_r108=False, force_decel=False, down=6, up=12):
+    self.p = new_planner(lights=False)
+    self.p.stop_sign.params = Params(True, False)
+    if as_r108:
+      real = self.p.stop_sign.go
+      self.p.stop_sign.go = lambda candidates, reset=False: real(candidates)
+      self.p.stop_sign.go_cruise = lambda a_cruise: a_cruise
+    pm, t, v = FakePM(), 10 ** 9, 0.0
+    self.standing, self.down, self.up, self.a_cruise_at_lift = [], [], [], None
+    for phase, n, gas in ((self.standing, 20, False), (self.down, down, True), (self.up, up, False)):
+      for _ in range(n):
+        t += 50_000_000
+        sm = sign_frame(t, v, gas=gas, force_decel=force_decel)
+        self.p.update(sm)
+        self.p.publish(sm, pm)
+        a_target, should_stop = pm.plan()[:2]
+        phase.append((a_target, should_stop))
+        if not gas and not should_stop:
+          v = max(v + a_target * 0.05, 0.0)
+      if gas:
+        self.a_cruise_at_lift = float(self.p.a_cruise)
+
+
+class TestGoHandBackInThePlanner(unittest.TestCase):
+  def test_the_foot_lifts_onto_the_go_accel_and_no_stop_flag(self):
+    with OpenpilotPrefix():
+      run = TapAtASign()
+    self.assertTrue(all(stop for _, stop in run.standing))                 # held: the model's stop flag
+    # the planner's own release debounce (stop_hold.py) keeps the flag for the first frame of the press, no longer:
+    # it has run out long before a foot can lift (the taps logged lasted 0.28 s and more, 5 frames)
+    self.assertEqual([stop for _, stop in run.down], [True] + [False] * (len(run.down) - 1))
+    self.assertFalse(any(stop for _, stop in run.up))
+    self.assertEqual(run.a_cruise_at_lift, C.SIGN_GO_ACCEL)
+    self.assertAlmostEqual(run.up[0][0], C.SIGN_GO_ACCEL, places=5)        # the first plan after the foot lifted
+    self.assertTrue(all(a >= C.SIGN_GO_ACCEL - 1e-5 for a, _ in run.up))
+    self.assertFalse(run.p.stop_sign._faulted)
+
+  def test_as_called_up_to_r108_it_lifted_onto_a_stop_flag_and_a_climb_from_zero(self):
+    with OpenpilotPrefix():
+      run = TapAtASign(as_r108=True)
+    self.assertTrue(all(stop for _, stop in run.down))                     # the cruise entry's flag, in reset
+    self.assertLess(run.a_cruise_at_lift, 0.1)
+    self.assertLess(run.up[0][0], 0.3)                                     # under the PERMIT_BRAKING line: the PCM brakes
+    self.assertGreater(sum(1 for a, _ in run.up if a < C.SIGN_GO_ACCEL - 1e-5), 3)
+
+  def test_a_forced_stop_keeps_the_car_where_it_is(self):
+    with OpenpilotPrefix():
+      run = TapAtASign(force_decel=True)
+    self.assertTrue(all(stop for _, stop in run.down))
+    self.assertTrue(all(stop or a <= 0.0 for a, stop in run.up))
+    self.assertLess(run.a_cruise_at_lift, 0.1)
+
+
 class TestGoFault(unittest.TestCase):
   def test_a_fault_in_go_during_a_hold_keeps_the_car_held(self):
     sim, _, ss = held()
@@ -608,12 +802,39 @@ class TestGoWiring(unittest.TestCase):
     with open(os.path.join(OPENPILOT, "selfdrive/controls/lib/longitudinal_planner.py")) as f:
       stock = f.read()
     a = stock.index("candidates += self.stop_sign.update(sm, candidates)")
-    b = stock.index("candidates = self.stop_sign.go(candidates)")
+    b = stock.index("candidates = self.stop_sign.go(candidates, reset_state)")
     c = stock.index("min(candidates, key=")
     self.assertLess(a, b)
     self.assertLess(b, c)
     self.assertLess(b, stock.index("self.output_should_stop = any("))
     self.assertEqual(stock.count("self.stop_sign.go("), 1)
+
+  def test_planner_hands_its_reset_state_over_and_takes_the_cruise_start_back(self):
+    with open(os.path.join(OPENPILOT, "selfdrive/controls/lib/longitudinal_planner.py")) as f:
+      stock = f.read()
+    # the same name the planner resets its own state on, bound before the list is built
+    self.assertLess(stock.index("reset_state = reset_state or not v_cruise_initialized"), stock.index("candidates = ["))
+    go = stock.index("candidates = self.stop_sign.go(candidates, reset_state)")
+    seed = stock.index("self.a_cruise = self.stop_sign.go_cruise(self.a_cruise)")
+    self.assertEqual(stock.count("self.stop_sign.go_cruise("), 1)
+    self.assertLess(go, seed)                                    # go() decides, then the start of the next frame
+    # this frame's cruise entry and its stop flag were computed before: the new start is next frame's
+    self.assertLess(stock.index("cruise_should_stop = should_stop(v_ego, self.a_cruise)"), seed)
+    self.assertLess(stock.index("(self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)"), seed)
+    # and in reset the planner overwrites it with the car's own accel before the law runs: a start given in one reset
+    # frame reaches the law only in the first frame that is none
+    reset = stock.index("self.a_cruise = self.output_a_target")
+    self.assertLess(stock.index("if reset_state:"), reset)
+    self.assertLess(reset, stock.index("self.a_cruise = get_cruise_accel("))
+
+  def test_cruise_entry_is_index_one(self):
+    with open(os.path.join(OPENPILOT, "selfdrive/controls/lib/longitudinal_planner.py")) as f:
+      stock = f.read()
+    i = stock.index("candidates = [(output_a_target_mpc")
+    block = stock[i:stock.index("candidates += self.stop_assist.update")]
+    self.assertEqual(block.count("\n"), 3)
+    self.assertIn("(self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)", block.split("\n")[1])
+    self.assertEqual((SOURCE_CRUISE, CRUISE), (int(log.LongitudinalPlan.LongitudinalPlanSource.cruise),) * 2)
 
   def test_model_entry_is_index_two(self):
     with open(os.path.join(OPENPILOT, "selfdrive/controls/lib/longitudinal_planner.py")) as f:
@@ -627,14 +848,14 @@ class TestGoWiring(unittest.TestCase):
     self.assertIn('go', custom.LongitudinalPlanSP.StopSign.schema.fields)
 
   def test_constants(self):
-    self.assertEqual((C.SIGN_GO_ACCEL, C.SIGN_GO_A0, C.SIGN_GO_JERK, C.SIGN_GO_TRAVEL_M, C.SIGN_GO_V, C.SIGN_GO_MAX_S),
-                     (0.6, 0.1, 1.0, 3.0, 1.34, 5.0))
+    self.assertEqual((C.SIGN_GO_ACCEL, C.SIGN_GO_TRAVEL_M, C.SIGN_GO_V, C.SIGN_GO_MAX_S), (0.6, 3.0, 1.34, 5.0))
+    self.assertFalse(hasattr(C, 'SIGN_GO_A0') or hasattr(C, 'SIGN_GO_JERK'))   # no ramp up to the go accel
+    self.assertGreater(C.SIGN_GO_ACCEL, 0.3)   # above the car controller's PERMIT_BRAKING line (opendbc toyota carcontroller)
     self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE, C.SIGN_GO_END_M, C.SIGN_GO_ARM_BLOCK_M), (1.5, 0.3, 6.0, 10.0))
     self.assertGreater(C.SIGN_GO_END_M, C.SIGN_GO_TRAVEL_M)
     self.assertEqual((C.SIGN_GO_FADE_JERK, C.SIGN_GO_CAM_PAST_M, C.SIGN_GO_PAST_LEAD_M), (1.5, 40.0, 30.0))
     self.assertGreater(C.SIGN_GO_PAST_LEAD_M, C.SIGN_Q_LEAD_MAX)
     self.assertLess(C.SIGN_GO_HELD_M, C.SIGN_GO_TRAVEL_M)
-    self.assertEqual(C.SIGN_GO_A0, C.GO_ACCEL)
     self.assertLess(C.SIGN_GO_TRAVEL_M, C.RELEASED_TRAVEL_M)
 
 
