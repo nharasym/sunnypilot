@@ -25,6 +25,7 @@ from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
 from openpilot.sunnypilot.selfdrive.controls.lib.hud_lane_visibility import HudLaneVisibility
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import shown_gap  # HL-FEAT(weather-caution)
 
 State = log.SelfdriveState.OpenpilotState
 LaneChangeState = log.LaneChangeState
@@ -193,7 +194,8 @@ class Controls(ControlsExt):
     hudControl.speedVisible = CC.enabled
     hudControl.lanesVisible = CC.enabled
     hudControl.leadVisible = self.sm['longitudinalPlan'].hasLead
-    hudControl.leadDistanceBars = self.sm['selfdriveState'].personality.raw + 1
+    # HL-FEAT(weather-caution): Relaxed's bars while the planner has the gap locked (the car controller presses the car's button to match)
+    hudControl.leadDistanceBars = shown_gap(self.sm, self.sm['selfdriveState'].personality.raw) + 1  # HL-FEAT(weather-caution)
     hudControl.visualAlert = self.sm['selfdriveState'].alertHudVisual
 
     # HL-FEAT(stock-hud-lines): solid only while the model sees the marker, like the car's camera;

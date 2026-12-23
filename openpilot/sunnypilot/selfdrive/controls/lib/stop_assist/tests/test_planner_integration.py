@@ -193,7 +193,8 @@ class PlannerSettings:
 
   def __init__(self, boost=True, curve=True):
     # HL-FEAT(pass-accel): its switch too, off (the shipped default): the stock planner now calls pass_accel every frame
-    self.d = {"AccelBoostSP": boost, "CurveSlowdown": curve, "PassAccel": False}
+    # HL-FEAT(weather-caution): and that feature's two settings, off and unset (the shipped defaults)
+    self.d = {"AccelBoostSP": boost, "CurveSlowdown": curve, "PassAccel": False, "WeatherCaution": False, "WeatherCautionForceLevel": None}
 
   def get_bool(self, key, block=False):
     return bool(self.d[key])
@@ -209,6 +210,7 @@ def new_planner(lights: bool, offset_ft=3, boost=True, curve=True, more=False):
   planner.stop_sign.params = planner.stop_assist.params  # HL-FEAT(stop-sign): the same fake, its switches off
   planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   planner.pass_accel.params = planner._curve_params  # HL-FEAT(pass-accel): a fake here too, or its first update would read the car's real params
+  planner.weather_caution.params = planner._curve_params  # HL-FEAT(weather-caution): likewise
   return planner
 
 

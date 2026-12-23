@@ -125,7 +125,7 @@ class TestSunnypilotPlanner(unittest.TestCase):
     marked = [ln.strip() for ln in self.src.splitlines() if "weather_caution" in ln or "WeatherCaution" in ln or "weather-caution" in ln]
     self.assertEqual(len(marked), 4, marked)
     self.assertEqual(marked[0], f"from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import WeatherCaution  {MARKER}")
-    self.assertEqual(marked[1], f"self.weather_caution = WeatherCaution(CP)  {MARKER}")
+    self.assertEqual(marked[1], f"self.weather_caution = WeatherCaution(CP, self.events_sp)  {MARKER}")
     self.assertTrue(marked[2].startswith(f"self.weather_caution.update(sm)  {MARKER}"), marked[2])
     self.assertTrue(marked[3].startswith(f"self.weather_caution.fill(longitudinalPlanSP)  {MARKER}"), marked[3])
 

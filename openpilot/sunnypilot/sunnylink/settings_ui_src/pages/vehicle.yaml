@@ -360,3 +360,24 @@ sections:
     - type: capability
       field: toyota_tss2
       equals: true
+  - key: WeatherCaution
+    # HL-FEAT(weather-caution): read every 3 s by the planner, no driving-state gating: it can be switched off while driving.
+    # The numbers in the text (25 mph, 10 minutes) are weather_caution.py SLIP_MIN_SPEED and SLIP_HOLD_S;
+    # weather_caution/tests/test_weather_settings.py pins them
+    widget: toggle
+    title: Weather Caution
+    description: After the car's slip indicator light comes on at 25 mph or more, the car drives cautiously for 10
+      minutes. It follows at the Relaxed distance, with the distance button locked and the dash bars on Relaxed. It picks
+      up speed more gently, about 17 seconds to 30 mph instead of 7. Acceleration Boost and Passing Acceleration are off.
+      A new light starts the 10 minutes again. The screen says "Slippery Roads" and shows an icon while it lasts. It never
+      brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides
+      it. Wheel spin while pulling away does not start it. A change applies within about 3 s, also while driving.
+      Default off.
+    enablement:
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: ToyotaEnforceStockLongitudinal
+      equals: false
+    - type: capability
+      field: toyota_tss2
+      equals: true

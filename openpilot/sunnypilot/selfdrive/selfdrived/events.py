@@ -12,6 +12,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
   NoEntryAlert, ImmediateDisableAlert, EngagementAlert, AlertCallbackType, wrong_car_mode_alert, NormalPermanentAlert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_label  # HL-FEAT(weather-caution)
 from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
 from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
 
@@ -21,6 +22,16 @@ VisualAlert = car.CarControl.HUDControl.VisualAlert
 AudibleAlert = car.CarControl.HUDControl.AudibleAlert
 AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert
 EventNameSP = custom.OnroadEventSP.EventName
+
+
+def weather_caution_alert(title: str) -> Alert:
+  # HL-FEAT(weather-caution)
+  return Alert(title, "Driving Cautiously", AlertStatus.userPrompt, AlertSize.mid, Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 4.5)
+
+
+def weather_gap_locked_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # HL-FEAT(weather-caution): the second line names the level in force ("Slippery Roads"); without one it is left out
+  return NormalPermanentAlert("Following Distance Locked", caution_label(sm), duration=2.0)
 
 
 # get event name from enum
@@ -476,5 +487,24 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Cruise Canceled",
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.HIGH, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
+
+  # HL-FEAT(weather-caution): a caution level came into force (the planner raises the event for 0.5 s, the alert stays 4.5 s
+  # more: 5 s on the screen, one chime). ET.PERMANENT: the planner itself waits for openpilot to control the speed. LOW, under
+  # the two Slip Pause alerts above (MID and HIGH), so it never takes their place and does not chime while one is up.
+  EventNameSP.weatherCautionWet: {
+    ET.PERMANENT: weather_caution_alert("Wet Roads"),
+  },
+  EventNameSP.weatherCautionIcy: {
+    ET.PERMANENT: weather_caution_alert("Icy Roads"),
+  },
+  EventNameSP.weatherCautionSlip: {
+    ET.PERMANENT: weather_caution_alert("Slippery Roads"),
+  },
+
+  # HL-FEAT(weather-caution): the distance button was pressed while the gap is locked (selfdrived raises it for that frame).
+  # Silent, in place of "Following Distance: <name>": the saved setting did not change.
+  EventNameSP.weatherCautionGapLocked: {
+    ET.PERMANENT: weather_gap_locked_alert,
   },
 }

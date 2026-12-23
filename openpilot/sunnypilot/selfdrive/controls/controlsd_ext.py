@@ -47,6 +47,10 @@ class ControlsExt(ModelStateBase):
     self.slip_pause = slip_pause_supported(CP)
     if self.slip_pause and 'carStateSP' not in self.sm_services_ext:
       self.sm_services_ext.append('carStateSP')
+    # HL-FEAT(weather-caution): the dash bars follow the planner's gap lock (longitudinalPlanSP.weatherCaution.gapLocked). Only
+    # where openpilot controls the speed; controlsd's own validity does not depend on its subscriptions
+    if CP.openpilotLongitudinalControl:
+      self.sm_services_ext.append('longitudinalPlanSP')
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):

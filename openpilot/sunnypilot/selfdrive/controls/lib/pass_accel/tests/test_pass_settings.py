@@ -144,7 +144,8 @@ class TestCompiledSettings(unittest.TestCase):
 
   def test_appended_at_the_end_of_the_toyota_list(self):
     # other gate modules pin the order of the rows above it
-    self.assertEqual(self.keys[-1], KEY)
+    # HL-FEAT(weather-caution), changed on purpose: one row was appended after it (weather_caution/tests/test_weather_settings.py)
+    self.assertEqual(self.keys[-2:], [KEY, "WeatherCaution"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")
