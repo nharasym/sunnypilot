@@ -608,6 +608,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     weatherCautionIcy @41;
     weatherCautionSlip @42;
     weatherCautionGapLocked @43;
+    roadWeatherAllowance @44;  # HL-FEAT(road-weather): the start-of-drive allowance notice
   }
 }
 
@@ -833,5 +834,126 @@ struct CustomReserved17 @0xa30662f84033036c {
 struct CustomReserved18 @0xc86a3d38d13eb3ef {
 }
 
-struct CustomReserved19 @0xa4f1eb3323f5f582 {
+# HL-FEAT(road-weather): the road weather lookup (openpilot/sunnypilot/road_weather/), 1 Hz while driving with the
+# RoadWeather switch on. LOGGED ONLY: nothing in the car acts on the road state; selfdrived reads the allowance fields alone,
+# for the start-of-drive notice. No position and no road name are in here. A number that is not known is NaN.
+struct RoadWeatherSP @0xa4f1eb3323f5f582 {
+  # why no request is going out right now, and how the last finished request ended
+  block @0 :Block;
+  lastResult @1 :Result;
+
+  # the answer in use: asked for no more than 20 minutes ago and 10 km away (usable); everything from here to riskRollover
+  # is the answer's period in force and is "unknown" / NaN while there is no usable answer
+  usable @2 :Bool;
+  condition @3 :Condition;
+  summaryIndex @4 :Int8;        # the service's own 0 green / 1 yellow / 2 red; -1 unknown
+  roadType @5 :RoadType;
+  periodIndex @6 :UInt8;        # which of the answer's 15-minute periods is in force ...
+  periodOffsetS @7 :Float32;    # ... and how far into it, by the service's own clock
+  ageS @8 :Float32;             # since the answer arrived
+  movedM @9 :Float32;           # from the point last asked about to here
+  roadTempC @10 :Float32;
+  waterFilmMm @11 :Float32;
+  iceMm @12 :Float32;
+  snowCm @13 :Float32;
+  chanceDry @14 :Float32;       # percent, as are the seven below
+  chanceWet @15 :Float32;
+  chanceSnow @16 :Float32;
+  chanceIce @17 :Float32;
+  riskHydroplane @18 :Float32;
+  riskFog @19 :Float32;
+  riskBlowingSnow @20 :Float32;
+  riskRollover @21 :Float32;
+
+  # the would-be caution verdict (rules.verdict): a first guess to tune from these logs, read by nothing
+  shadowLevel @22 :ShadowLevel;
+  shadowReason @23 :ShadowReason;
+
+  cold @24 :Bool;               # the car's own outside temperature says cold (3 C, until 5 C)
+  fastRate @25 :Bool;           # asking every 2 minutes instead of every 5: cold, or the answer in use is not dry
+  inFlight @26 :Bool;
+
+  # this drive's requests, and the last finished one (lastError: an exception's class name or a fixed word)
+  requests @27 :UInt32;
+  answers @28 :UInt32;
+  noRoad @29 :UInt32;
+  failures @30 :UInt32;
+  refusals @31 :UInt32;
+  lastHttpStatus @32 :UInt16;
+  lastError @33 :Text;
+  lastDurationS @34 :Float32;
+  lastBytes @35 :UInt32;
+
+  # the month's allowance of accesses: counted on the device, or the service's own figure when that is lower
+  accessesUsed @36 :UInt32;
+  accessesLeft @37 :UInt32;
+  accessesLimit @38 :UInt32;
+  serviceRemaining @39 :Int32;  # the service's "remaining" at its last answer; -1 not stated
+  allowanceNotice @40 :Bool;    # show the start-of-drive notice (decided once, when the drive starts)
+  allowancePaused @41 :Bool;    # lookups are stopped: the reserve is reached or the service refused
+
+  rulesVersion @42 :UInt8;
+  answerRestored @43 :Bool;     # the answer in use was read back from the last-answer file after the program restarted
+
+  enum Block {
+    none @0;          # a request is going out
+    noKey @1;
+    countFile @2;     # the count of accesses cannot be read or written: no requests
+    secondCopy @3;
+    denied @4;        # the service turned the key down
+    refused @5;       # the service says the allowance is used up
+    budget @6;        # the device's own count reached the reserve
+    hourLimit @7;
+    inFlight @8;
+    noPosition @9;
+    notDue @10;
+    noTunnel @11;     # the Home Tunnel switch is on and the tunnel is not connected
+  }
+
+  enum Result {
+    none @0;
+    answer @1;
+    noRoad @2;        # the service knows no road near the position
+    failed @3;
+    refused @4;
+    denied @5;
+  }
+
+  enum Condition {
+    unknown @0;
+    dry @1;
+    moist @2;
+    wet @3;
+    slush @4;
+    snow @5;
+    ice @6;
+  }
+
+  enum RoadType {
+    unknown @0;
+    primary @1;
+    secondary @2;
+    other @3;
+  }
+
+  enum ShadowLevel {
+    none @0;          # no verdict: never read as "normal"
+    normal @1;
+    wet @2;
+    heavyWater @3;
+    icy @4;
+  }
+
+  enum ShadowReason {
+    none @0;
+    dry @1;
+    moist @2;
+    wet @3;
+    waterFilm @4;
+    hydroplane @5;
+    slush @6;
+    snow @7;
+    ice @8;
+    iceChance @9;
+  }
 }

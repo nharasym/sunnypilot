@@ -97,7 +97,11 @@ class TestOutsideTempMessage(unittest.TestCase):
 
 
 class TestOutsideTempLogOnly(unittest.TestCase):
-  def test_nothing_in_openpilot_reads_the_fields(self):
+  # HL-FEAT(road-weather): one reader, the road weather lookup, which is itself logged only: a cold reading
+  # makes it ask the road weather service more often, and that is all. Nothing that drives the car reads the fields.
+  READERS = [os.path.join("sunnypilot", "road_weather", "road_weatherd.py")]
+
+  def test_nothing_that_drives_the_car_reads_the_fields(self):
     readers = []
     for root, dirs, files in os.walk(OP):
       dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", "third_party", ".git")]
@@ -109,7 +113,7 @@ class TestOutsideTempLogOnly(unittest.TestCase):
           text = f.read()
         if any(field in text for field in FIELDS):
           readers.append(os.path.relpath(path, OP))
-    self.assertEqual([], readers)
+    self.assertEqual(self.READERS, readers)
 
 
 if __name__ == "__main__":

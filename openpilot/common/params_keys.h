@@ -353,6 +353,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HomeTunnel", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HomeTunnelState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"HomeTunnelClockGuess", {CLEAR_ON_MANAGER_START | DONT_LOG, BOOL, "0"}},
+    // HL-FEAT(road-weather): look up the road state at the car's position while driving (logged only)
+    {"RoadWeather", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

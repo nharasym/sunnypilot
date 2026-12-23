@@ -13,6 +13,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Pr
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
 from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_label  # HL-FEAT(weather-caution)
+from openpilot.sunnypilot.road_weather import notice as road_weather_notice  # HL-FEAT(road-weather)
 from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
 from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
 
@@ -32,6 +33,12 @@ def weather_caution_alert(title: str) -> Alert:
 def weather_gap_locked_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   # HL-FEAT(weather-caution): the second line names the level in force ("Slippery Roads"); without one it is left out
   return NormalPermanentAlert("Following Distance Locked", caution_label(sm), duration=2.0)
+
+
+def road_weather_allowance_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # HL-FEAT(road-weather): "Road Weather" (or "Road Weather Paused") over "2,960 Accesses Left"; silent, the lowest class
+  title, left = road_weather_notice.lines(sm)
+  return NormalPermanentAlert(title, left, duration=road_weather_notice.SHOW_S)
 
 
 # get event name from enum
@@ -507,5 +514,11 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # Silent, in place of "Following Distance: <name>": the saved setting did not change.
   EventNameSP.weatherCautionGapLocked: {
     ET.PERMANENT: weather_gap_locked_alert,
+  },
+
+  # HL-FEAT(road-weather): the month's allowance of road weather accesses is at 12,000 or more: once at the start of a
+  # drive (selfdrived raises it for one frame, the alert lasts 6 s). ET.PERMANENT only: never part of engaging or not.
+  EventNameSP.roadWeatherAllowance: {
+    ET.PERMANENT: road_weather_allowance_alert,
   },
 }

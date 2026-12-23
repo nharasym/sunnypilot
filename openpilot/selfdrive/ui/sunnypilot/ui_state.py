@@ -46,6 +46,7 @@ class UIStateSP:
       "modelManagerSP", "selfdriveStateSP", "longitudinalPlanSP", "backupManagerSP",
       "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP",
       "chestnutState",  # HL-FEAT(egpu-temp): GPU thermals for the onroad readout
+      "roadWeatherSP",  # HL-FEAT(road-weather): "lookups paused" for the status drum; published only with the switch on
     ]
 
     self.sunnylink_state = SunnylinkState()

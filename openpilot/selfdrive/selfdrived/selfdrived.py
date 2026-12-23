@@ -33,6 +33,7 @@ from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.con
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import gap_press  # HL-FEAT(weather-caution)
+from openpilot.sunnypilot.road_weather import notice as road_weather_notice  # HL-FEAT(road-weather): imports nothing
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -101,6 +102,9 @@ class SelfdriveD:
     ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan'] + ['modelDataV2SP', 'longitudinalPlanSP']
     # HL-FEAT(torque-cap): cap 1's limit state, read only by the steering torque limit notices: never a comm alert
     ignore += ['carControlSP']
+    # HL-FEAT(road-weather): read only for the start-of-drive allowance notice; its publisher runs only with the RoadWeather
+    # switch on, so a message that never comes is never a comm alert
+    ignore += [road_weather_notice.SERVICE]
     if SIMULATION:
       ignore += ['cabinCameraState', 'managerState']
     if REPLAY:
@@ -111,7 +115,8 @@ class SelfdriveD:
                                    'managerState', 'vehicleParameters', 'radarState', 'lateralTorqueParameters',
                                    'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark',
                                    'lateralManeuverPlan', 'modelDataV2SP', 'longitudinalPlanSP', 'carStateSP'] + \
-                                   self.camera_packets + self.sensor_packets + self.gps_packets + ['carControlSP'],  # HL-FEAT(torque-cap)
+                                   self.camera_packets + self.sensor_packets + self.gps_packets + ['carControlSP'] + \
+                                   [road_weather_notice.SERVICE],  # HL-FEAT(torque-cap), HL-FEAT(road-weather)
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
 
@@ -164,6 +169,9 @@ class SelfdriveD:
     self.ignored_processes.add('log_archived')
     # HL-FEAT(home-tunnel): the same for the tunnel manager: network set-up only, never a reason to refuse to drive
     self.ignored_processes.add('home_tunneld')
+    # HL-FEAT(road-weather): the same for the road weather lookup: logged only
+    self.ignored_processes.add('road_weatherd')
+    self.road_weather_notice = road_weather_notice.Latch()
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote
@@ -257,6 +265,10 @@ class SelfdriveD:
     if not self.initialized:
       self.events.add(EventName.selfdriveInitializing)
       return
+
+    # HL-FEAT(road-weather): once per drive, the allowance notice (the latch never raises and answers False without a message)
+    if self.road_weather_notice.update(self.sm, self.sm.frame * DT_CTRL, self.initialized):
+      self.events_sp.add(custom.OnroadEventSP.EventName.roadWeatherAllowance)
 
     # Check for user bookmark press
     if self.sm.updated['userBookmark']:
