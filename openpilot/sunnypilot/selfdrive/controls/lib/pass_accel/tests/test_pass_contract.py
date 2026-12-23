@@ -105,7 +105,14 @@ class TestStockPlannerHooks(unittest.TestCase):
     cruise = [i for i, s in enumerate(self.body) for n in ast.walk(s)
               if isinstance(n, ast.Assign) and any(ast.unparse(t) == "self.a_cruise" for t in n.targets)]
     i = self.stmts.index(UPDATE)
-    self.assertTrue(cruise and all(c < i for c in cruise), cruise)
+    # HL-FEAT(stop-sign), changed on purpose: one assignment follows, after the candidates list is built and StopSign.go()
+    # has run. It is the value the cruise law starts the NEXT frame from (stop_assist/stop_sign.py go_cruise(): its own
+    # value, or the go accel in a reset frame of a go at a stop sign); this frame's set-speed request, its list entry
+    # and what update() was given are all read before it (stop_assist/tests/test_sign_go.py pins that order)
+    go_cruise = self.stmts.index("self.a_cruise = self.stop_sign.go_cruise(self.a_cruise)")
+    self.assertLess(self.stmts.index("candidates = self.stop_sign.go(candidates, reset_state)"), go_cruise)
+    self.assertTrue(cruise and cruise[-1] == go_cruise and all(c < i for c in cruise[:-1]), cruise)
+    self.assertGreater(len(cruise), 1)
     stop = "cruise_should_stop = should_stop(v_ego, self.a_cruise)"
     self.assertLess(self.stmts.index(stop), i)
 

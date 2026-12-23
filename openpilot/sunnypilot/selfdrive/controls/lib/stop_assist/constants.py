@@ -135,10 +135,14 @@ SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIG
 
 # --- go after the accelerator at a stop sign (StopSign.go). Measured 2026-12: at 3 sign stops the hold was released by
 # the accelerator, but stopped at the sign the model keeps its stop flag up, so the brake came back 0.15-0.25 s after
-# the foot lifted (2-6 taps each). Once rolling the model itself asked to go (+0.4 m/s^2 by 0.7 m/s) ---
-SIGN_GO_ACCEL = 0.6         # the model's entry is raised to at least this (the owner's own starts there: 1.0-2.6) ...
-SIGN_GO_A0 = 0.1            # ... from this (the planner's own "go" threshold, GO_ACCEL) ...
-SIGN_GO_JERK = 1.0          # ... at this rate from the moment the foot lifts
+# the foot lifted (2-6 taps each). Once rolling the model itself asked to go (+0.4 m/s^2 by 0.7 m/s).
+# Measured 2026-12-23 (and at both taps of 12-22): the go itself still let the brake come back. It started at 0.1 m/s^2
+# and rose at 1 m/s^3, and while the foot was down the planner's cruise entry (in reset: the standing car's own accel, ~0)
+# kept the planner's stop flag up. So the foot lifted onto a stop request (-2.0 for 0.07 s) and then onto a request below
+# the hybrid's creep, which its PCM holds with the brake while PERMIT_BRAKING is set (it is below +0.3): 2,600 N for 0.4 s
+# after a tap that had released the brake. The go accel is therefore asked in the first frame after the foot lifts, the
+# cruise entry's stop flag is cleared while the planner is in reset, and the cruise law starts from the go accel ---
+SIGN_GO_ACCEL = 0.6         # the model's entry is raised to at least this (the owner's own starts there: 1.0-2.6), at once
 SIGN_GO_TRAVEL_M = 3.0      # done after this much travel ...
 SIGN_GO_V = 1.34            # ... at or above this speed (3 mph): the model drives on by itself from here
 SIGN_GO_MAX_S = 5.0         # given up this long after the foot lifted if the car has not got there (something is in the way)
