@@ -1,0 +1,348 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+HL-FEAT(weather-caution): "Weather Caution", the planner's part. One object in the longitudinal planner decides a level
+(normal, wet, icy, slip) and, while the level is not normal:
+  the gap     the planner follows at Relaxed whatever the saved setting is ("gap locked"). The saved setting is never
+              written: the dash bars, the gap button and the screen read gapLocked from longitudinalPlanSP
+  the limit   the planner's final request is held under a limit (1.2 m/s2 wet, 0.8 icy and slip). The limit only ever
+              lowers a request for acceleration: it is never below 0.8, so it cannot ask for braking
+  the boost   what Acceleration Boost adds to the model's request is faded out
+  passing     passing acceleration starts nothing, and a pass in progress ends softly
+Nothing here steps. The limit moves toward its value at RAMP (RAMP_SLIP_DOWN on the way down for slip) and back up
+at RAMP; while the driver controls the speed (the planner's reset state) it follows the car, so handing back never
+steps either. The boost fades over BOOST_FADE_OUT_S and returns over BOOST_FADE_IN_S.
+
+Sources of the level in this version:
+  slip        the car's own slip indicator (carStateSP.slipLamp) at SLIP_MIN_SPEED or more starts SLIP_HOLD_S of the
+              slip level, whoever is driving; a new light starts the time again. Below that speed (a launch spin on
+              paint or gravel) nothing starts. Time is the model frame clock; nothing is kept across an ignition cycle
+  forced      a developer value (FORCE_PARAM, cleared at every manager start, in no settings page) sets a level, so
+              the lock, the bars and the limit can be checked on a dry road
+With the switch (PARAM) off, on a car without openpilot longitudinal control, or after any internal error, the level
+is normal, the latch is forgotten and whatever was in force is released through the same ramps.
+
+The planner calls, in this order, once per model frame: update(sm), personality(p), fade_boost(before, after),
+limit(a, reset_state), fill(plan_sp). None of them raises.
+"""
+import math
+
+from opendbc.car.interfaces import ACCEL_MAX
+from openpilot.cereal import log
+from openpilot.common.constants import CV
+from openpilot.common.params import Params
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+
+PARAM = "WeatherCaution"                  # the switch: PERSISTENT | BACKUP, BOOL, default "0"
+FORCE_PARAM = "WeatherCautionForceLevel"  # developer value: CLEAR_ON_MANAGER_START, INT; 1 wet, 2 icy, 3 slip
+PARAMS_EVERY_FRAMES = int(PARAMS_UPDATE_PERIOD / DT_MDL)
+
+SLIP_MIN_SPEED = 25.0 * CV.MPH_TO_MS  # the slip light below this starts nothing
+SLIP_HOLD_S = 600.0                   # the slip level lasts this long after the last such light
+LIMIT_WET = 1.2                       # m/s2
+LIMIT_ICY = 0.8                       # m/s2, the slip level too
+RAMP = 0.5                            # m/s3, the limit's rate both ways
+RAMP_SLIP_DOWN = 1.0                  # m/s3, the limit's rate on the way down at the slip level
+BOOST_FADE_OUT_S = 0.5                # the boost's share goes from all to none in this time
+BOOST_FADE_IN_S = 2.0                 # and comes back in this time
+
+RELAXED = log.LongitudinalPersonality.relaxed
+
+
+class Level:
+  """Plain ints equal to custom.LongitudinalPlanSP.WeatherCaution.Level (pinned by test_weather_telemetry). A higher
+  number is the stricter level."""
+  NORMAL = 0
+  WET = 1
+  ICY = 2
+  SLIP = 3
+
+
+class Reason:
+  """Plain ints equal to custom.LongitudinalPlanSP.WeatherCaution.Reason: why the level is what it is (picks the label
+  and the icon). The weather reasons are not produced by this version."""
+  NONE = 0
+  RAIN = 1
+  HEAVY_RAIN = 2
+  SNOW = 3
+  FREEZING_RAIN = 4
+  FOG = 5
+  SLIP = 6
+  FORCED = 7
+
+
+LIMITS = {Level.NORMAL: ACCEL_MAX, Level.WET: LIMIT_WET, Level.ICY: LIMIT_ICY, Level.SLIP: LIMIT_ICY}
+LIMIT_FLOOR = min(LIMITS.values())
+
+
+def _ns(seconds: float) -> int:
+  return int(round(seconds * 1e9))
+
+
+def slip_starts(lamp, v_ego) -> bool:
+  """The slip light counts at SLIP_MIN_SPEED or more. lamp: carStateSP.slipLamp, the car's 3-bit indicator value: not 0
+  while the light is lit, 0 once its message is stale (opendbc slip_pause.py). A speed that is not a number counts as
+  no speed."""
+  v = float(v_ego)
+  return bool(lamp) and math.isfinite(v) and v >= SLIP_MIN_SPEED
+
+
+def hold_left(t: int, t0: int | None) -> float:
+  """Seconds of the slip level left at model time t (ns) when the last counted light was at t0. 0.0 when there was none,
+  when the time is used up, or when the clock is behind t0 (a clock that went back must not hold the level for longer)."""
+  if t0 is None:
+    return 0.0
+  dt = (int(t) - int(t0)) / 1e9
+  if not 0.0 <= dt < SLIP_HOLD_S:
+    return 0.0
+  return SLIP_HOLD_S - dt
+
+
+def forced_level(value) -> int:
+  """The developer value as a level: 1, 2 or 3; anything else (unset, text, another number) is no forced level."""
+  try:
+    level = int(value)
+  except (TypeError, ValueError):
+    return Level.NORMAL
+  return level if level in (Level.WET, Level.ICY, Level.SLIP) else Level.NORMAL
+
+
+def resolve(slip: bool, forced: int) -> tuple[int, int]:
+  """(level, reason): the stricter of the slip level and the forced one; at the same level the slip is the reason."""
+  level, reason = Level.NORMAL, Reason.NONE
+  if forced in (Level.WET, Level.ICY, Level.SLIP):
+    level, reason = forced, Reason.FORCED
+  if slip:
+    level, reason = Level.SLIP, Reason.SLIP
+  return level, reason
+
+
+def next_limit(limit: float, target: float, dt: float, slip: bool, reset: bool, a: float) -> float:
+  """The limit one frame on. reset (the driver controls the speed): it follows the car's own acceleration a between the
+  target and ACCEL_MAX, so the frame the planner takes over again starts where the car is. Otherwise it moves toward
+  the target: down at RAMP (RAMP_SLIP_DOWN for slip), up at RAMP. Always within [LIMIT_FLOOR, ACCEL_MAX]."""
+  target = min(max(float(target), LIMIT_FLOOR), ACCEL_MAX)
+  limit = float(limit)
+  if not math.isfinite(limit):
+    limit = target
+  if reset:
+    a = float(a)
+    new = max(target, min(ACCEL_MAX, a)) if math.isfinite(a) else max(target, limit)
+  else:
+    down = RAMP_SLIP_DOWN if slip else RAMP
+    new = min(max(target, limit - down * dt), limit + RAMP * dt)
+  return min(max(new, LIMIT_FLOOR), ACCEL_MAX)
+
+
+def next_fade(fade: float, cautious: bool, dt: float) -> float:
+  """The share of the boost let through, one frame on: toward 0 while cautious, toward 1 otherwise."""
+  fade = float(fade)
+  if not math.isfinite(fade):
+    fade = 0.0 if cautious else 1.0
+  step = -dt / BOOST_FADE_OUT_S if cautious else dt / BOOST_FADE_IN_S
+  return min(max(fade + step, 0.0), 1.0)
+
+
+class WeatherCaution:
+  def __init__(self, CP, params=None, dt: float = DT_MDL):
+    """Reads nothing and cannot raise. params: anything with get_bool() and get() (tests); None -> Params(), made on
+    the first settings read inside update()'s try."""
+    self.params = params
+    try:
+      self._inert = not bool(CP.openpilotLongitudinalControl)
+    except Exception:
+      self._inert = True
+    self._dt = float(dt)
+    self._frame = -1
+    self._faulted = False
+    self._setting_on = False
+    self._forced = Level.NORMAL
+
+    self._slip_t0: int | None = None   # model time of the last counted slip light
+    self._slip_prev = False            # the previous frame had a counted light (for the count)
+    self._slip_count = 0
+
+    self._level = Level.NORMAL
+    self._reason = Reason.NONE
+    self._time_left = 0.0
+    self._limit = float(ACCEL_MAX)
+    self._limiting = False
+    self._fade = 1.0
+
+  # ---------------------------------------------------------------- what the planner and the telemetry read
+
+  @property
+  def level(self) -> int:
+    return self._level
+
+  @property
+  def reason(self) -> int:
+    return self._reason
+
+  @property
+  def cautious(self) -> bool:
+    """A level other than normal is in force. `_faulted` is only ever compared by identity, as in PassAccel."""
+    return self._faulted is False and self._level != Level.NORMAL
+
+  @property
+  def gap_locked(self) -> bool:
+    return self.cautious
+
+  @property
+  def pass_blocked(self) -> bool:
+    return self.cautious
+
+  @property
+  def accel_limit(self) -> float:
+    return self._limit
+
+  @property
+  def boost_fade(self) -> float:
+    return self._fade
+
+  @property
+  def faulted(self) -> bool:
+    return self._faulted is not False
+
+  # ---------------------------------------------------------------- planner interface
+  # As in PassAccel, each call has two layers: the inner except latches the fault, the outer one catches anything the
+  # handler itself could raise, so no path leaves these methods with an exception.
+
+  def update(self, sm) -> None:
+    """Once per cycle, before the planner reads the gap. Decides the level and steps the boost fade. Never raises."""
+    try:
+      if self._faulted is False:
+        try:
+          self._step(sm)
+          return
+        except Exception:
+          self._fault("update")
+      elif self._faulted is not True:
+        self._fault("update: the fault latch holds a value that is neither True nor False")
+      self._release()
+    except Exception:
+      pass
+
+  def personality(self, personality):
+    """The gap the planner and the solver use: Relaxed while the gap is locked, else the saved setting. Never raises."""
+    try:
+      if self.gap_locked:
+        return RELAXED
+    except Exception:
+      pass
+    return personality
+
+  def fade_boost(self, before, after):
+    """The model's request after Acceleration Boost (after), with what the boost added to the request (after - before)
+    scaled by the fade. Only ever between the two; a boost that added nothing or lowered the request is left alone.
+    Never raises."""
+    try:
+      fade = self._fade
+      if fade >= 1.0:
+        return after
+      extra = float(after) - float(before)
+      if not (math.isfinite(extra) and extra > 0.0):
+        return after
+      return float(before) + extra * max(fade, 0.0)
+    except Exception:
+      return after
+
+  def limit(self, a, reset_state):
+    """The planner's final request under the limit; steps the limit one frame. A request that is not a number is
+    returned as it is. Never raises."""
+    try:
+      try:
+        target = LIMITS[self._level] if self._faulted is False else ACCEL_MAX
+        self._limit = next_limit(self._limit, target, self._dt, self._level == Level.SLIP, bool(reset_state), a)
+        self._limiting = False
+        value = float(a)
+        if math.isfinite(value) and value > self._limit:
+          self._limiting = True
+          return float(self._limit)
+        return a
+      except Exception:
+        self._fault("limit")
+    except Exception:
+      pass
+    return a
+
+  def fill(self, plan_sp) -> None:
+    """Write LongitudinalPlanSP.weatherCaution (every field, every frame). The field is read here, inside the try, so a
+    schema without it cannot raise in the planner. Never raises."""
+    try:
+      msg = plan_sp.weatherCaution
+      msg.level = self._level if self._faulted is False else Level.NORMAL
+      msg.reason = self._reason if self._faulted is False else Reason.NONE
+      msg.gapLocked = bool(self.gap_locked)
+      msg.accelLimit = float(self._limit)
+      msg.limiting = bool(self._limiting)
+      msg.timeLeft = float(self._time_left)
+      msg.slipCount = int(min(self._slip_count, 65535))
+      msg.boostFade = float(self._fade)
+      msg.switchOn = bool(self._setting_on) and not self._inert
+      msg.fault = self._faulted is not False
+    except Exception:
+      pass
+
+  # ---------------------------------------------------------------- internals
+
+  def _step(self, sm) -> None:
+    self._frame += 1
+    if self._inert:
+      self._normal()
+      return
+    if self._frame % PARAMS_EVERY_FRAMES == 0:
+      self._read_settings()
+    if not self._setting_on:
+      self._normal()
+      return
+
+    t = int(sm.logMonoTime['modelV2'])
+    counted = slip_starts(sm['carStateSP'].slipLamp, sm['carState'].vEgo)
+    if counted:
+      self._slip_t0 = t
+      if not self._slip_prev:
+        self._slip_count += 1
+    self._slip_prev = counted
+    left = hold_left(t, self._slip_t0)
+    if left <= 0.0:
+      self._slip_t0 = None
+    self._time_left = left
+    self._level, self._reason = resolve(left > 0.0, self._forced)
+    self._fade = next_fade(self._fade, self._level != Level.NORMAL, self._dt)
+
+  def _read_settings(self) -> None:
+    if self.params is None:
+      self.params = Params()
+    self._setting_on = bool(self.params.get_bool(PARAM))
+    self._forced = forced_level(self.params.get(FORCE_PARAM)) if self._setting_on else Level.NORMAL
+
+  def _normal(self) -> None:
+    """Switch off or not this car's feature: no level, the latch forgotten, the boost on its way back."""
+    self._slip_t0 = None
+    self._slip_prev = False
+    self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
+    self._fade = next_fade(self._fade, False, self._dt)
+
+  def _release(self) -> None:
+    """After a fault: nothing is decided any more. The boost comes back over BOOST_FADE_IN_S; limit() lets the limit
+    go up at RAMP."""
+    self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
+    self._fade = min(1.0, max(0.0, float(self._fade)) + self._dt / BOOST_FADE_IN_S)
+
+  def _fault(self, where: str) -> None:
+    """Latch the feature off for the rest of the drive. Reports once."""
+    first = self._faulted is not True
+    self._faulted = True
+    self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
+    self._slip_t0 = None
+    if first:
+      try:
+        cloudlog.exception(f"weather caution: fault in {where}; off until the next drive")
+      except Exception:
+        pass

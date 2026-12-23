@@ -113,6 +113,7 @@ class End:
   FOLLOW_CAP = 28
   CLEAR_CAP = 29
   MODEL_CONDITIONS = 30
+  WEATHER_CAUTION = 31   # HL-FEAT(weather-caution): a caution level came into force during the pass
 
 
 class Side:
@@ -162,6 +163,7 @@ class Block:
   G_REF = 1 << 20
   NON_FINITE = 1 << 21
   STALE = 1 << 22         # a message not alive / valid / at frequency / fresh, a model frame gap, or radarErrors
+  WEATHER_CAUTION = 1 << 23  # HL-FEAT(weather-caution): a caution level is in force (the planner's hold_off)
 
 
 class Env:
@@ -426,6 +428,7 @@ class PassAccel:
     self._frame = -1
     self._faulted = False
     self._setting_on = False
+    self._hold_off = False   # HL-FEAT(weather-caution): this cycle's hold_off; compared by identity, anything but False holds off
     self._state = State.OFF
 
     # tracked every cycle, also with the switch off or when inert: model timing and the blinker history
@@ -491,12 +494,14 @@ class PassAccel:
   # handler itself could raise, so no path leaves these methods with an exception. `_faulted` is only ever compared
   # by identity (`is False` / `is True`): any other value reads as faulted, and no truth test can raise.
 
-  def update(self, sm, v_cruise, prev_out, reset_state, fcw, a_mpc, a_e2e, curve_offset, mpc, v_state) -> None:
+  def update(self, sm, v_cruise, prev_out, reset_state, fcw, a_mpc, a_e2e, curve_offset, mpc, v_state, hold_off=False) -> None:
     """Once per cycle, after accel_boost.update and before the candidate list. The only call that changes state.
+    hold_off (HL-FEAT(weather-caution)): a caution level is in force: nothing starts, and a pass in progress ends softly.
     Never raises."""
     try:
       self._lead_out = None
       self._model_out = None
+      self._hold_off = hold_off
       if self._faulted is False:
         try:
           self._step(sm, v_cruise, prev_out, reset_state, fcw, a_mpc, a_e2e, curve_offset, mpc, v_state)
@@ -770,6 +775,8 @@ class PassAccel:
     """Every start condition that fails on the edge cycle, as Block bits (0 = start). Each test is a positive one,
     so a non-finite value blocks."""
     m = 0
+    if self._hold_off is not False:
+      m |= Block.WEATHER_CAUTION   # HL-FEAT(weather-caution)
     if (f.left and f.right) or not quiet:
       m |= Block.BLINKER
     if not f.finite():
@@ -1063,6 +1070,8 @@ class PassAccel:
     return 'ok', 0
 
   def _soft_end(self, f: _Frame) -> int:
+    if self._hold_off is not False:
+      return End.WEATHER_CAUTION   # HL-FEAT(weather-caution): first, so the log names it whatever else also ends the pass
     signal = f.left if self._side == Side.LEFT else f.right
     if not signal and not self._latch:
       return End.SIGNAL_OFF

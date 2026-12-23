@@ -27,10 +27,12 @@ PACKAGE_DIR = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "controls", "li
 MARKER = "# HL-FEAT(pass-accel)"
 
 UPDATE = "self.pass_accel.update(sm, v_cruise, prev_output_a_target, reset_state, self.fcw, output_a_target_mpc, " + \
-         "output_a_target_e2e, curve_offset, self.mpc, self.v_desired_filter.x)"
+         "output_a_target_e2e, curve_offset, self.mpc, self.v_desired_filter.x, self.weather_caution.pass_blocked)"
 LIFT_LEAD = "output_a_target_mpc = self.pass_accel.lift_lead(output_a_target_mpc)"
 LIFT_MODEL = "output_a_target_e2e = self.pass_accel.lift_model(output_a_target_e2e)"
-BOOST = "output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)"
+# HL-FEAT(weather-caution): the boost line is wrapped by the caution level's fade, and the call has an 11th argument (hold_off)
+BOOST = "output_a_target_e2e = self.weather_caution.fade_boost(output_a_target_e2e, " + \
+        "self.accel_boost.update(sm, output_a_target_e2e, curve_offset))"
 
 
 def _read(path):
@@ -112,7 +114,7 @@ class TestStockPlannerHooks(unittest.TestCase):
     for arg in call.args:
       self.assertNotIsInstance(arg, ast.Subscript, ast.unparse(arg))
       self.assertFalse(any(isinstance(n, (ast.Subscript, ast.Call)) for n in ast.walk(arg)), ast.unparse(arg))
-    self.assertEqual(len(call.args), 10)
+    self.assertEqual(len(call.args), 11)
     self.assertEqual(call.keywords, [])
 
   def test_arguments_are_bound_before_the_call(self):

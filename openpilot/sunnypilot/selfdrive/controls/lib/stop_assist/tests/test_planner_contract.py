@@ -104,8 +104,15 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_nothing_overrides_the_selection_afterwards(self):
     # the min() and the OR are final: only the stock clip follows, and no later statement reassigns either output
+    # HL-FEAT(weather-caution), changed on purpose: the stock clip is now the argument of the caution level's acceleration
+    # limit (weather_caution/weather_caution.py limit()). It returns its input unless that is above the limit in force,
+    # and the limit is never below 0.8 m/s2: it can lower a request for acceleration and nothing else, so a stop or any
+    # braking the min() chose passes through as it is (weather_caution/tests/test_weather_rules.py
+    # test_the_limit_never_asks_for_braking, test_a_request_under_the_limit_is_untouched; test_weather_contract.py
+    # pins the statement). It never touches output_should_stop.
     nxt = self.body[self.i + 6]
-    assert ast.unparse(nxt) == "self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)", ast.unparse(nxt)
+    limited = "self.output_a_target = self.weather_caution.limit(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX), reset_state)"
+    assert ast.unparse(nxt) == limited, ast.unparse(nxt)
     for stmt in self.body[self.i + 7:]:
       for node in ast.walk(stmt):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -133,9 +140,13 @@ class TestStockPlannerContract(unittest.TestCase):
     # model action + curve offset + 0.3), never lowered and never above max(its input, 0.5). It only ever raises the
     # entry, so like the boost it cannot neuter the model's braking; pass_accel/tests/test_pass_contract.py pins the
     # three pass-accel statements and test_pass_bad_values.py the bound.
+    # HL-FEAT(weather-caution), changed on purpose: the boost's call is wrapped by the caution level's fade
+    # (weather_caution.py fade_boost(before, after)): the boosted value itself outside a caution level, and during one a
+    # value between the model's own request and the boosted one. Never below the model's own request, so it cannot
+    # neuter the model's braking either (weather_caution/tests/test_weather_rules.py TestBoostFade).
     assert values("output_a_target_e2e") == [
       "sm['modelV2'].action.desiredAcceleration + curve_offset",
-      "self.accel_boost.update(sm, output_a_target_e2e, curve_offset)",
+      "self.weather_caution.fade_boost(output_a_target_e2e, self.accel_boost.update(sm, output_a_target_e2e, curve_offset))",
       "self.pass_accel.lift_model(output_a_target_e2e)",
     ], values("output_a_target_e2e")
     assert values("curve_offset") == ["self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)"], values("curve_offset")

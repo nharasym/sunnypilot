@@ -1,0 +1,102 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+HL-FEAT(weather-caution): test helpers. Fake params, a fake SubMaster made of plain objects, and a Rig that steps one
+WeatherCaution the way the planner does: update(), personality(), fade_boost(), limit(). No pytest, no fixtures: the
+on-device unittest shim imports this module too. Nothing here creates a real Params().
+"""
+from types import SimpleNamespace as NS
+
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import weather_caution as W
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import WeatherCaution
+
+MPH = 0.44704
+DT_NS = 50_000_000
+DT_S = 0.05
+AGGRESSIVE, STANDARD, RELAXED = 0, 1, 2
+
+
+class FakeParams:
+  """Stands in for Params. An unknown key raises, as the real Params does. Counts the reads; never written."""
+
+  def __init__(self, on: bool = True, forced=None):
+    self.d = {W.PARAM: on, W.FORCE_PARAM: forced}
+    self.reads = 0
+
+  def get_bool(self, key, block=False):
+    self.reads += 1
+    return bool(self.d[key])
+
+  def get(self, key, block=False, return_default=False):
+    self.reads += 1
+    return self.d[key]
+
+
+class BrokenParams:
+  def get_bool(self, key, block=False):
+    raise RuntimeError("params unreadable")
+
+  def get(self, key, block=False, return_default=False):
+    raise RuntimeError("params unreadable")
+
+
+class FakeSM(dict):
+  def __init__(self):
+    super().__init__()
+    self.logMonoTime: dict[str, int] = {}
+
+
+def car_params(op_long: bool = True):
+  return NS(openpilotLongitudinalControl=op_long)
+
+
+class Rig:
+  """One WeatherCaution stepped as the planner steps it. Set the inputs as attributes, then step()."""
+
+  def __init__(self, on: bool = True, forced=None, op_long: bool = True, params=None):
+    self.params = FakeParams(on, forced) if params is None else params
+    self.wc = WeatherCaution(car_params(op_long), self.params)
+    self.t = 1_000_000_000_000
+    self.v = 30.0            # m/s
+    self.lamp = 0            # carStateSP.slipLamp: the car's 3-bit indicator value, not 0 = lit
+    self.personality = AGGRESSIVE
+    self.reset = False
+    self.request = 0.0       # the planner's final request before the limit
+    self.model = 0.0         # the model's request before the boost
+    self.boost = 0.0         # what the boost adds
+
+  def sm(self) -> FakeSM:
+    sm = FakeSM()
+    sm.logMonoTime['modelV2'] = self.t
+    sm['carState'] = NS(vEgo=self.v)
+    sm['carStateSP'] = NS(slipLamp=self.lamp)
+    return sm
+
+  def step(self, **kw) -> dict:
+    for k, v in kw.items():
+      setattr(self, k, v)
+    wc = self.wc
+    wc.update(self.sm())
+    out = {'level': wc.level, 'reason': wc.reason, 'locked': wc.gap_locked, 'personality': wc.personality(self.personality),
+           'e2e': wc.fade_boost(self.model, self.model + self.boost), 'a': wc.limit(self.request, self.reset),
+           'limit': wc.accel_limit, 'fade': wc.boost_fade, 'left': wc._time_left, 'blocked': wc.pass_blocked, 't': self.t}
+    self.t += DT_NS
+    return out
+
+  def run(self, frames: int, **kw) -> dict:
+    out = self.step(**kw)
+    for _ in range(frames - 1):
+      out = self.step()
+    return out
+
+  def seconds(self, s: float, **kw) -> dict:
+    return self.run(int(round(s / DT_S)), **kw)
+
+  def slip(self, v: float = 30.0) -> dict:
+    """One frame with the slip light on at speed v, then the light off again."""
+    out = self.step(lamp=1, v=v)
+    self.lamp = 0
+    return out
