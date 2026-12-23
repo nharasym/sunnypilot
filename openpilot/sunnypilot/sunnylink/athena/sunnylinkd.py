@@ -72,6 +72,9 @@ BLOCKED_PARAMS = {
   "LogArchiveStats",
   "LogArchiveState",
   "LogArchiveRequest",
+  # HL-FEAT(home-tunnel): the manager's status and its clock flag are device-only; the HomeTunnel switch stays writable
+  "HomeTunnelState",
+  "HomeTunnelClockGuess",
 }
 
 

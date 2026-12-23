@@ -341,6 +341,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LogArchiveStats", {PERSISTENT | DONT_LOG, JSON}},
     {"LogArchiveState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"LogArchiveRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
+    // HL-FEAT(home-tunnel): all traffic through the owner's home gateway when not on a trusted Wi-Fi network
+    {"HomeTunnel", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"HomeTunnelState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"HomeTunnelClockGuess", {CLEAR_ON_MANAGER_START | DONT_LOG, BOOL, "0"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

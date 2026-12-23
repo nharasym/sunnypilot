@@ -36,7 +36,9 @@ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
   use_ublox = ublox_available()
   if use_ublox != params.get_bool("UbloxAvailable"):
     params.put_bool("UbloxAvailable", use_ublox, block=True)
-  return started and use_ublox
+  # HL-FEAT(home-tunnel): with the home tunnel on, the GPS receiver also runs while parked, so timed gets GPS time
+  # soon after boot and the receiver is already tracking when a drive starts
+  return (started or params.get_bool("HomeTunnel")) and use_ublox
 
 def joystick(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("JoystickDebugMode")
@@ -186,6 +188,8 @@ procs += [
 
   # HL-FEAT(log-archive): pushes finished segments to the owner's server while parked on a chosen Wi-Fi; always_run with internal gating
   PythonProcess("log_archived", "openpilot.sunnypilot.log_archive.log_archived", always_run),
+  # HL-FEAT(home-tunnel): keeps the home tunnel up when not on a trusted Wi-Fi network; always_run, off unless its switch is on
+  PythonProcess("home_tunneld", "openpilot.sunnypilot.home_tunnel.home_tunneld", always_run, enabled=not PC),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

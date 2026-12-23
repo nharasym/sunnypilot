@@ -12,8 +12,10 @@ from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_SIZE
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import max_speed_badge as msb  # HL-FEAT(max-speed-badge)
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_drum as sd  # HL-FEAT(status-drum)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import stop_sign_icon as ssi  # HL-FEAT(stop-sign)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
+from openpilot.sunnypilot.home_tunnel import status_text as tunnel_text  # HL-FEAT(home-tunnel)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.egpu_display import (GPU_AMBER_C, GPU_RED_C, MEM_AMBER_C, MEM_RED_C,  # HL-FEAT(egpu-quiet)
                                                                         EgpuDisplay, EgpuView)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
@@ -160,6 +162,9 @@ class HudRendererSP(HudRenderer):
     self._egpu = EgpuDisplay()  # HL-FEAT(egpu-quiet): when the eGPU corner shows anything
     self._egpu_view = EgpuView()
     self._egpu_start: float | None = None  # ui_state.started_time of the start the display was last reset for
+    self._drum = sd.Drum()  # HL-FEAT(status-drum): the corner's items take turns
+    self._tunnel_tracker = tunnel_text.IconTracker()  # HL-FEAT(home-tunnel): the tunnel's item, only once it has been down a while
+    self._tunnel_down = False
     self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
     self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
     self._stop_caption: str | None = None  # HL-FEAT(stop-sign): the hold caption at the top centre
@@ -204,6 +209,8 @@ class HudRendererSP(HudRenderer):
                                           cs.memoryTempC, alive and sm.valid['chestnutState'], cs.supplyFault, cs.supplyVoltage)
     else:
       self._egpu_view = EgpuView()
+    # HL-FEAT(home-tunnel): every frame, also offroad and under alerts, or the tracker's wait would stall
+    self._tunnel_down = self._tunnel_tracker.update(ui_state.home_tunnel_state, time.monotonic()) is not None and ui_state.started
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     super().render_steering_wheel(rect)
@@ -223,36 +230,70 @@ class HudRendererSP(HudRenderer):
       return
     if not ui_state.received_since_started('selfdriveState'):  # r71: start frame is private upstream (#39382)
       return
-    view = self._egpu_view  # HL-FEAT(egpu-quiet): egpu_display.py decides; None = the corner stays empty
+    view = self._egpu_view  # HL-FEAT(egpu-quiet): egpu_display.py decides; None = the eGPU has nothing to show
     style = BADGE_STYLE.get(view.style) if view.style is not None else None
-    if style is None or view.alpha <= 0.0:
-      return
-    (bg_r, bg_g, bg_b), (fg_r, fg_g, fg_b), breathe = style
-    opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0)) if breathe else 1.0
-    a = int(255 * opacity * view.alpha)
+    # HL-FEAT(status-drum): the corner is a drum. The eGPU is one item, by its own rules; the tunnel being down is another
+    items = []
+    if style is not None and view.alpha > 0.0:
+      items.append(sd.EGPU)
+    if self._tunnel_down:
+      items.append(sd.TUNNEL)
+    drum = self._drum.update(items, time.monotonic())
+    for key, dx, k in drum.draws:
+      if key == sd.EGPU and style is not None:
+        self._draw_egpu_item(rect, view, style, dx, k)
+      elif key == sd.TUNNEL:
+        self._draw_tunnel_item(rect, dx, k)
+    self._draw_drum_dots(rect, drum)
 
-    text = "eGPU"  # r49: Nick wants the badge and the temp line to say eGPU
+  def _drum_centre(self, rect: rl.Rectangle) -> float:
+    """HL-FEAT(status-drum): the slot's centre line. Its right edge is 10 px left of the confidence ball's lane (r71: the ball
+    rides the camera's right edge, BALL_LANE_PX), where the eGPU badge's right edge always was."""
+    return rect.x + rect.width - ball_lane_px() - 10 - sd.DRUM_W / 2
+
+  def _draw_badge(self, rect: rl.Rectangle, text: str, bg: tuple[int, int, int], fg: tuple[int, int, int], dx: float, a: int) -> None:
+    """One drum item's word badge, centred in the slot on the DMoji centreline (rect.y + 40), shifted dx while the drum turns."""
     size = measure_text_cached(self._font_bold, text, _BADGE_FONT_SIZE)
     badge_w, badge_h = size.x + 2 * _BADGE_PAD_X, size.y + 2 * _BADGE_PAD_Y
     self._badge_h = badge_h
-    # vertically centred on the DMoji centreline (rect.y + 40), right edge 10 px left of the confidence ball's lane
-    # (r71: the ball now rides the camera's right edge, BALL_LANE_PX; before, the camera ended where the lane begins)
-    x, y = rect.x + rect.width - ball_lane_px() - 10 - badge_w, rect.y + 40 - badge_h / 2
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, badge_w, badge_h), 0.45, 8, rl.Color(bg_r, bg_g, bg_b, a))
-    rl.draw_text_ex(self._font_bold, text, rl.Vector2(x + _BADGE_PAD_X, y + _BADGE_PAD_Y), _BADGE_FONT_SIZE, 0,
-                    rl.Color(fg_r, fg_g, fg_b, a))
-    self._draw_temps(rect, view.line)
+    x, y = self._drum_centre(rect) - badge_w / 2 + dx, rect.y + 40 - badge_h / 2
+    rl.draw_rectangle_rounded(rl.Rectangle(x, y, badge_w, badge_h), 0.45, 8, rl.Color(*bg, a))
+    rl.draw_text_ex(self._font_bold, text, rl.Vector2(x + _BADGE_PAD_X, y + _BADGE_PAD_Y), _BADGE_FONT_SIZE, 0, rl.Color(*fg, a))
 
-  def _draw_temps(self, rect: rl.Rectangle, line: str | None) -> None:
-    """HL-FEAT(egpu-temp) + HL-FEAT(egpu-quiet): the one line under the badge, right-aligned on its right edge (clear of the
-    confidence ball's lane): "no 12 V" in red, or "core° | memory°" (the current reading while the card reports, else the last
-    one it sent), each number coloured by its own zone. Nothing for line None."""
-    right = rect.x + rect.width - ball_lane_px() - 10
+  def _draw_egpu_item(self, rect: rl.Rectangle, view: EgpuView, style, dx: float, k: float) -> None:
+    bg, fg, breathe = style
+    opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0)) if breathe else 1.0
+    self._draw_badge(rect, "eGPU", bg, fg, dx, int(255 * opacity * view.alpha * k))  # r49: the badge and the temp line say eGPU
+    self._draw_temps(rect, view.line, dx, k)
+
+  def _draw_tunnel_item(self, rect: rl.Rectangle, dx: float, k: float) -> None:
+    """HL-FEAT(home-tunnel): amber, never red: no internet is a nuisance, not a fault in the driving stack."""
+    self._draw_badge(rect, tunnel_text.BADGE_WORD, tunnel_text.AMBER, tunnel_text.BADGE_INK, dx, int(255 * k))
+    self._draw_drum_line(rect, [(tunnel_text.BADGE_LINE, tunnel_text.AMBER)], dx, k)
+
+  def _draw_drum_line(self, rect: rl.Rectangle, pieces, dx: float, k: float) -> None:
+    """The one text line under a badge, centred in the slot. pieces = (text, rgb or None for the dim separator)."""
+    widths = [measure_text_cached(self._font_semi_bold, t, _TEMP_FONT_SIZE).x for t, _ in pieces]
+    cx = self._drum_centre(rect) - sum(widths) / 2 + dx
     y = rect.y + 40 + self._badge_h / 2 + 4
+    for (text, color), w in zip(pieces, widths, strict=True):
+      # the separator stays dim so the eye lands on the numbers
+      r, g, b, al = (*color, 230) if color is not None else (*_TEMP_WHITE, 190)
+      rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(cx, y), _TEMP_FONT_SIZE, 0, rl.Color(r, g, b, int(al * k)))
+      cx += w
+
+  def _draw_drum_dots(self, rect: rl.Rectangle, drum: sd.DrumView) -> None:
+    """Bottom centre of the slot, only while more than one item is waiting: which one is up, and how many there are."""
+    for i, x in enumerate(sd.dot_centres(drum.count, self._drum_centre(rect))):
+      shade = rl.Color(255, 255, 255, 235) if i == drum.index else rl.Color(255, 255, 255, 80)
+      rl.draw_circle_v(rl.Vector2(x, rect.y + sd.DOT_Y), sd.DOT_R, shade)
+
+  def _draw_temps(self, rect: rl.Rectangle, line: str | None, dx: float = 0.0, k: float = 1.0) -> None:
+    """HL-FEAT(egpu-temp) + HL-FEAT(egpu-quiet): the one line under the eGPU badge: "no 12 V" in red, or "core° | memory°" (the
+    current reading while the card reports, else the last one it sent), each number coloured by its own zone. Nothing for line
+    None. dx and k are the drum's slide and fade (HL-FEAT(status-drum)); the eGPU's own fade never reaches a line."""
     if line == "no12v":
-      r, g, b = _TEMP_COLORS[2]
-      w = measure_text_cached(self._font_semi_bold, _NO_12V_TEXT, _TEMP_FONT_SIZE).x
-      rl.draw_text_ex(self._font_semi_bold, _NO_12V_TEXT, rl.Vector2(right - w, y), _TEMP_FONT_SIZE, 0, rl.Color(r, g, b, 230))
+      self._draw_drum_line(rect, [(_NO_12V_TEXT, _TEMP_COLORS[2])], dx, k)
       return
     if line != "temps" or self._egpu.core_c <= 0:
       return
@@ -260,13 +301,7 @@ class HudRendererSP(HudRenderer):
     pieces = [(f"{round(core)}°", _TEMP_COLORS[EgpuDisplay.temp_level(core, GPU_AMBER_C, GPU_RED_C)])]
     if mem > 0:  # memory is 0 until its first SMU refresh
       pieces += [(" | ", None), (f"{round(mem)}°", _TEMP_COLORS[EgpuDisplay.temp_level(mem, MEM_AMBER_C, MEM_RED_C)])]
-    widths = [measure_text_cached(self._font_semi_bold, t, _TEMP_FONT_SIZE).x for t, _ in pieces]
-    cx = right - sum(widths)
-    for (text, color), w in zip(pieces, widths, strict=True):
-      # the separator stays dim so the eye lands on the numbers
-      r, g, b, al = (*color, 230) if color is not None else (*_TEMP_WHITE, 190)
-      rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(cx, y), _TEMP_FONT_SIZE, 0, rl.Color(r, g, b, al))
-      cx += w
+    self._draw_drum_line(rect, pieces, dx, k)
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """HL-FEAT(max-speed-badge): upstream's 2.5 s MAX pop-up is replaced by the always-on box (_draw_max_speed). A no-op keeps

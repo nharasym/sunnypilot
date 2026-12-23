@@ -161,6 +161,8 @@ class SelfdriveD:
     # HL-FEAT(log-archive): the archive watcher never touches driving; the manager never restarts a dead PythonProcess, so without
     # this its death would raise processNotRunning (no entry + soft disable) until the next reboot
     self.ignored_processes.add('log_archived')
+    # HL-FEAT(home-tunnel): the same for the tunnel manager: network set-up only, never a reason to refuse to drive
+    self.ignored_processes.add('home_tunneld')
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote
