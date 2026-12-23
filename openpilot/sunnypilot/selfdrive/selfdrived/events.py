@@ -26,7 +26,7 @@ EventNameSP = custom.OnroadEventSP.EventName
 
 def weather_caution_alert(title: str) -> Alert:
   # HL-FEAT(weather-caution)
-  return Alert(title, "Driving Cautiously", AlertStatus.userPrompt, AlertSize.mid, Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 4.5)
+  return Alert(title, "Driving Cautiously", AlertStatus.userPrompt, AlertSize.mid, Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)
 
 
 def weather_gap_locked_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
@@ -489,9 +489,10 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.none, AudibleAlert.prompt, 3.),
   },
 
-  # HL-FEAT(weather-caution): a caution level came into force (the planner raises the event for 0.5 s, the alert stays 4.5 s
-  # more: 5 s on the screen, one chime). ET.PERMANENT: the planner itself waits for openpilot to control the speed. LOW, under
-  # the two Slip Pause alerts above (MID and HIGH), so it never takes their place and does not chime while one is up.
+  # HL-FEAT(weather-caution): a caution level came into force. The planner raises the event for 5 s in one go and the alert
+  # is up for as long as the event is: 5 s on the screen, one chime. ET.PERMANENT: the planner itself waits for openpilot to
+  # control the speed and for the slip light to have been off for 1.5 s. LOW, under the two Slip Pause alerts above (MID and
+  # HIGH), so it never takes their place and does not chime while one is up.
   EventNameSP.weatherCautionWet: {
     ET.PERMANENT: weather_caution_alert("Wet Roads"),
   },

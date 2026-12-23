@@ -42,6 +42,20 @@ class TestNoStart(unittest.TestCase):
     for _ in range(100):
       self.assertEqual(self.rig.step()['state'], State.OFF)
 
+  def test_the_next_signal_after_the_level_has_ended_starts_a_pass(self):
+    self.rig.hold_off = True
+    self.assertEqual(self.rig.signal()['state'], State.OFF)
+    again = Rig()
+    again.hold_off = True
+    for _ in range(40):
+      again.step()
+    again.hold_off = False
+    for _ in range(40):
+      again.step()
+    rec = again.signal()
+    self.assertEqual((rec['state'], rec['block']), (State.FOLLOW, 0))
+    self.assertEqual(again.pa._pass_count, 1)
+
   def test_anything_but_false_holds_off(self):
     for value in (1, "yes", None, 0, object()):
       rig = Rig()

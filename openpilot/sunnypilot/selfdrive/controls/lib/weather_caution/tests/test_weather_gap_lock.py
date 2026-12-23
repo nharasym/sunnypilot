@@ -33,6 +33,7 @@ except (ImportError, OSError):  # OSError: ctypes dlopen of libparams_c fails on
 
 import openpilot
 from openpilot.cereal import custom, log
+from openpilot.cereal.services import SERVICE_LIST
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import gap_lock as G
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import Rig
@@ -71,6 +72,10 @@ class TestRule(unittest.TestCase):
     self.assertEqual(G.SETTINGS, len(log.LongitudinalPersonality.schema.enumerants))
     self.assertEqual(G.SERVICE, SERVICE)
     self.assertEqual(set(G.LABELS), {Level.WET, Level.ICY, Level.SLIP})
+
+  def test_a_message_counts_as_live_for_half_a_second(self):
+    # the message hub calls a service alive while its last message is younger than 10 periods
+    self.assertEqual(SERVICE_LIST[SERVICE].frequency, 20.0)
 
   def test_locked_needs_the_flag_in_a_live_message(self):
     self.assertTrue(G.gap_locked(FakeSM(gapLocked=True)))
@@ -219,7 +224,7 @@ class TestAlerts(unittest.TestCase):
       self.assertEqual((a.alert_text_1, a.alert_text_2), (title, "Driving Cautiously"))
       self.assertEqual((a.alert_status, a.alert_size), (ev_sp.AlertStatus.userPrompt, ev_sp.AlertSize.mid))
       self.assertEqual((a.audible_alert, a.visual_alert), (ev_sp.AudibleAlert.prompt, ev_sp.VisualAlert.none))
-      self.assertEqual(a.duration, int(4.5 / 0.01))
+      self.assertEqual(a.duration, int(0.2 / 0.01))   # up for as long as the planner raises the event (5 s), no longer
       self.assertEqual(a.priority, ev_sp.Priority.LOW)
 
   def test_the_slip_pause_alerts_stay_on_top(self):
