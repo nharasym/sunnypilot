@@ -645,6 +645,29 @@ class TestGoHandBack(unittest.TestCase):
     self.assertTrue(any(c[2] for c in out))
     self.assertEqual(min(out, key=lambda c: c[0]), lead)
 
+  def test_every_entry_after_the_stock_three_keeps_its_stop_flag(self):
+    # Stop Assist's and this feature's own entries (index 3 on): never touched, in reset or not
+    ss = foot_down()
+    light, sign = (-0.6, 5, True), (-0.3, 6, True)
+    cands = [*STANDING, light, sign]
+    out = ss.go(cands, True)
+    self.assertEqual(out[:3], [STANDING[0], (0.08, CRUISE, False), (0.07, SOURCE_E2E, False)])
+    self.assertIs(out[3], light)
+    self.assertIs(out[4], sign)
+    self.assertEqual(len(out), 5)
+    self.assertTrue(any(c[2] for c in out))                      # a light's stop still stops
+
+  def test_the_ease_out_leaves_the_cruise_entry_alone_in_reset(self):
+    # the go is over and only eases out (the model's flag is the model's again): no flag cleared, no cruise start
+    ss = fresh()
+    ss._go_fade = 0.5
+    ss._f = frame(force_decel=False)
+    cruise = (0.08, CRUISE, True)
+    out = ss.go([STANDING[0], cruise, (0.0, SOURCE_E2E, True)], True)
+    self.assertEqual(out[2], (0.5 - C.SIGN_GO_FADE_JERK * 0.05, SOURCE_E2E, True))
+    self.assertIs(out[1], cruise)
+    self.assertEqual(ss.go_cruise(0.08), 0.08)
+
   def test_an_entry_at_index_one_that_is_not_the_cruise_entry_is_left_alone(self):
     ss = foot_down()
     other = (0.08, 5, True)
@@ -717,9 +740,9 @@ class TestGoHandBack(unittest.TestCase):
         self.assertTrue(all(r['out_stop'] for r in down))        # up to r108: the foot lifted onto a stop flag
 
 
-def sign_frame(t, v, gas=False, force_decel=False):
+def sign_frame(t, v, gas=False, force_decel=False, v_cruise_kph=60.0):
   """The real planner's inputs standing at a sign the camera reports: the model keeps asking to stop."""
-  sm = make_frame(t, v, plan_parked(), -0.05, v < C.STOP_V, gas=gas)
+  sm = make_frame(t, v, plan_parked(), -0.05, v < C.STOP_V, gas=gas, v_cruise_kph=v_cruise_kph)
   sm['carStateSP'].stopSignCam = True
   sm.logMonoTime['carStateSP'] = t - 10_000_000
   sm['controlsState'].forceDecel = bool(force_decel)
@@ -731,7 +754,7 @@ class TapAtASign:
   on, the accelerator for `down` frames with the car still reading 0 (the tap is over before the wheels count), then
   the foot off. as_r108 True = go() without the planner's reset state and no cruise start (the calls up to r108)."""
 
-  def __init__(self, as_r108=False, force_decel=False, down=6, up=12):
+  def __init__(self, as_r108=False, force_decel=False, down=6, up=12, up_kph=60.0):
     self.p = new_planner(lights=False)
     self.p.stop_sign.params = Params(True, False)
     if as_r108:
@@ -743,7 +766,7 @@ class TapAtASign:
     for phase, n, gas in ((self.standing, 20, False), (self.down, down, True), (self.up, up, False)):
       for _ in range(n):
         t += 50_000_000
-        sm = sign_frame(t, v, gas=gas, force_decel=force_decel)
+        sm = sign_frame(t, v, gas=gas, force_decel=force_decel, v_cruise_kph=60.0 if phase is not self.up else up_kph)
         self.p.update(sm)
         self.p.publish(sm, pm)
         a_target, should_stop = pm.plan()[:2]
@@ -775,6 +798,17 @@ class TestGoHandBackInThePlanner(unittest.TestCase):
     self.assertLess(run.a_cruise_at_lift, 0.1)
     self.assertLess(run.up[0][0], 0.3)                                     # under the PERMIT_BRAKING line: the PCM brakes
     self.assertGreater(sum(1 for a, _ in run.up if a < C.SIGN_GO_ACCEL - 1e-5), 3)
+
+  def test_the_planners_own_cruise_stop_survives_once_the_foot_is_up(self):
+    # outside reset the cruise entry is the planner's request: a set speed of 0 asks the standing car to stand, and
+    # the go (still running: it raises the model's entry) does not clear that stop
+    with OpenpilotPrefix():
+      run = TapAtASign(up_kph=0.0)
+    self.assertFalse(any(stop for _, stop in run.down[1:]))                # in reset, under the foot: cleared
+    self.assertTrue(run.p.stop_sign._go_on)
+    self.assertTrue(all(stop for _, stop in run.up[2:]))                   # past the frame that is still a reset frame
+    self.assertTrue(all(a <= 0.0 for a, _ in run.up[2:]))
+    self.assertFalse(run.p.stop_sign._faulted)
 
   def test_a_forced_stop_keeps_the_car_where_it_is(self):
     with OpenpilotPrefix():
