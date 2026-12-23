@@ -16,6 +16,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed, MAX_OFFSET_
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.accel_boost import AccelBoostSP  # HL-FEAT(accel-boost-restore)
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.pass_accel import PassAccel  # HL-FEAT(pass-accel)
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
@@ -62,6 +63,7 @@ class LongitudinalPlannerSP:
     self.events_sp = EventsSP()
     self.stop_assist = StopAssist(CP, self.events_sp)  # HL-FEAT(stop-assist)
     self.stop_sign = StopSign(CP, self.events_sp)  # HL-FEAT(stop-sign)
+    self.pass_accel = PassAccel(CP)  # HL-FEAT(pass-accel)
     self.resolver = SpeedLimitResolver()
     self.scc = SmartCruiseControl()
     self.resolver = SpeedLimitResolver()
@@ -208,6 +210,7 @@ class LongitudinalPlannerSP:
     e2eAlerts.greenLightAlert = self.e2e_alerts_helper.green_light_alert
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
 
+    self.pass_accel.fill(longitudinalPlanSP, self)  # HL-FEAT(pass-accel): both are read inside fill()'s own try (the passAccel field, the planner)
     self.stop_assist.fill(longitudinalPlanSP.stopAssist)  # HL-FEAT(stop-assist)
     self.stop_sign.fill(longitudinalPlanSP.stopSign)  # HL-FEAT(stop-sign)
     pm.send('longitudinalPlanSP', plan_sp_send)

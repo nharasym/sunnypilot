@@ -10,7 +10,10 @@ See the LICENSE.md file in the root directory for more details.
 #  - our single hook line follows it immediately, then min() by accel and any() over every stop flag (no filter),
 #  - nothing else touches the list (comma's v0.11.2 appends the model only in Experimental mode: Stop Assist must then
 #    see no e2e candidate and stay out), and nothing after the any() reassigns the outputs,
-#  - the e2e candidate is the model's own action (plus upstream's braking-only curve offset, then accel_boost), and
+#  - the e2e candidate is the model's own action (plus upstream's braking-only curve offset, then accel_boost, then
+#    HL-FEAT(pass-accel)'s lift_model: it returns its input, or during an active pass on a left signal at 50 mph or
+#    more a value that is higher by at most the pass request's 0.5 m/s2 top and never lower; Stop Assist arms at
+#    20 m/s or less, and its stock_min and StopSign.go() read the entry as the planner has it), and
 #    long_mpc's LongitudinalPlanSource is the log enum SOURCE_E2E comes from,
 #  - the sunnypilot planner clears events_sp only in update() (before the hook runs), never replaces it, and fills
 #    stopAssist before it sends.
@@ -124,9 +127,16 @@ class TestStockPlannerContract(unittest.TestCase):
     # below the car's speed (HL-FIX(boost-plan-gate), comma's plan gate) or while the curve offset acts
     # (HL-FIX(boost-curve-gate), as comma's): accel_boost.py. Either way it only
     # ever adds to the model's own action, never neuters it, and the Stop Assist entry is a separate candidate.
+    # HL-FEAT(pass-accel), changed on purpose: a third assignment, the model lift of passing acceleration
+    # (pass_accel/pass_accel.py). It returns its input unless a pass is active (a left signal behind a radar lead at
+    # 50 mph or more with room below the set speed); then the model's entry may be raised to min(pass request,
+    # model action + curve offset + 0.3), never lowered and never above max(its input, 0.5). It only ever raises the
+    # entry, so like the boost it cannot neuter the model's braking; pass_accel/tests/test_pass_contract.py pins the
+    # three pass-accel statements and test_pass_bad_values.py the bound.
     assert values("output_a_target_e2e") == [
       "sm['modelV2'].action.desiredAcceleration + curve_offset",
       "self.accel_boost.update(sm, output_a_target_e2e, curve_offset)",
+      "self.pass_accel.lift_model(output_a_target_e2e)",
     ], values("output_a_target_e2e")
     assert values("curve_offset") == ["self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)"], values("curve_offset")
     assert values("output_should_stop_e2e") == ["sm['modelV2'].action.shouldStop"], values("output_should_stop_e2e")

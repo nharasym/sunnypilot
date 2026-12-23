@@ -210,6 +210,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   e2eAlerts @7 :E2eAlerts;
   stopAssist @8 :StopAssist;  # HL-FEAT(stop-assist)
   stopSign @9 :StopSign;  # HL-FEAT(stop-sign)
+  passAccel @10 :PassAccel;  # HL-FEAT(pass-accel)
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -413,6 +414,87 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       cameraLost @14;
       queueTimeout @15;
       queueStopped @16;       # the car stopped well short of the target (something else stopped it)
+    }
+  }
+
+  # HL-FEAT(pass-accel): fork-owned telemetry of openpilot/sunnypilot/selfdrive/controls/lib/pass_accel (passing
+  # acceleration on a turn signal), written every planner frame (also while off). Append fields only; never renumber.
+  struct PassAccel {
+    state @0 :State;
+    shadow @1 :Bool;              # the pass was started by a right signal: computed and logged, nothing applied
+    endReason @2 :EndReason;      # why the last pass ended (during ending: the soft end that started it; none from a new start on)
+    startBlock @3 :UInt32;        # bit mask of the start conditions that failed on the last blinker edge that was checked as a
+                                  # start (0 = it started). Checked: an edge with no pass active, and an edge of the other side
+                                  # during a pass (that pass ends first: oppositeBlinker, or a hard end that ranks before it).
+                                  # An edge of the active pass's own side is not checked (one pass per signal). After a fault
+                                  # nothing is checked or recorded any more
+    side @4 :UInt8;               # 0 none, 1 left, 2 right: the side of the active pass, else of the last checked blinker edge
+    passCount @5 :UInt32;         # passes started since the planner started
+    timeS @6 :Float32;            # time since the signal, s (0 when no pass)
+    laneChangeStarted @7 :Bool;   # the lane-change-started latch
+    aPass @8 :Float32;            # the pass request, m/s^2
+    top @9 :Float32;              # its top: min(0.5, 0.3 x (target - vEgo)), not below 0
+    fade @10 :Float32;            # 0..1, the lower of the gap-budget and the closing-speed factor
+    leadLift @11 :Bool;           # the lead lift raised the solver's request this frame (shadow: would have)
+    leadLiftWon @12 :Bool;        # ... and that value is the lowest of the planner's three stock candidates
+    modelLift @13 :Bool;          # the model lift raised the model's request this frame (shadow: would have)
+    modelLiftWon @14 :Bool;       # ... and that value is the lowest of the planner's three stock candidates
+    solverRequest @15 :Float32;   # the solver's (lead-follow) request before the lift, m/s^2 (every frame, also off)
+    cruiseRequest @16 :Float32;   # the set-speed request (a_cruise), m/s^2
+    modelRequestRaw @17 :Float32; # desiredAcceleration + curve offset, before Acceleration Boost (edge and pass frames)
+    modelRequestBoost @18 :Float32; # the model's request after Acceleration Boost, before the lift (every frame, also off)
+    timeGap @19 :Float32;         # raw time gap dRel / vEgo, s (the worse of leadOne and leadTwo, as all four below)
+    gEq @20 :Float32;             # braking-equivalent gap, s
+    gRef @21 :Float32;            # its reference, s
+    closing @22 :Float32;         # closing speed, m/s
+    aLeadK @23 :Float32;          # m/s^2
+    planMinAccel @24 :Float32;    # lowest planned solver acceleration over the first 2 s, m/s^2
+    envelopeFail @25 :UInt32;     # bit mask of the failing envelope lines and solver guards (pass_accel.Env)
+    modelFail @26 :UInt32;        # bit mask of the failing model lift conditions (pass_accel.ModelFail)
+    mismatchS @27 :Float32;       # time since the last lead sample the continuity test accepted, s
+    enabled @28 :Bool;            # the PassAccel setting
+    clearReason @29 :UInt8;       # which follow -> clear rule ended the lead lift (pass_accel.Clear), 0 = none
+
+    enum State {
+      off @0;
+      follow @1;                  # the car ahead at the signal is still the car ahead: the lead lift may act
+      clear @2;                   # the lead lift is off for good; the model lift may act
+      ending @3;                  # the pass request ramps down
+      fault @4;                   # an exception: off for the life of the planner process
+    }
+
+    enum EndReason {
+      none @0;
+      brake @1;
+      gas @2;
+      longInactive @3;
+      forceDecel @4;
+      reset @5;
+      fcw @6;
+      cruiseUnset @7;
+      bothBlinkers @8;
+      oppositeBlinker @9;
+      speed @10;
+      envGap @11;
+      envALead @12;
+      envClosing @13;
+      solverRequest @14;
+      planBraking @15;
+      planUnsound @16;
+      blindSpot @17;
+      nonFinite @18;
+      stale @19;
+      modelGap @20;
+      radarError @21;
+      settingOff @22;
+      fault @23;
+      signalOff @24;              # from here on: soft ends (the request ramps down)
+      target @25;
+      targetNotSet @26;
+      timeout @27;
+      followCap @28;
+      clearCap @29;
+      modelConditions @30;
     }
   }
 }

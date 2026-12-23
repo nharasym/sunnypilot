@@ -293,6 +293,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // left. Both read every 3 s, no restart; sunnylink Vehicle page; default OFF
     {"ToyotaStopSignStop", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaStopSignStopQueue", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(pass-accel): passing acceleration on a left turn signal (sunnypilot/selfdrive/controls/lib/pass_accel): the
+    // lead-follow and model requests are lifted to a Toyota-shaped pass request under conditions. Read every 3 s by the
+    // planner, no restart; sunnylink Vehicle page; default OFF
+    {"PassAccel", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(curve-slowdown-toggle): upstream's gentle slowdown before sharp curves (#39307); default ON = stock
     {"CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(brake-hold): Toyota, brake at an openpilot stop keeps the car's own hold; accelerator or RES hands back.
