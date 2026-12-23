@@ -602,6 +602,12 @@ struct OnroadEventSP @0xda96579883444c35 {
     # opendbc sunnypilot/car/toyota/slip_pause.py
     slipSteeringPaused @38;
     slipCruiseCanceled @39;
+    # HL-FEAT(weather-caution): a caution level came into force (sunnypilot/selfdrive/controls/lib/weather_caution), one
+    # per level, raised by the planner; and a distance-button press while the gap is locked, raised by selfdrived
+    weatherCautionWet @40;
+    weatherCautionIcy @41;
+    weatherCautionSlip @42;
+    weatherCautionGapLocked @43;
   }
 }
 

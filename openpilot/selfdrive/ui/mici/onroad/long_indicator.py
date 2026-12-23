@@ -6,6 +6,7 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import shown_gap  # HL-FEAT(weather-caution)
 
 
 class LongIndicator(Widget):
@@ -39,6 +40,7 @@ class LongIndicator(Widget):
 
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
+    personality = shown_gap(ui_state.sm, personality)  # HL-FEAT(weather-caution): Relaxed's bars while the planner has the gap locked
     lit_alpha = 0.9 + (0.63 - 0.9) * disengaged
     for i, ((txt, y), f) in enumerate(zip(self._icons, self._lit_filters, strict=True)):
       lit = f.update(self._has_lead if i == 0 else i <= personality + 1)

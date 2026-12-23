@@ -465,8 +465,8 @@ class TestSwitch(unittest.TestCase):
     self.assertEqual(rig.params.reads, 0)
 
   def test_car_params_that_cannot_be_read_mean_inert(self):
-    self.assertTrue(W.WeatherCaution(object(), FakeParams())._inert)
-    self.assertTrue(W.WeatherCaution(None, FakeParams())._inert)
+    self.assertTrue(W.WeatherCaution(object(), None, FakeParams())._inert)
+    self.assertTrue(W.WeatherCaution(None, None, FakeParams())._inert)
 
   def test_params_are_made_on_the_first_settings_read_only(self):
     made = []
@@ -484,6 +484,113 @@ class TestSwitch(unittest.TestCase):
       self.assertEqual(len(made), 1)
       rig.run(W.PARAMS_EVERY_FRAMES)
       self.assertEqual(len(made), 1)
+
+
+class TestAnnounce(unittest.TestCase):
+  """One announcement per level that starts or gets stricter, while openpilot controls the speed."""
+
+  def setUp(self):
+    self.rig = Rig()
+    self.rig.step()
+
+  def frames_with(self, n: int, **kw) -> list:
+    out = [self.rig.step(**kw)['events']]
+    out += [self.rig.step()['events'] for _ in range(n - 1)]
+    return out
+
+  def test_a_slip_is_announced_for_half_a_second(self):
+    self.assertEqual(self.rig.step()['events'], [])
+    first = self.rig.slip()['events']
+    self.assertEqual(first, [W.EventNameSP.weatherCautionSlip])
+    rest = self.frames_with(30)
+    self.assertEqual(rest[:W.ANNOUNCE_FRAMES - 1], [[W.EventNameSP.weatherCautionSlip]] * (W.ANNOUNCE_FRAMES - 1))
+    self.assertEqual(rest[W.ANNOUNCE_FRAMES - 1:], [[]] * (31 - W.ANNOUNCE_FRAMES))
+    self.assertEqual(W.ANNOUNCE_FRAMES, 10)
+
+  def test_a_new_light_during_the_level_is_not_announced_again(self):
+    self.rig.slip()
+    self.rig.seconds(60.0)
+    self.assertEqual(self.rig.slip()['events'], [])
+    self.assertEqual([e for e in self.frames_with(40) if e], [])
+
+  def test_announced_again_after_the_level_was_normal(self):
+    self.rig.slip()
+    self.rig.seconds(601.0)
+    self.assertEqual(self.rig.step()['level'], Level.NORMAL)
+    self.assertEqual(self.rig.slip()['events'], [W.EventNameSP.weatherCautionSlip])
+
+  def test_a_slip_while_hand_driven_waits_for_the_engagement(self):
+    self.rig.engaged = False
+    self.assertEqual(self.rig.slip()['events'], [])
+    self.assertEqual([e for e in self.frames_with(200) if e], [])
+    got = self.frames_with(15, engaged=True)
+    self.assertEqual(got[:10], [[W.EventNameSP.weatherCautionSlip]] * 10)
+    self.assertEqual(got[10:], [[]] * 5)
+
+  def test_a_level_that_ended_before_the_engagement_is_never_announced(self):
+    self.rig.engaged = False
+    self.rig.slip()
+    self.rig.seconds(601.0)
+    self.assertEqual([e for e in self.frames_with(40, engaged=True) if e], [])
+
+  def test_disengaging_during_the_half_second_keeps_it_short(self):
+    self.rig.slip()
+    got = self.frames_with(15, engaged=False)
+    self.assertEqual(sum(1 for e in got if e), W.ANNOUNCE_FRAMES - 1)
+    self.assertEqual([e for e in self.frames_with(100, engaged=True) if e], [])   # and once only
+
+  def test_each_forced_level_has_its_event(self):
+    for forced, event in ((Level.WET, W.EventNameSP.weatherCautionWet), (Level.ICY, W.EventNameSP.weatherCautionIcy),
+                          (Level.SLIP, W.EventNameSP.weatherCautionSlip)):
+      rig = Rig(forced=forced)
+      self.assertEqual(rig.step()['events'], [event])
+
+  def test_a_stricter_level_is_announced_and_easing_back_is_not(self):
+    rig = Rig(forced=Level.WET)
+    self.assertEqual(rig.step()['events'], [W.EventNameSP.weatherCautionWet])
+    rig.seconds(5.0)
+    self.assertEqual(rig.slip()['events'], [W.EventNameSP.weatherCautionSlip])
+    rig.seconds(599.0)
+    seen = [rig.step() for _ in range(60)]
+    self.assertEqual(seen[-1]['level'], Level.WET)
+    self.assertEqual([r['events'] for r in seen if r['events']], [])
+
+  def test_after_easing_back_the_stricter_level_is_announced_again(self):
+    rig = Rig(forced=Level.WET)
+    rig.step()
+    rig.slip()
+    rig.seconds(601.0)
+    self.assertEqual(rig.slip()['events'], [W.EventNameSP.weatherCautionSlip])
+
+  def test_nothing_with_the_switch_off(self):
+    rig = Rig(on=False)
+    self.assertEqual([r for r in (rig.step(lamp=1)['events'] for _ in range(50)) if r], [])
+
+  def test_switched_off_mid_announcement_it_stops(self):
+    self.rig.slip()
+    self.rig.params.d[W.PARAM] = False
+    got = self.frames_with(W.PARAMS_EVERY_FRAMES + 5)
+    self.assertEqual(got[-5:], [[]] * 5)
+
+  def test_the_event_is_not_added_twice_in_a_frame(self):
+    self.rig.slip()
+    self.rig.events.clear()
+    self.rig.events.add(W.EventNameSP.weatherCautionSlip)
+    self.rig.wc.update(self.rig.sm())
+    self.assertEqual(self.rig.events.names, [W.EventNameSP.weatherCautionSlip])
+
+  def test_without_an_events_object_nothing_is_announced_and_nothing_breaks(self):
+    wc = W.WeatherCaution(car_params(), None, FakeParams())
+    rig = Rig()
+    rig.wc = wc
+    rig.step()
+    out = rig.slip()
+    self.assertEqual((out['level'], out['events']), (Level.SLIP, []))
+    self.assertFalse(wc.faulted)
+
+  def test_every_level_but_normal_has_an_event(self):
+    self.assertEqual(set(W.ANNOUNCE), {Level.WET, Level.ICY, Level.SLIP})
+    self.assertEqual(len(set(W.ANNOUNCE.values())), 3)
 
 
 class TestFault(unittest.TestCase):

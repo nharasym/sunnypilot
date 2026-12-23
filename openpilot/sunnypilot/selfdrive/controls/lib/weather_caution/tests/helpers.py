@@ -43,6 +43,22 @@ class BrokenParams:
     raise RuntimeError("params unreadable")
 
 
+class FakeEvents:
+  """Stands in for the planner's EventsSP: add(), has(), clear()."""
+
+  def __init__(self):
+    self.names: list = []
+
+  def add(self, name):
+    self.names.append(name)
+
+  def has(self, name) -> bool:
+    return name in self.names
+
+  def clear(self):
+    self.names = []
+
+
 class FakeSM(dict):
   def __init__(self):
     super().__init__()
@@ -58,7 +74,8 @@ class Rig:
 
   def __init__(self, on: bool = True, forced=None, op_long: bool = True, params=None):
     self.params = FakeParams(on, forced) if params is None else params
-    self.wc = WeatherCaution(car_params(op_long), self.params)
+    self.events = FakeEvents()
+    self.wc = WeatherCaution(car_params(op_long), self.events, self.params)
     self.t = 1_000_000_000_000
     self.v = 30.0            # m/s
     self.lamp = 0            # carStateSP.slipLamp: the car's 3-bit indicator value, not 0 = lit
@@ -67,22 +84,26 @@ class Rig:
     self.request = 0.0       # the planner's final request before the limit
     self.model = 0.0         # the model's request before the boost
     self.boost = 0.0         # what the boost adds
+    self.engaged = True      # selfdriveState.enabled: openpilot controls the speed
 
   def sm(self) -> FakeSM:
     sm = FakeSM()
     sm.logMonoTime['modelV2'] = self.t
     sm['carState'] = NS(vEgo=self.v)
     sm['carStateSP'] = NS(slipLamp=self.lamp)
+    sm['selfdriveState'] = NS(enabled=self.engaged)
     return sm
 
   def step(self, **kw) -> dict:
     for k, v in kw.items():
       setattr(self, k, v)
     wc = self.wc
+    self.events.clear()   # the planner clears its events before every update
     wc.update(self.sm())
     out = {'level': wc.level, 'reason': wc.reason, 'locked': wc.gap_locked, 'personality': wc.personality(self.personality),
            'e2e': wc.fade_boost(self.model, self.model + self.boost), 'a': wc.limit(self.request, self.reset),
-           'limit': wc.accel_limit, 'fade': wc.boost_fade, 'left': wc._time_left, 'blocked': wc.pass_blocked, 't': self.t}
+           'limit': wc.accel_limit, 'fade': wc.boost_fade, 'left': wc._time_left, 'blocked': wc.pass_blocked, 't': self.t,
+           'events': list(self.events.names)}
     self.t += DT_NS
     return out
 

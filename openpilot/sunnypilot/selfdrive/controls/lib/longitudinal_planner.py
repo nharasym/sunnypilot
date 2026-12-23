@@ -65,7 +65,7 @@ class LongitudinalPlannerSP:
     self.stop_assist = StopAssist(CP, self.events_sp)  # HL-FEAT(stop-assist)
     self.stop_sign = StopSign(CP, self.events_sp)  # HL-FEAT(stop-sign)
     self.pass_accel = PassAccel(CP)  # HL-FEAT(pass-accel)
-    self.weather_caution = WeatherCaution(CP)  # HL-FEAT(weather-caution)
+    self.weather_caution = WeatherCaution(CP, self.events_sp)  # HL-FEAT(weather-caution)
     self.resolver = SpeedLimitResolver()
     self.scc = SmartCruiseControl()
     self.resolver = SpeedLimitResolver()

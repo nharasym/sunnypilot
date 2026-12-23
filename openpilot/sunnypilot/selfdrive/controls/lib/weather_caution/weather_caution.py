@@ -12,6 +12,8 @@ HL-FEAT(weather-caution): "Weather Caution", the planner's part. One object in t
               lowers a request for acceleration: it is never below 0.8, so it cannot ask for braking
   the boost   what Acceleration Boost adds to the model's request is faded out
   passing     passing acceleration starts nothing, and a pass in progress ends softly
+  the alert   one announcement when a level starts or gets stricter ("Slippery Roads / Driving Cautiously"), made while
+              openpilot controls the speed; a level that starts before that is announced at the next engagement
 Nothing here steps. The limit moves toward its value at RAMP (RAMP_SLIP_DOWN on the way down for slip) and back up
 at RAMP; while the driver controls the speed (the planner's reset state) it follows the car, so handing back never
 steps either. The boost fades over BOOST_FADE_OUT_S and returns over BOOST_FADE_IN_S.
@@ -31,7 +33,7 @@ limit(a, reset_state), fill(plan_sp). None of them raises.
 import math
 
 from opendbc.car.interfaces import ACCEL_MAX
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
@@ -50,8 +52,10 @@ RAMP = 0.5                            # m/s3, the limit's rate both ways
 RAMP_SLIP_DOWN = 1.0                  # m/s3, the limit's rate on the way down at the slip level
 BOOST_FADE_OUT_S = 0.5                # the boost's share goes from all to none in this time
 BOOST_FADE_IN_S = 2.0                 # and comes back in this time
+ANNOUNCE_FRAMES = 10                  # the event is raised on this many frames (0.5 s); the alert adds its own 4.5 s
 
 RELAXED = log.LongitudinalPersonality.relaxed
+EventNameSP = custom.OnroadEventSP.EventName
 
 
 class Level:
@@ -78,6 +82,7 @@ class Reason:
 
 LIMITS = {Level.NORMAL: ACCEL_MAX, Level.WET: LIMIT_WET, Level.ICY: LIMIT_ICY, Level.SLIP: LIMIT_ICY}
 LIMIT_FLOOR = min(LIMITS.values())
+ANNOUNCE = {Level.WET: EventNameSP.weatherCautionWet, Level.ICY: EventNameSP.weatherCautionIcy, Level.SLIP: EventNameSP.weatherCautionSlip}
 
 
 def _ns(seconds: float) -> int:
@@ -149,10 +154,11 @@ def next_fade(fade: float, cautious: bool, dt: float) -> float:
 
 
 class WeatherCaution:
-  def __init__(self, CP, params=None, dt: float = DT_MDL):
-    """Reads nothing and cannot raise. params: anything with get_bool() and get() (tests); None -> Params(), made on
-    the first settings read inside update()'s try."""
+  def __init__(self, CP, events_sp=None, params=None, dt: float = DT_MDL):
+    """Reads nothing and cannot raise. events_sp: the planner's EventsSP (None: nothing is announced). params: anything
+    with get_bool() and get() (tests); None -> Params(), made on the first settings read inside update()'s try."""
     self.params = params
+    self.events_sp = events_sp
     try:
       self._inert = not bool(CP.openpilotLongitudinalControl)
     except Exception:
@@ -173,6 +179,10 @@ class WeatherCaution:
     self._limit = float(ACCEL_MAX)
     self._limiting = False
     self._fade = 1.0
+
+    self._announced = Level.NORMAL     # the strictest level announced since the level was last normal
+    self._announce_left = 0            # frames the event is still to be raised on
+    self._announce_event = None
 
   # ---------------------------------------------------------------- what the planner and the telemetry read
 
@@ -315,6 +325,22 @@ class WeatherCaution:
     self._time_left = left
     self._level, self._reason = resolve(left > 0.0, self._forced)
     self._fade = next_fade(self._fade, self._level != Level.NORMAL, self._dt)
+    self._announce(bool(sm['selfdriveState'].enabled))
+
+  def _announce(self, engaged: bool) -> None:
+    """One announcement per level that starts or gets stricter, made while openpilot controls the speed (a level that
+    started before that waits for the engagement). A level that eases, or one that returns after it was announced and
+    never went back to normal, is not announced again."""
+    level = self._level
+    if level < self._announced:
+      self._announced = level
+    if level > self._announced and engaged:
+      self._announced = level
+      self._announce_event, self._announce_left = ANNOUNCE[level], ANNOUNCE_FRAMES
+    if self._announce_left > 0:
+      self._announce_left -= 1
+      if level != Level.NORMAL and self.events_sp is not None and not self.events_sp.has(self._announce_event):
+        self.events_sp.add(self._announce_event)
 
   def _read_settings(self) -> None:
     if self.params is None:
@@ -328,11 +354,13 @@ class WeatherCaution:
     self._slip_prev = False
     self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
     self._fade = next_fade(self._fade, False, self._dt)
+    self._announced, self._announce_left = Level.NORMAL, 0
 
   def _release(self) -> None:
     """After a fault: nothing is decided any more. The boost comes back over BOOST_FADE_IN_S; limit() lets the limit
     go up at RAMP."""
     self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
+    self._announce_left = 0
     self._fade = min(1.0, max(0.0, float(self._fade)) + self._dt / BOOST_FADE_IN_S)
 
   def _fault(self, where: str) -> None:

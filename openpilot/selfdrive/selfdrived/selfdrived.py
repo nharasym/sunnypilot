@@ -32,6 +32,7 @@ from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import gap_press  # HL-FEAT(weather-caution)
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -550,9 +551,13 @@ class SelfdriveD:
     # Decrement personality on distance button press
     if self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        self.personality = (self.personality - 1) % 3
-        self.params.put('LongitudinalPersonality', self.personality)
-        self.events.add(EventName.personalityChanged)
+        # HL-FEAT(weather-caution): while the planner has the gap locked a press changes nothing and the saved setting is not written
+        self.personality, gap_refused = gap_press(self.sm, self.personality)  # HL-FEAT(weather-caution)
+        if gap_refused:  # HL-FEAT(weather-caution)
+          self.events_sp.add(custom.OnroadEventSP.EventName.weatherCautionGapLocked)  # HL-FEAT(weather-caution)
+        else:  # HL-FEAT(weather-caution)
+          self.params.put('LongitudinalPersonality', self.personality)
+          self.events.add(EventName.personalityChanged)
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
 
