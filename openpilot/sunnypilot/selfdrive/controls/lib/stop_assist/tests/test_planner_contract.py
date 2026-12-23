@@ -67,7 +67,8 @@ class TestStockPlannerContract(unittest.TestCase):
     body = self.update.body
     idx = [i for i, s in enumerate(body) if isinstance(s, ast.Assign) and _touches_candidates(s)]
     # HL-FEAT(stop-sign) go after the accelerator: the one other assignment, StopSign.go() on the finished list (it
-    # can only raise the model's own entry and clear that entry's stop flag: test_sign_go)
+    # can only raise the model's own entry and clear that entry's stop flag and, in a reset frame, the cruise entry's
+    # stop flag: test_sign_go)
     assert len(idx) == 2, "the candidates list must be built exactly once, unconditionally, at the top of update()"
     assert ast.unparse(body[idx[1]]) == GO, ast.unparse(body[idx[1]])
     self.i = idx[0]
