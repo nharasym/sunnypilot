@@ -15,9 +15,10 @@ See the LICENSE.md file in the root directory for more details.
 #  - switch off and a right signal (shadow) are bit-identical to a planner without the feature: the car's motion, the
 #    planner's outputs, both published messages (longitudinalPlanSP without passAccel, longitudinalPlan with its
 #    source) and the solver's carried state (x0, a_prev), frame by frame.
-# A run is cached per scenario for the life of the process (the on-device gate has one time budget for everything).
-# unittest.TestCase, setUp only; every planner is built inside OpenpilotPrefix with fake params (sim_harness.run).
+# A run is cached per scenario for the life of the process (the on-device gate has one time budget for everything): see
+# sim(). unittest.TestCase, setUp only; every planner is built inside OpenpilotPrefix with fake params (sim_harness.run).
 import unittest
+from dataclasses import astuple, replace
 
 import numpy as np
 
@@ -37,10 +38,15 @@ PASS = {'sig_off': 99.0, 'lc_started': 1.5, 'lead_gone': 2.5, 'lc_done': 4.0}   
 
 
 def sim(**kw) -> dict:
-  key = tuple(sorted(kw.items()))
-  if key not in _RUNS:
-    _RUNS[key] = run(Scenario(**kw))
-  return _RUNS[key]
+  """The run of a scenario, simulated once. The key is the whole Scenario without `record`: a default that is spelled out
+  is the same scenario, and a recorded run is the same run with 'published' filled in, so it also answers a call
+  without `record` (a recorded call after an unrecorded one simulates again and replaces it)."""
+  sc = Scenario(**kw)
+  key = astuple(replace(sc, record=False))
+  r = _RUNS.get(key)
+  if r is None or (sc.record and not r['published']):
+    r = _RUNS[key] = run(sc)
+  return r
 
 
 class TestPinnedToTheSolver(unittest.TestCase):
