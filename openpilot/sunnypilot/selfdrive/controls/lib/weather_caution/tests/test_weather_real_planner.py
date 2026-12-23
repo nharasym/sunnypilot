@@ -226,6 +226,25 @@ class TestForcedLevels(unittest.TestCase):
       self.assertTrue(np.all(r['gap_locked'][m] == 1.0))
 
 
+class TestAnnouncedInThePlan(unittest.TestCase):
+  """The announcement reaches the published plan: selfdrived takes the planner's events from longitudinalPlanSP."""
+
+  def frames(self, **kw):
+    r = sim(record=True, slip=SLIP, personality='aggressive', **{**FOLLOW, 'dur': 12.0}, **kw)
+    return r, [i for i, frame in enumerate(r['published']) if "weatherCautionSlip" in frame[0]]
+
+  def test_five_seconds_of_the_event_once_the_light_has_been_off_a_while(self):
+    r, hits = self.frames(weather=True)
+    self.assertEqual(len(hits), W.ANNOUNCE_FRAMES)
+    self.assertEqual(hits, list(range(hits[0], hits[0] + W.ANNOUNCE_FRAMES)))
+    self.assertAlmostEqual(float(r['t'][hits[0]]), SLIP[1] + W.ANNOUNCE_QUIET_S - DT_MDL, places=6)
+    self.assertTrue(np.all(r['level'][hits] == Level.SLIP))
+
+  def test_nothing_with_the_switch_off(self):
+    _, hits = self.frames(weather=False)
+    self.assertEqual(hits, [])
+
+
 class TestPassEndsSoftly(unittest.TestCase):
   PASS = {'on': True, 'sig_off': 99.0, 'lc_started': 1e9, 'dur': 8.0}   # a left signal held behind the lead
 

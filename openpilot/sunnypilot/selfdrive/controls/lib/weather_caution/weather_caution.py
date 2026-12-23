@@ -19,11 +19,16 @@ at RAMP; while the driver controls the speed (the planner's reset state) it foll
 steps either. The boost fades over BOOST_FADE_OUT_S and returns over BOOST_FADE_IN_S.
 
 Sources of the level in this version:
-  slip        the car's own slip indicator (carStateSP.slipLamp) at SLIP_MIN_SPEED or more starts SLIP_HOLD_S of the
-              slip level, whoever is driving; a new light starts the time again. Below that speed (a launch spin on
-              paint or gravel) nothing starts. Time is the model frame clock; nothing is kept across an ignition cycle
-  forced      a developer value (FORCE_PARAM, cleared at every manager start, in no settings page) sets a level, so
-              the lock, the bars and the limit can be checked on a dry road
+  slip        the car's own slip indicator (carStateSP.slipLamp) coming on at SLIP_MIN_SPEED or more starts SLIP_HOLD_S
+              of the slip level, whoever is driving; a new such light starts the time again. The speed is taken on the
+              frame the light comes on and holds for as long as that light stays lit: a light that came on below the
+              line starts nothing however fast the car is by the time it goes out. Wheel spin while pulling away starts
+              nothing either: a light that comes on below LAUNCH_MAX_SPEED within LAUNCH_WINDOW_S of the car being at
+              LAUNCH_SLOW_SPEED or less (Slip Pause's own three launch numbers). Of the recorded launch spins every one
+              came on below the line, and one in three was still lit above it. Time is the model frame clock; nothing
+              is kept across an ignition cycle
+  forced      a developer value (FORCE_PARAM, cleared when the drive ends and at every manager start, in no settings
+              page) sets a level, so the lock, the bars and the limit can be checked on a dry road
 With the switch (PARAM) off, on a car without openpilot longitudinal control, or after any internal error, the level
 is normal, the latch is forgotten and whatever was in force is released through the same ramps.
 
@@ -41,10 +46,13 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 
 PARAM = "WeatherCaution"                  # the switch: PERSISTENT | BACKUP, BOOL, default "0"
-FORCE_PARAM = "WeatherCautionForceLevel"  # developer value: CLEAR_ON_MANAGER_START, INT; 1 wet, 2 icy, 3 slip
+FORCE_PARAM = "WeatherCautionForceLevel"  # developer value, gone when the drive ends: INT; 1 wet, 2 icy, 3 slip
 PARAMS_EVERY_FRAMES = int(PARAMS_UPDATE_PERIOD / DT_MDL)
 
-SLIP_MIN_SPEED = 25.0 * CV.MPH_TO_MS  # the slip light below this starts nothing
+SLIP_MIN_SPEED = 25.0 * CV.MPH_TO_MS  # a slip light that comes on below this starts nothing
+LAUNCH_SLOW_SPEED = 10.0 * CV.MPH_TO_MS  # pulling away: the car was at this speed or less ...
+LAUNCH_WINDOW_S = 10.0                   # ... within this long before the light came on ...
+LAUNCH_MAX_SPEED = 35.0 * CV.MPH_TO_MS   # ... and the light came on below this
 SLIP_HOLD_S = 600.0                   # the slip level lasts this long after the last such light
 LIMIT_WET = 1.2                       # m/s2
 LIMIT_ICY = 0.8                       # m/s2, the slip level too
@@ -52,7 +60,12 @@ RAMP = 0.5                            # m/s3, the limit's rate both ways
 RAMP_SLIP_DOWN = 1.0                  # m/s3, the limit's rate on the way down at the slip level
 BOOST_FADE_OUT_S = 0.5                # the boost's share goes from all to none in this time
 BOOST_FADE_IN_S = 2.0                 # and comes back in this time
-ANNOUNCE_FRAMES = 10                  # the event is raised on this many frames (0.5 s); the alert adds its own 4.5 s
+ANNOUNCE_S = 5.0                      # the announcement: its event is raised for this long in one go
+ANNOUNCE_SEEN_S = 3.0                 # one cut short after this long counts as made; cut short earlier it is made again
+ANNOUNCE_QUIET_S = 1.5                # it waits until the slip light has been off this long (the Slip Pause alerts)
+ANNOUNCE_FRAMES = int(round(ANNOUNCE_S / DT_MDL))
+ANNOUNCE_SEEN_FRAMES = int(round(ANNOUNCE_SEEN_S / DT_MDL))
+ANNOUNCE_QUIET_FRAMES = int(round(ANNOUNCE_QUIET_S / DT_MDL))
 
 RELAXED = log.LongitudinalPersonality.relaxed
 EventNameSP = custom.OnroadEventSP.EventName
@@ -89,12 +102,22 @@ def _ns(seconds: float) -> int:
   return int(round(seconds * 1e9))
 
 
-def slip_starts(lamp, v_ego) -> bool:
-  """The slip light counts at SLIP_MIN_SPEED or more. lamp: carStateSP.slipLamp, the car's 3-bit indicator value: not 0
-  while the light is lit, 0 once its message is stale (opendbc slip_pause.py). A speed that is not a number counts as
-  no speed."""
+def since(t: int, t0: int | None) -> float:
+  """Seconds from model time t0 to t (ns); inf when there is no t0."""
+  return math.inf if t0 is None else (int(t) - int(t0)) / 1e9
+
+
+def slip_starts(lamp, v_ego, since_slow: float = math.inf) -> bool:
+  """Whether a slip light that comes on at this speed counts. lamp: carStateSP.slipLamp, the car's 3-bit indicator
+  value: not 0 while the light is lit, 0 once its message is stale (opendbc slip_pause.py). since_slow: seconds since
+  the car was last at LAUNCH_SLOW_SPEED or less (inf: never). It counts at SLIP_MIN_SPEED or more, unless the car is
+  pulling away: below LAUNCH_MAX_SPEED within LAUNCH_WINDOW_S of that slow moment. A speed that is not a number counts
+  as no speed; a slow moment in the future (the clock went back) counts as none."""
   v = float(v_ego)
-  return bool(lamp) and math.isfinite(v) and v >= SLIP_MIN_SPEED
+  if not (bool(lamp) and math.isfinite(v) and v >= SLIP_MIN_SPEED):
+    return False
+  pulling_away = v < LAUNCH_MAX_SPEED and 0.0 <= since_slow <= LAUNCH_WINDOW_S
+  return not pulling_away
 
 
 def hold_left(t: int, t0: int | None) -> float:
@@ -172,6 +195,9 @@ class WeatherCaution:
     self._slip_t0: int | None = None   # model time of the last counted slip light
     self._slip_prev = False            # the previous frame had a counted light (for the count)
     self._slip_count = 0
+    self._slow_t: int | None = None    # model time the car was last at LAUNCH_SLOW_SPEED or less
+    self._lamp_prev = False            # the light was lit on the previous frame
+    self._lamp_counts = False          # the light that is lit now counted on the frame it came on
 
     self._level = Level.NORMAL
     self._reason = Reason.NONE
@@ -181,8 +207,9 @@ class WeatherCaution:
     self._fade = 1.0
 
     self._announced = Level.NORMAL     # the strictest level announced since the level was last normal
-    self._announce_left = 0            # frames the event is still to be raised on
-    self._announce_event = None
+    self._announce_level = Level.NORMAL  # the level of the announcement that is running (normal: none is)
+    self._announce_frames = 0          # frames its event has been raised on so far
+    self._quiet = ANNOUNCE_QUIET_FRAMES  # frames since the slip light was last lit, counted up to the wait
 
   # ---------------------------------------------------------------- what the planner and the telemetry read
 
@@ -264,7 +291,9 @@ class WeatherCaution:
 
   def limit(self, a, reset_state):
     """The planner's final request under the limit; steps the limit one frame. A request that is not a number is
-    returned as it is. Never raises."""
+    returned as it is. Never raises. A fault in here still leaves through the ramp: that frame's request goes out
+    under the last limit plus one step of RAMP (plain arithmetic, so the release cannot stall), never unlimited."""
+    last = self._limit
     try:
       try:
         target = LIMITS[self._level] if self._faulted is False else ACCEL_MAX
@@ -277,6 +306,12 @@ class WeatherCaution:
         return a
       except Exception:
         self._fault("limit")
+        self._limiting = False
+        self._limit = min(float(ACCEL_MAX), max(LIMIT_FLOOR, float(last)) + RAMP * self._dt)
+        value = float(a)
+        if math.isfinite(value) and value > self._limit:
+          self._limiting = True
+          return float(self._limit)
     except Exception:
       pass
     return a
@@ -313,7 +348,16 @@ class WeatherCaution:
       return
 
     t = int(sm.logMonoTime['modelV2'])
-    counted = slip_starts(sm['carStateSP'].slipLamp, sm['carState'].vEgo)
+    v_ego = float(sm['carState'].vEgo)
+    lamp = bool(sm['carStateSP'].slipLamp)
+    if math.isfinite(v_ego) and v_ego <= LAUNCH_SLOW_SPEED:
+      self._slow_t = t
+    if not lamp:
+      self._lamp_counts = False
+    elif not self._lamp_prev:
+      self._lamp_counts = slip_starts(lamp, v_ego, since(t, self._slow_t))   # decided once, as the light comes on
+    self._lamp_prev = lamp
+    counted = lamp and self._lamp_counts
     if counted:
       self._slip_t0 = t
       if not self._slip_prev:
@@ -325,22 +369,36 @@ class WeatherCaution:
     self._time_left = left
     self._level, self._reason = resolve(left > 0.0, self._forced)
     self._fade = next_fade(self._fade, self._level != Level.NORMAL, self._dt)
-    self._announce(bool(sm['selfdriveState'].enabled))
+    self._announce(bool(sm['selfdriveState'].enabled), lamp)
 
-  def _announce(self, engaged: bool) -> None:
-    """One announcement per level that starts or gets stricter, made while openpilot controls the speed (a level that
-    started before that waits for the engagement). A level that eases, or one that returns after it was announced and
-    never went back to normal, is not announced again."""
+  def _announce(self, engaged: bool, lamp: bool) -> None:
+    """One announcement per level that starts or gets stricter: its event raised for ANNOUNCE_S in one go (the alert is
+    up for as long as the event is). It is made while openpilot controls the speed and the slip light has been off for
+    ANNOUNCE_QUIET_S: a level that started before that waits, so the alert is not spent underneath the Slip Pause
+    alerts that the same light raises, and a slip that also cancelled cruise is announced at the next engagement.
+    One cut short (a disengagement, a new light) after ANNOUNCE_SEEN_S counts as made; cut short earlier it starts
+    again in full. A level that eases, or one that returns after it was announced and never went back to normal, is
+    not announced again."""
     level = self._level
+    self._quiet = 0 if lamp else min(self._quiet + 1, ANNOUNCE_QUIET_FRAMES)
     if level < self._announced:
       self._announced = level
-    if level > self._announced and engaged:
+    wanted = level > self._announced and engaged and self._quiet >= ANNOUNCE_QUIET_FRAMES
+    if self._announce_frames > 0 and (not wanted or level != self._announce_level):
+      if self._announce_frames >= ANNOUNCE_SEEN_FRAMES:
+        self._announced = min(level, max(self._announced, self._announce_level))
+        wanted = wanted and level > self._announced
+      self._announce_level, self._announce_frames = Level.NORMAL, 0
+    if not wanted:
+      return
+    self._announce_level = level
+    self._announce_frames += 1
+    event = ANNOUNCE[level]
+    if self.events_sp is not None and not self.events_sp.has(event):
+      self.events_sp.add(event)
+    if self._announce_frames >= ANNOUNCE_FRAMES:
       self._announced = level
-      self._announce_event, self._announce_left = ANNOUNCE[level], ANNOUNCE_FRAMES
-    if self._announce_left > 0:
-      self._announce_left -= 1
-      if level != Level.NORMAL and self.events_sp is not None and not self.events_sp.has(self._announce_event):
-        self.events_sp.add(self._announce_event)
+      self._announce_level, self._announce_frames = Level.NORMAL, 0
 
   def _read_settings(self) -> None:
     if self.params is None:
@@ -352,15 +410,18 @@ class WeatherCaution:
     """Switch off or not this car's feature: no level, the latch forgotten, the boost on its way back."""
     self._slip_t0 = None
     self._slip_prev = False
+    self._slow_t = None
+    self._lamp_prev = self._lamp_counts = False
     self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
     self._fade = next_fade(self._fade, False, self._dt)
-    self._announced, self._announce_left = Level.NORMAL, 0
+    self._announced = self._announce_level = Level.NORMAL
+    self._announce_frames, self._quiet = 0, ANNOUNCE_QUIET_FRAMES
 
   def _release(self) -> None:
     """After a fault: nothing is decided any more. The boost comes back over BOOST_FADE_IN_S; limit() lets the limit
     go up at RAMP."""
     self._level, self._reason, self._time_left = Level.NORMAL, Reason.NONE, 0.0
-    self._announce_left = 0
+    self._announce_level, self._announce_frames = Level.NORMAL, 0
     self._fade = min(1.0, max(0.0, float(self._fade)) + self._dt / BOOST_FADE_IN_S)
 
   def _fault(self, where: str) -> None:

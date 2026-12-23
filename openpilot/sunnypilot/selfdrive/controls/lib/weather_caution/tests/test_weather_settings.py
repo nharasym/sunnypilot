@@ -23,6 +23,7 @@ SUNNYLINK = os.path.join(OPENPILOT, "sunnypilot", "sunnylink")
 VEHICLE_YAML = os.path.join(SUNNYLINK, "settings_ui_src", "pages", "vehicle.yaml")
 SETTINGS_JSON = os.path.join(SUNNYLINK, "settings_ui.json")
 MICI_SETTINGS = os.path.join(OPENPILOT, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "settings.py")
+MANAGER = os.path.join(OPENPILOT, "system", "manager", "manager.py")
 KEY = "WeatherCaution"
 FORCE_KEY = "WeatherCautionForceLevel"
 MPH = 0.44704
@@ -58,8 +59,17 @@ class TestParamsKeys(unittest.TestCase):
     self.assertIsNotNone(m, "WeatherCautionForceLevel missing from params_keys.h")
     flags, typ, default = m.group(1), m.group(2), m.group(3)
     self.assertEqual((typ, default), ("INT", "0"))
-    self.assertEqual(flags.strip(), "CLEAR_ON_MANAGER_START")   # not kept, not backed up
+    # not kept, not backed up; gone when the drive ends and at every boot
+    self.assertEqual({f.strip() for f in flags.split("|")}, {"CLEAR_ON_MANAGER_START", "CLEAR_ON_OFFROAD_TRANSITION"})
     self.assertEqual(self.text.count('{"' + FORCE_KEY + '",'), 1)
+
+  def test_the_manager_clears_such_values_when_the_drive_ends_and_when_it_starts(self):
+    # the manager runs from boot to shutdown, so "cleared at manager start" alone would outlast a drive
+    manager = _read(MANAGER)
+    self.assertIn("    elif not started and started_prev:\n      params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)\n", manager)
+    init = manager[manager.index("def manager_init()"):manager.index("# device boot mode")]
+    self.assertIn("params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)", init)
+    self.assertIn("params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)", init)
 
   def test_the_developer_value_is_in_no_settings_page(self):
     for root, _, files in os.walk(SUNNYLINK):

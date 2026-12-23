@@ -323,13 +323,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // while driving, so it takes effect at once; default ON
     {"SlipPause", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(weather-caution): the planner's caution level (sunnypilot/selfdrive/controls/lib/weather_caution): after the car's
-    // slip indicator at 25 mph or more, 10 minutes at the Relaxed gap (locked) with an acceleration limit, no boost and no
-    // passing acceleration. Read every 3 s by the planner, no restart; sunnylink Vehicle page; default OFF
+    // slip indicator comes on at 25 mph or more, 10 minutes at the Relaxed gap (locked) with an acceleration limit, no boost
+    // and no passing acceleration. Read every 3 s by the planner, no restart; sunnylink Vehicle page; default OFF
     {"WeatherCaution", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(weather-caution): developer value, in no settings page and never written by tooling: 1 wet, 2 icy, 3 slip forces
-    // that level while WeatherCaution is on, to check the lock, the bars and the limit on a dry road. Cleared at every manager
-    // start, so it lasts one drive
-    {"WeatherCautionForceLevel", {CLEAR_ON_MANAGER_START, INT, "0"}},
+    // that level while WeatherCaution is on, to check the lock, the bars and the limit on a dry road. Cleared when the drive
+    // ends (the manager's offroad edge) and at every manager start, so it lasts one drive at most
+    {"WeatherCautionForceLevel", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, INT, "0"}},
     // HL-FEAT(blendful-readout): the comma four's Blendful number box (removed by sunnypilot #2172); display only; default ON
     {"BlendfulReadout", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(video-toggle): the HD road + wide-road files (fcamera.hevc, ecamera.hevc) behind one switch, read once by loggerd at its

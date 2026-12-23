@@ -129,7 +129,7 @@ class TestFill(unittest.TestCase):
 
   def test_a_fault_during_a_slip_reads_normal(self):
     self.rig.slip()
-    with patch.object(W, "cloudlog"), patch.object(W, "slip_starts", side_effect=RuntimeError("boom")):
+    with patch.object(W, "cloudlog"), patch.object(W, "hold_left", side_effect=RuntimeError("boom")):
       self.rig.step()
     d = filled(self.rig.wc)
     self.assertEqual((d['level'], d['reason'], d['gapLocked'], d['timeLeft'], d['fault']), ('normal', 'none', False, 0.0, True))
