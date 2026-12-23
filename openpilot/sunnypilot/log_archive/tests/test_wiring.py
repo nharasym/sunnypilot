@@ -567,11 +567,20 @@ class TestHomePill(unittest.TestCase):
     hook = _method(_class(_tree(HOME_PY), "MiciHomeLayoutSP"), "_set_chestnut_visibility")
     src = _src(hook)
     self.assertIn("text, kind = self._pill_tracker.update(ui_state.log_archive_state, time.time())", src)
-    self.assertIn("self._archive_pill.set_state(text, kind)", src)
-    # the short form only when the bar would pass its limit, and with the same colour
-    self.assertIn("if text and self._status_bar_right() > self._status_bar_limit():", src)
-    self.assertIn("self._archive_pill.set_state(pill_short(text), kind)", src)
-    self.assertLess(src.index("self._archive_pill.set_state(text, kind)"), src.index("self._status_bar_right()"))
+    self.assertIn("self._fit_archive_pill(text, kind)", src)
+
+  def test_the_pill_keeps_its_words_as_long_as_any_type_size_fits(self):
+    # HL-FEAT(home-tunnel): the full text at every size before the count alone, always with the same colour, and nothing at
+    # all rather than a pill under the alerts pill
+    fit = _src(_method(_class(_tree(HOME_PY), "MiciHomeLayoutSP"), "_fit_archive_pill"))
+    self.assertIn("for candidate in dict.fromkeys((text, pill_short(text))):", fit)
+    self.assertIn("for size in PILL_FONTS:", fit)
+    self.assertLess(fit.index("for candidate in"), fit.index("for size in"))
+    self.assertIn("self._archive_pill.set_state(candidate, kind, size)", fit)
+    fits = "if not candidate or self._status_bar_right() <= self._status_bar_limit():"
+    self.assertIn(fits, fit)
+    self.assertEqual(fit[fit.index(fits) + len(fits):].split()[0], "return")
+    self.assertTrue(fit.rstrip().endswith("self._archive_pill.set_state(None)"))
 
   def test_the_bar_limit_makes_room_for_the_alerts_pill_only_when_it_is_drawn(self):
     cls = _class(_tree(HOME_PY), "MiciHomeLayoutSP")

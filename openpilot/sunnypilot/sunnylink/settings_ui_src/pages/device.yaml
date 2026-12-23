@@ -120,3 +120,14 @@ sections:
   - key: LanguageSetting
     widget: info
     title: Language
+# HL-FEAT(home-tunnel): the switch only; the tunnel files and the trusted Wi-Fi names are set on the device
+- id: home_tunnel
+  title: Home tunnel
+  description: Send the device's internet traffic through your home gateway
+  items:
+  - key: HomeTunnel
+    widget: toggle
+    title: Home Tunnel
+    description: All of the device's internet traffic goes through your home gateway whenever it is not on a trusted Wi-Fi
+      network. If the tunnel cannot connect there is no internet until it can, and this page cannot reach the device then,
+      so the switch is also on the device under Settings > Device. Needs the tunnel files on the device. Default off.

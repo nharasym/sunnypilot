@@ -9,12 +9,14 @@ import time  # HL-FEAT(log-archive): the archive pill compares the daemon's wall
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.layouts.home import HOME_PADDING, MiciHomeLayout
+from openpilot.selfdrive.ui.mici.layouts.home import HOME_PADDING, MiciHomeLayout, NetworkIcon
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import HOME_BADGE_STYLE, HOME_BADGE_TEXT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.hihy_release import get_hihy_release  # HL-FEAT(release-stamp)
+from openpilot.sunnypilot.home_tunnel import status_text as tunnel_text  # HL-FEAT(home-tunnel)
+from openpilot.sunnypilot.home_tunnel.home_pill_mici import TunnelPill  # HL-FEAT(home-tunnel)
 from openpilot.sunnypilot.log_archive.overlay_mici import ArchivePill  # HL-FEAT(log-archive)
-from openpilot.sunnypilot.log_archive.status_text import PillTracker, pill_short  # HL-FEAT(log-archive)
+from openpilot.sunnypilot.log_archive.status_text import PILL_FONTS, PillTracker, pill_short  # HL-FEAT(log-archive)
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -28,6 +30,9 @@ _PILL_FONT = 26
 _PILL_PAD_X = 10
 _PILL_ROUNDNESS = 0.4
 _BANG_GAP = 6
+# HL-FEAT(home-tunnel): the gap between the status bar's items while the tunnel pill is in it. Upstream's 18 would not
+# leave room for "406 to archive" beside it
+_BAR_GAP_WITH_TUNNEL = 10
 
 
 class EgpuBadge(Widget):
@@ -91,6 +96,11 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     self._pill_tracker = PillTracker()
     children.remove(self._archive_pill)
     children.insert(children.index(self._egpu_badge) + 1, self._archive_pill)
+    # HL-FEAT(home-tunnel): the tunnel pill right after the network icon it belongs with, there whenever the switch is on
+    self._tunnel_pill = self._status_bar_layout._child(TunnelPill())
+    children.remove(self._tunnel_pill)
+    children.insert(next(i for i, w in enumerate(children) if isinstance(w, NetworkIcon)) + 1, self._tunnel_pill)
+    self._bar_gap = self._status_bar_layout._spacing   # upstream's own gap, used whenever the tunnel pill is not shown
 
   def _get_version_text(self) -> tuple[str, str, str, str] | None:
     # HL-FEAT(release-stamp): "2026.003.000 r23" -- the fork's generation after the version.
@@ -108,10 +118,22 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     usb_unknown = ui_state.usb_unknown
     self._usb_icon.set_visible(ui_state.usb_connected and usb_unknown)
     self._egpu_badge.set_state(None if usb_unknown else ui_state.chestnut_state.value)
+    # HL-FEAT(home-tunnel): before the archive pill is fitted below, which counts every pill and gap in the bar
+    tunnel = tunnel_text.home_pill(ui_state.home_tunnel_state, time.monotonic())
+    self._tunnel_pill.set_kind(tunnel)
+    self._status_bar_layout._spacing = _BAR_GAP_WITH_TUNNEL if tunnel is not None else self._bar_gap
     text, kind = self._pill_tracker.update(ui_state.log_archive_state, time.time())  # noqa: TID251  HL-FEAT(log-archive): wall clock, as the daemon's ts
-    self._archive_pill.set_state(text, kind)
-    if text and self._status_bar_right() > self._status_bar_limit():
-      self._archive_pill.set_state(pill_short(text), kind)   # the count alone when the bar would run under the alerts pill
+    self._fit_archive_pill(text, kind)
+
+  def _fit_archive_pill(self, text: str | None, kind: str | None) -> None:
+    """The words at the largest type that fits the bar; only then the count alone; nothing rather than run under the
+    alerts pill."""
+    for candidate in dict.fromkeys((text, pill_short(text))):
+      for size in PILL_FONTS:
+        self._archive_pill.set_state(candidate, kind, size)
+        if not candidate or self._status_bar_right() <= self._status_bar_limit():
+          return
+    self._archive_pill.set_state(None)
 
   def _status_bar_right(self) -> float:
     # HL-FEAT(log-archive): where the status bar ends, from the widths its layout is about to read (upstream sets these two

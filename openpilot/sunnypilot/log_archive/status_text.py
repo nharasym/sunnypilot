@@ -327,6 +327,11 @@ def pill_text(state, now: float) -> str | None:
   return pill_view(state, now)[0]
 
 
+# HL-FEAT(home-tunnel): the home pill's type sizes, largest first. A fuller status bar (the tunnel pill beside it) keeps the
+# words ("406 to archive", owner's call) and steps the type down until they fit; only then the count alone (pill_short).
+PILL_FONTS = (26, 24, 22, 20)
+
+
 def pill_short(text: str | None) -> str | None:
   """the pill's short form for a crowded status bar: the count alone ('406', '3/14'), 'failed', 'archived'"""
   if not text:

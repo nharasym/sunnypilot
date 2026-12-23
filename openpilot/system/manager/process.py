@@ -14,6 +14,7 @@ from opendbc.car.structs import car
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.home_tunnel import rules as home_tunnel_rules  # HL-FEAT(home-tunnel): pure, imports nothing of ours
 
 
 def launcher(proc: str, name: str) -> None:
@@ -217,6 +218,9 @@ class DaemonProcess(ManagerProcess):
     pass
 
 
+_respawned_at: dict[str, float] = {}   # HL-FEAT(home-tunnel): name -> monotonic time of the last parked restart
+
+
 def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Params, CP: car.CarParams,
                    not_run: list[str] | None=None) -> list[ManagerProcess]:
   if not_run is None:
@@ -230,6 +234,11 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
       p.stop(block=False)
 
   for p in running:
+    # HL-FEAT(home-tunnel): a process that runs while parked and died there is cleared, so start() starts it again
+    dead = p.proc is not None and p.proc.exitcode is not None
+    if home_tunnel_rules.respawn_parked(p.name, started, dead, time.monotonic() - _respawned_at.get(p.name, -1e9)):
+      _respawned_at[p.name] = time.monotonic()
+      p.stop(block=False)
     p.start()
 
   return running

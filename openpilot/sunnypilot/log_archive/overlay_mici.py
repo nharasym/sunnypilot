@@ -25,7 +25,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_rail import _BADGE_RESERVE, _COLOR_FAULT, _COLOR_READY, _STRIP_X0
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.log_archive.rules import Phase
-from openpilot.sunnypilot.log_archive.status_text import BANNER_SUPPRESS_S, PILL_DONE, PILL_FAILED, StripTracker
+from openpilot.sunnypilot.log_archive.status_text import BANNER_SUPPRESS_S, PILL_DONE, PILL_FAILED, PILL_FONTS, StripTracker
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -46,7 +46,7 @@ _COLOR_TEXT = rl.Color(255, 255, 255, 255)
 
 # home status bar pill, the eGPU pill's geometry (home.py)
 _HOME_PILL_H = 40
-_HOME_PILL_FONT = 26
+_HOME_PILL_FONT = PILL_FONTS[0]   # home.py hands a smaller one of PILL_FONTS to a crowded bar
 _HOME_PILL_PAD_X = 10
 _HOME_PILL_BG = rl.Color(255, 255, 255, 38)
 _HOME_PILL_FAILED = rl.Color(255, 66, 66, 255)   # the red of the hot eGPU temps (hud_renderer._TEMP_COLORS)
@@ -147,14 +147,15 @@ class ArchivePill(Widget):
     self._text: str | None = None
     self._text_w = 0.0
     self._kind: str | None = None
+    self._size = _HOME_PILL_FONT
     self.set_enabled(False)
     self.set_state(None)
 
-  def set_state(self, text: str | None, kind: str | None = None) -> None:
+  def set_state(self, text: str | None, kind: str | None = None, size: int = _HOME_PILL_FONT) -> None:
     self._kind = kind
-    if text != self._text:
-      self._text = text
-      self._text_w = measure_text_cached(self._font, text, _HOME_PILL_FONT).x if text else 0.0
+    if text != self._text or size != self._size:
+      self._text, self._size = text, size
+      self._text_w = measure_text_cached(self._font, text, size).x if text else 0.0
     self.set_visible(bool(text))
     w = self._text_w + 2 * _HOME_PILL_PAD_X if text else 0.0
     if w != self._rect.width or self._rect.height != _HOME_PILL_H:
@@ -166,4 +167,4 @@ class ArchivePill(Widget):
     x, y = self._rect.x, self._rect.y
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, self._rect.width, _HOME_PILL_H), 0.4, 8, _HOME_PILL_BG)
     color = {PILL_DONE: _COLOR_READY, PILL_FAILED: _HOME_PILL_FAILED}.get(self._kind, _COLOR_TEXT)
-    rl.draw_text_ex(self._font, self._text, rl.Vector2(x + _HOME_PILL_PAD_X, y + (_HOME_PILL_H - _HOME_PILL_FONT) / 2), _HOME_PILL_FONT, 0, color)
+    rl.draw_text_ex(self._font, self._text, rl.Vector2(x + _HOME_PILL_PAD_X, y + (_HOME_PILL_H - self._size) / 2), self._size, 0, color)

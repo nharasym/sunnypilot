@@ -126,7 +126,8 @@ class TTYPigeon:
       time.sleep(0.001)
 
 def send_time(pigeon: TTYPigeon) -> None:
-  if not system_time_valid():
+  # HL-FEAT(home-tunnel): while the clock is only the tunnel manager's saved time, it is not a hint worth giving
+  if not system_time_valid() or Params().get_bool("HomeTunnelClockGuess"):
     return
 
   cloudlog.warning("Sending current time to ublox")
@@ -292,13 +293,21 @@ def run_receiving(duration: int = 0):
   assist_messages = None
 
   def download_assistnow() -> None:
-    nonlocal assist_messages
+    nonlocal assist_messages, assist_attempted
     sm = messaging.SubMaster(['deviceState'])
-    while assist_messages is None:
+    # HL-FEAT(home-tunnel): with the tunnel switch on this process also runs while parked, across drives. Stock fetched once
+    # per run, which was once per drive: so fetch again at each drive start, or a long park leaves the data stale
+    wanted, was_started = True, True
+    while True:
       sm.update(1000)
-      if system_time_valid() and sm['deviceState'].networkType != log.DeviceState.NetworkType.none:
+      started = sm['deviceState'].started
+      wanted = wanted or (started and not was_started)
+      was_started = started
+      if wanted and system_time_valid() and sm['deviceState'].networkType != log.DeviceState.NetworkType.none:
         try:
           assist_messages = get_assistnow_messages()
+          assist_attempted = False   # the main loop sends the new set once
+          wanted = False
         except Exception:
           cloudlog.warning("failed to get AssistNow messages")
       time.sleep(10.)

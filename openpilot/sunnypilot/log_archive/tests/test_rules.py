@@ -608,6 +608,11 @@ class TestStatusText(unittest.TestCase):
     self.assertEqual(self._pill("waiting", 0, reason=Reason.NOTHING_PENDING, last=failed), ("archived", status_text.PILL_DONE))
     self.assertEqual(self._pill("waiting", 0, reason=Reason.DRIVING, last=failed), ("archived", status_text.PILL_DONE))
 
+  def test_pill_type_sizes_step_down_from_the_normal_one(self):
+    self.assertEqual(status_text.PILL_FONTS[0], 26)
+    self.assertEqual(list(status_text.PILL_FONTS), sorted(status_text.PILL_FONTS, reverse=True))
+    self.assertGreaterEqual(status_text.PILL_FONTS[-1], 20)   # still readable in a 40 px pill
+
   def test_pill_short_form(self):
     self.assertEqual(status_text.pill_short("406 to archive"), "406")
     self.assertEqual(status_text.pill_short("archive 170/576"), "170/576")

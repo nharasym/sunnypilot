@@ -346,12 +346,14 @@ class TestWiring(unittest.TestCase):
   def test_no_cpu_line(self):
     self.assertNotIn("cpuTempC", self.hud)
 
-  def test_the_line_is_drawn_at_full_strength(self):
-    # r90: a fading badge never has a line (test_a_fading_badge_never_has_a_line), so the line needs no opacity of its own
-    self.assertIn("self._draw_temps(rect, view.line)", self._method("_draw_model_source"))
+  def test_the_line_never_takes_the_egpus_own_fade(self):
+    # r90: a fading badge never has a line (test_a_fading_badge_never_has_a_line), so the eGPU's own alpha never reaches the
+    # line. HL-FEAT(status-drum): the line does slide and fade with the drum's turn (dx, k), like the badge above it
+    self.assertIn("self._draw_temps(rect, view.line, dx, k)", self._method("_draw_egpu_item"))
     temps = self._method("_draw_temps")
-    self.assertIn("def _draw_temps(self, rect: rl.Rectangle, line: str | None) -> None:", temps)
+    self.assertIn("def _draw_temps(self, rect: rl.Rectangle, line: str | None, dx: float = 0.0, k: float = 1.0) -> None:", temps)
     self.assertNotIn("alpha", temps)
+    self.assertNotIn("view", temps)
 
   def test_one_reset_per_start_covers_both_minutes(self):
     self.assertEqual(1, self.hud.count("self._egpu.reset()"))
