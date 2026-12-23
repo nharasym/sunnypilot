@@ -56,7 +56,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     LongitudinalPlannerSP.update(self, sm)
 
     v_ego = sm['carState'].vEgo
-    personality = sm['selfdriveState'].personality
+    personality = self.weather_caution.personality(sm['selfdriveState'].personality)  # HL-FEAT(weather-caution): Relaxed while the gap is locked
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
     a_cruise_min = A_CRUISE_MIN
@@ -120,11 +120,14 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    # HL-FEAT(weather-caution): what the boost adds is faded out while a caution level is in force (first argument: the request before the boost)
+    output_a_target_e2e = self.weather_caution.fade_boost(output_a_target_e2e,  # HL-FEAT(weather-caution)
+                                                          self.accel_boost.update(sm, output_a_target_e2e, curve_offset))  # HL-FEAT(weather-caution)
     # HL-FEAT(pass-accel): on a left signal behind a car in the lane the solver's and the model's requests are each replaced by the
     # HL-FEAT(pass-accel): Toyota-shaped pass request when it is higher (update() decides, the lifts only apply it); the min() below still limits it
     self.pass_accel.update(sm, v_cruise, prev_output_a_target, reset_state, self.fcw, output_a_target_mpc, output_a_target_e2e,  # HL-FEAT(pass-accel)
-                           curve_offset, self.mpc, self.v_desired_filter.x)  # HL-FEAT(pass-accel)
+                           curve_offset, self.mpc, self.v_desired_filter.x,  # HL-FEAT(pass-accel)
+                           self.weather_caution.pass_blocked)  # HL-FEAT(weather-caution): no pass starts, a running one ends softly
     output_a_target_mpc = self.pass_accel.lift_lead(output_a_target_mpc)  # HL-FEAT(pass-accel)
     output_a_target_e2e = self.pass_accel.lift_model(output_a_target_e2e)  # HL-FEAT(pass-accel)
 
@@ -137,7 +140,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    # HL-FEAT(weather-caution): the final request under the caution level's acceleration limit (never below 0.8 m/s2, so it cannot brake)
+    self.output_a_target = self.weather_caution.limit(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX), reset_state)  # HL-FEAT(weather-caution)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

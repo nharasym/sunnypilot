@@ -211,6 +211,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   stopAssist @8 :StopAssist;  # HL-FEAT(stop-assist)
   stopSign @9 :StopSign;  # HL-FEAT(stop-sign)
   passAccel @10 :PassAccel;  # HL-FEAT(pass-accel)
+  weatherCaution @11 :WeatherCaution;  # HL-FEAT(weather-caution)
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -495,6 +496,42 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       followCap @28;
       clearCap @29;
       modelConditions @30;
+      weatherCaution @31;         # HL-FEAT(weather-caution): a caution level came into force (soft)
+    }
+  }
+
+  # HL-FEAT(weather-caution): fork-owned telemetry of openpilot/sunnypilot/selfdrive/controls/lib/weather_caution (the
+  # planner's caution level: Relaxed gap, an acceleration limit, no boost, no passing acceleration), written every planner
+  # frame (also while off). gapLocked is what the dash bars, the gap button and the screen go by: a message older than
+  # 0.5 s counts as not locked. Append fields only; never renumber.
+  struct WeatherCaution {
+    level @0 :Level;              # the level in force
+    reason @1 :Reason;            # why (picks the label and the icon)
+    gapLocked @2 :Bool;           # the planner follows at Relaxed whatever the saved setting is
+    accelLimit @3 :Float32;       # m/s2, the limit on the planner's request this frame (2.0 = none); moves at its ramp
+    limiting @4 :Bool;            # the limit lowered the request on this frame
+    timeLeft @5 :Float32;         # s left of the slip level (0 when it is not running)
+    slipCount @6 :UInt16;         # slip lights at or above the speed line that started the slip time, this drive
+    boostFade @7 :Float32;        # share of what Acceleration Boost adds that is let through (1 = all)
+    switchOn @8 :Bool;            # the WeatherCaution setting, on a car with openpilot longitudinal control
+    fault @9 :Bool;               # an exception: off for the life of the planner process
+
+    enum Level {
+      normal @0;
+      wet @1;
+      icy @2;
+      slip @3;
+    }
+
+    enum Reason {
+      none @0;
+      rain @1;
+      heavyRain @2;
+      snow @3;
+      freezingRain @4;
+      fog @5;
+      slip @6;
+      forced @7;                  # the developer value WeatherCautionForceLevel
     }
   }
 }

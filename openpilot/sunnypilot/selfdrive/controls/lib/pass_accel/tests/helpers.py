@@ -185,7 +185,8 @@ class Rig:
     self.mpc.v_solution[:] = v_state + self.plan_accel * np.asarray(C.MPC_T_IDXS)
     if self.mpc_edit is not None:
       self.mpc_edit(self.mpc)
-    self.pa.update(sm, v_target, self.prev_out, self.reset_state, self.fcw, a_mpc, a_e2e, self.curve_offset, self.mpc, v_state)
+    self.pa.update(sm, v_target, self.prev_out, self.reset_state, self.fcw, a_mpc, a_e2e, self.curve_offset, self.mpc, v_state,
+                   getattr(self, 'hold_off', False))   # HL-FEAT(weather-caution): a test sets rig.hold_off
     out_mpc = self.pa.lift_lead(a_mpc)
     out_e2e = self.pa.lift_model(a_e2e)
     rec = {'state': self.pa.state, 'end': self.pa.end_reason, 'a_pass': self.pa.a_pass, 'in_mpc': a_mpc, 'in_e2e': a_e2e,

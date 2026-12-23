@@ -30,6 +30,7 @@ from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, KalmanParams, T
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.pass_accel.tests.helpers import FakeParams
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import FakeParams as StopAssistParams
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import FakeParams as WeatherParams
 
 MPH = 0.44704
 DT = 0.05
@@ -72,6 +73,26 @@ class NoPass:
     pass
 
 
+class NoCaution:
+  """HL-FEAT(weather-caution): the planner's five calls doing nothing: the planner as it was before that feature."""
+  pass_blocked = False
+
+  def update(self, sm):
+    pass
+
+  def personality(self, personality):
+    return personality
+
+  def fade_boost(self, before, after):
+    return after
+
+  def limit(self, a, reset_state):
+    return a
+
+  def fill(self, plan_sp):
+    pass
+
+
 class FakeSM(dict):
   def __init__(self, t_ns: int):
     super().__init__()
@@ -105,6 +126,10 @@ class FakePM:
     with log.Event.from_bytes(self.sent['longitudinalPlanSP']) as ev:
       return ev.longitudinalPlanSP.passAccel.to_dict()
 
+  def weather_caution(self) -> dict:
+    with log.Event.from_bytes(self.sent['longitudinalPlanSP']) as ev:
+      return ev.longitudinalPlanSP.weatherCaution.to_dict()
+
   def published(self) -> tuple:
     """What a planner without the feature publishes identically (PUBLISHED[:5]): longitudinalPlanSP without passAccel
     and its valid flag, longitudinalPlan without its two wall-clock fields and its valid flag, the plan's source. The
@@ -114,6 +139,7 @@ class FakePM:
     with log.Event.from_bytes(self.sent['longitudinalPlan']) as ev:
       plan, plan_valid = ev.longitudinalPlan.to_dict(), bool(ev.valid)
     sp.pop('passAccel', None)
+    sp.pop('weatherCaution', None)   # HL-FEAT(weather-caution): compared by its own tests
     for k in ('processingDelay', 'solverExecutionTime'):
       plan.pop(k, None)
     return repr(sorted(sp.items())), sp_valid, repr(sorted(plan.items())), plan_valid, str(plan['longitudinalPlanSource'])
@@ -168,6 +194,12 @@ class Scenario:
   lead_y: tuple | None = None   # (t, yRel): from t the radar reports the lead this far to the side
   blind_spot: tuple | None = None  # (t_from, t_to): carState.leftBlindspot (rightBlindspot on a right signal)
   record: bool = False          # also keep, per frame, what must be identical without the feature: run()['published']
+  # HL-FEAT(weather-caution): the caution level's inputs (sunnypilot/selfdrive/controls/lib/weather_caution)
+  weather: bool = False         # the WeatherCaution switch
+  weather_hooks: bool = True    # False: the planner's weather_caution is a do-nothing object (the planner before that feature)
+  slip: tuple | None = None     # (t_from, t_to): carStateSP.slipLamp is not 0 (the light is lit)
+  forced: int | None = None     # the developer value WeatherCautionForceLevel
+  model_a: float | None = None  # the model's own request as a constant, instead of the logged medians after a signal
 
 
 def _build_planner(sc: Scenario, v0: float):
@@ -181,6 +213,10 @@ def _build_planner(sc: Scenario, v0: float):
     planner.pass_accel.params = FakeParams(sc.on)
   else:
     planner.pass_accel = NoPass()
+  if sc.weather_hooks:  # HL-FEAT(weather-caution): never the real params
+    planner.weather_caution.params = WeatherParams(on=sc.weather, forced=sc.forced)
+  else:
+    planner.weather_caution = NoCaution()
   return planner
 
 
@@ -266,6 +302,8 @@ def _run(sc: Scenario) -> dict:
     md.velocity.x = [float(v_ego)] * len(T_IDXS)
     md.orientationRate.z = [1e-4] * len(T_IDXS)
     md.action.desiredAcceleration = model_request(t - sc.sig_on) if signal or t >= sc.sig_off else model_request(0.0)
+    if sc.model_a is not None:
+      md.action.desiredAcceleration = float(sc.model_a)
     md.action.shouldStop = False
     md.timestampEof = t_ns - 55_000_000
     md.meta.disengagePredictions.brakePressProbs = [0.05] * 6
@@ -288,6 +326,9 @@ def _run(sc: Scenario) -> dict:
     ctl.longControlState = 'pid'
     sm['radarState'], sm['modelV2'], sm['carState'], sm['carControl'] = rs, md, cs, cc
     sm['selfdriveState'], sm['controlsState'] = ss, ctl
+    cs_sp = messaging.new_message('carStateSP').carStateSP
+    cs_sp.slipLamp = 1 if sc.slip is not None and sc.slip[0] <= t < sc.slip[1] else 0   # the 3-bit indicator value: not 0 = lit
+    sm['carStateSP'] = cs_sp
     for s in SERVICES:
       if s not in sm:
         sm[s] = getattr(messaging.new_message(s), s)
@@ -296,6 +337,7 @@ def _run(sc: Scenario) -> dict:
     planner.publish(sm, pm)
     cmd = float(planner.output_a_target)
     pa = pm.pass_accel()
+    wc = pm.weather_caution() if sc.weather_hooks else NO_WEATHER
     if sc.record:
       mpc = planner.mpc
       published.append(pm.published() + (np.asarray(mpc.x0, dtype=np.float64).tobytes(), np.asarray(mpc.a_prev, dtype=np.float64).tobytes()))
@@ -312,7 +354,8 @@ def _run(sc: Scenario) -> dict:
     rows.append((t, x_ego, v_ego, cmd, a_act, d_near, v_near, _STATE[pa['state']],
                  pa['aPass'], float(pa['leadLift']), float(pa['modelLift']), float(planner.a_cruise), float(planner.fcw),
                  pa['solverRequest'], pa['modelRequestBoost'], float(planner.output_should_stop), pa['startBlock'],
-                 pa['timeGap'], pa['planMinAccel'], float(pa['shadow'])))
+                 pa['timeGap'], pa['planMinAccel'], float(pa['shadow']),
+                 _LEVEL[wc['level']], float(wc['gapLocked']), wc['accelLimit'], float(wc['limiting']), wc['boostFade'], wc['timeLeft']))
 
     cmd_q.append(cmd)
     a_act = cmd_q[0]
@@ -334,8 +377,11 @@ def _run(sc: Scenario) -> dict:
 
 
 _STATE = {'off': 0, 'follow': 1, 'clear': 2, 'ending': 3, 'fault': 4}
+_LEVEL = {'normal': 0, 'wet': 1, 'icy': 2, 'slip': 3}
+NO_WEATHER = {'level': 'normal', 'gapLocked': False, 'accelLimit': 2.0, 'limiting': False, 'boostFade': 1.0, 'timeLeft': 0.0}
 COLUMNS = ('t', 'x', 'v', 'cmd', 'a', 'd', 'v_lead', 'state', 'a_pass', 'lead_lift', 'model_lift', 'a_cruise', 'fcw',
-           'solver', 'model', 'should_stop', 'start_block', 'time_gap', 'plan_min', 'shadow')
+           'solver', 'model', 'should_stop', 'start_block', 'time_gap', 'plan_min', 'shadow',
+           'level', 'gap_locked', 'accel_limit', 'limiting', 'boost_fade', 'slip_left')
 # one frame of run()['published']: the solver's x0 and a_prev are its state carried into the next cycle, as bytes
 PUBLISHED = ('longitudinalPlanSP without passAccel', 'longitudinalPlanSP valid', 'longitudinalPlan', 'longitudinalPlan valid',
              'plan source', 'solver x0', 'solver a_prev')

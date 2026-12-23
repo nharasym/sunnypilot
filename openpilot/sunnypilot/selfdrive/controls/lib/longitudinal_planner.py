@@ -23,6 +23,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolve
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import StopAssist  # HL-FEAT(stop-assist)
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import StopSign  # HL-FEAT(stop-sign)
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import WeatherCaution  # HL-FEAT(weather-caution)
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -64,6 +65,7 @@ class LongitudinalPlannerSP:
     self.stop_assist = StopAssist(CP, self.events_sp)  # HL-FEAT(stop-assist)
     self.stop_sign = StopSign(CP, self.events_sp)  # HL-FEAT(stop-sign)
     self.pass_accel = PassAccel(CP)  # HL-FEAT(pass-accel)
+    self.weather_caution = WeatherCaution(CP)  # HL-FEAT(weather-caution)
     self.resolver = SpeedLimitResolver()
     self.scc = SmartCruiseControl()
     self.resolver = SpeedLimitResolver()
@@ -155,6 +157,7 @@ class LongitudinalPlannerSP:
 
     self.events_sp.clear()
     self.e2e_alerts_helper.update(sm, self.events_sp)
+    self.weather_caution.update(sm)  # HL-FEAT(weather-caution): decides this frame's level before the planner reads the gap
 
   def publish_longitudinal_plan_sp(self, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:
     plan_sp_send = messaging.new_message('longitudinalPlanSP')
@@ -210,6 +213,7 @@ class LongitudinalPlannerSP:
     e2eAlerts.greenLightAlert = self.e2e_alerts_helper.green_light_alert
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
 
+    self.weather_caution.fill(longitudinalPlanSP)  # HL-FEAT(weather-caution): the weatherCaution field is read inside fill()'s own try
     self.pass_accel.fill(longitudinalPlanSP, self)  # HL-FEAT(pass-accel): both are read inside fill()'s own try (the passAccel field, the planner)
     self.stop_assist.fill(longitudinalPlanSP.stopAssist)  # HL-FEAT(stop-assist)
     self.stop_sign.fill(longitudinalPlanSP.stopSign)  # HL-FEAT(stop-sign)
