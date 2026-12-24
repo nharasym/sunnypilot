@@ -164,6 +164,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "ToyotaLowSetSpeed",  # HL-FEAT(low-set-speed): the comma's own cruise ceiling below the car's lowest set speed
     "ToyotaLowSetSpeedFloor",  # HL-FEAT(low-set-speed): the lowest speed it may hold, mph
     "ToyotaLowSetSpeedDash",  # HL-FEAT(low-set-speed): the experiment, the dash shows the comma's number
+    "ToyotaGasReleaseNoBrake",  # HL-FIX(handback-permit): no brake permission at the hand-back after the accelerator
     "ToyotaSteerTorqueMax",  # HL-FEAT(torque-cap): 1500 instead unless the panda runs this build (below)
   ])
 

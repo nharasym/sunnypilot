@@ -2895,6 +2895,33 @@
           ]
         },
         {
+          "key": "ToyotaGasReleaseNoBrake",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "No Brake Tap After Gas",
+          "description": "Toyota hybrids with openpilot gas and brake control. Below 15 mph, when you press the gas with cruise on and let go, the car no longer taps the brake for a moment as openpilot takes over again, for example after a tap on the gas to go at a stop sign. While your foot is on the gas and for a quarter of a second after, the car's cruise computer may not use the brakes, unless openpilot asks to stop or to slow firmly. If openpilot does want to stop right after you let go, the brake may start about a tenth of a second later than it does today. A press at 15 mph or more, on a steep downhill, or within 2 seconds after cruise engages or after leaving a Brake to Hold stop is handled as today. Takes effect at the next car start. Default off.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
           "key": "WeatherCaution",
           "widget": "toggle",
           "title": "Weather Caution",

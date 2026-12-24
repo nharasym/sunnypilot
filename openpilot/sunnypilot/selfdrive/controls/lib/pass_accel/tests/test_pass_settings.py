@@ -145,7 +145,9 @@ class TestCompiledSettings(unittest.TestCase):
   def test_appended_at_the_end_of_the_toyota_list(self):
     # other gate modules pin the order of the rows above it
     # HL-FEAT(weather-caution), changed on purpose: one row was appended after it (weather_caution/tests/test_weather_settings.py)
-    self.assertEqual(self.keys[-2:], [KEY, "WeatherCaution"])
+    # HL-FIX(handback-permit), changed on purpose: one row was put between the two (opendbc test_toyota_handback.py and
+    # selfdrive/car/tests/test_handback_setting.py)
+    self.assertEqual(self.keys[-3:], [KEY, "ToyotaGasReleaseNoBrake", "WeatherCaution"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")

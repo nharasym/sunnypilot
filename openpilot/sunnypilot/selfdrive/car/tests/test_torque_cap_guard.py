@@ -93,6 +93,7 @@ DEFAULTS = {
   "ToyotaLowSetSpeed": False,  # HL-FEAT(low-set-speed): r90's three keys, in the list before the guarded one
   "ToyotaLowSetSpeedFloor": 5,
   "ToyotaLowSetSpeedDash": False,
+  "ToyotaGasReleaseNoBrake": False,  # HL-FIX(handback-permit): one key, in the list before the guarded one
   KEY: TORQUE_CAP_BASE,
 }
 
@@ -172,6 +173,8 @@ class TestInitializeParams(unittest.TestCase):
                      "ToyotaTSS2Smooth", "ToyotaStockHudLatOff", "ToyotaStandstillBrakeHold", "DisengageOnAccelerator"]
     # HL-FEAT(low-set-speed): r90's three keys follow r85's; the guarded key stays last
     self.r90_keys = ["ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedDash"]
+    # HL-FIX(handback-permit): r108's one key follows r90's; the guarded key stays last
+    self.r108_keys = ["ToyotaGasReleaseNoBrake"]
 
   def test_matching_version_passes_the_value(self):
     for value in (1550, 2100, 3800):
@@ -201,8 +204,8 @@ class TestInitializeParams(unittest.TestCase):
     stored = {"ToyotaEnhancedBsm": True, "ToyotaStandstillBrakeHold": True, "HyundaiLongitudinalTuning": 2, KEY: 2100}
     with_panda, _ = initialize(FakeParams(PandaFwVersion=MATCHING, GitCommit=COMMIT, **stored))
     old_panda, _ = initialize(FakeParams(PandaFwVersion="DEV-deadbeef-DEBUG", GitCommit=COMMIT, **stored))
-    others = [*self.r85_keys, *self.r90_keys]
-    self.assertEqual([*others, KEY], list(with_panda))  # r85's keys in r85's order, r90's three, the guarded one last
+    others = [*self.r85_keys, *self.r90_keys, *self.r108_keys]
+    self.assertEqual([*others, KEY], list(with_panda))  # r85's keys in r85's order, r90's three, r108's one, the guarded one last
     self.assertEqual([*others, KEY], list(old_panda))
     for key in others:
       self.assertEqual(with_panda[key], old_panda[key], key)
