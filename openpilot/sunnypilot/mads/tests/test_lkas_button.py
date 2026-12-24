@@ -720,6 +720,52 @@ class TestUnifiedEngagementKept(unittest.TestCase):
     self.assertEqual(["engage"], Rig.heard(r.since(30.0)))
 
 
+class TestTheBrake(unittest.TestCase):
+  # the brake pauses steering only in "pause steering on brake" mode (1). In the owner's mode (0) it changes nothing here.
+  def test_mode_0_armed_in_park_starts_in_drive_with_the_foot_on_the_brake(self):
+    r = Rig().to(30.0)
+    r.brake = True
+    r.press(5.0)
+    self.assertEqual(State.paused, r.state)
+    r.drive().go(1.0)
+    self.assertEqual(State.enabled, r.state)
+    self.assertTrue(r.mads.active)
+
+  def test_mode_0_armed_and_held_by_a_fault_a_press_switches_off_with_the_foot_on_the_brake(self):
+    r = Rig().to(30.0)
+    r.brake = True
+    r.press(5.0)
+    r.fault = True
+    r.drive().go(2.0)
+    self.assertEqual(State.paused, r.state)
+    r.press(1.0)
+    self.assertEqual(State.disabled, r.state)
+
+  def test_mode_1_in_park_with_the_foot_on_the_brake_a_press_switches_off(self):
+    # a wait reason is present: the press is the off switch, whatever the brake does
+    r = Rig(steering_mode=1).to(30.0)
+    r.brake = True
+    r.press(5.0)
+    self.assertEqual(State.paused, r.state)
+    t0 = r.t
+    r.press(1.0)
+    self.assertEqual(State.disabled, r.state)
+    self.assertIn(OFF, texts(r.since(t0)))
+
+  def test_mode_1_after_the_brake_is_released_the_press_is_off_again(self):
+    r = Rig(gear="drive", steering_mode=1).to(30.0)
+    r.v_ego = 10.0
+    r.press(1.0)
+    r.brake = True
+    r.go(1.0)
+    self.assertEqual(State.paused, r.state)
+    r.brake = False
+    r.go(1.0)
+    self.assertTrue(r.mads.active)  # it came back by itself
+    r.press(1.0)
+    self.assertEqual(State.disabled, r.state)
+
+
 class TestRulesKept(unittest.TestCase):
   def test_paused_by_the_brake_a_press_still_means_start(self):
     # "pause steering on brake" mode: paused with nothing to wait for but the driver's foot
