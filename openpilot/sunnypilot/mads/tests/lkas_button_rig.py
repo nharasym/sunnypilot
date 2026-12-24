@@ -22,7 +22,7 @@ from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.selfdrive.selfdrived.state import StateMachine
 import openpilot.sunnypilot.mads.mads as mads_module
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
-from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP, EventsSP
 
 State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 EventName = log.OnroadEvent.EventName
@@ -39,6 +39,7 @@ NAME_SP = {v: k for k, v in EventNameSP.schema.enumerants.items()}
 T_INIT = 6.0    # selfdrived's init: always its 6 s timeout on the car
 T_PANDA = 6.2   # the panda reports the car's safety mode
 T_MODEL = 12.0  # the big model's load ends
+SOUND_S = 1.0   # engage.wav, disengage.wav and refuse.wav are one second long
 FAULT = EventName.espDisabled  # refuses entry and is nothing an armed steering assist waits for
 
 
@@ -70,9 +71,13 @@ class Rig:
   step, update_alerts = selfdrived_methods("step", "update_alerts")
 
   def __init__(self, gear="park", park_brake=None, t_init=T_INIT, t_panda=T_PANDA, t_model=T_MODEL, model_ok=True,
-               steering_mode=0, passive=False):
+               steering_mode=0, passive=False, brand="toyota"):
+    # test_mads_state_machine.py's make_event() replaces entry 0 of the table (lkasEnable) for the rest of its process
+    chime = EVENTS_SP[EventNameSP.lkasEnable].get(ET.ENABLE)
+    assert chime is not None and chime.audible_alert == AudibleAlert.engage, \
+      "the lkasEnable entry of EVENTS_SP was replaced in this process: run this module before test_mads_state_machine, or by itself"
     self.CP = structs.CarParams()
-    self.CP.brand = "toyota"
+    self.CP.brand = brand
     self.CP.passive = passive
     self.CP_SP = structs.CarParamsSP()
     self.params = SimpleNamespace(get_bool=lambda key: key == "Mads", get=lambda key, **kw: steering_mode)
@@ -94,10 +99,12 @@ class Rig:
     self.park_brake = gear == "park" if park_brake is None else park_brake
     self.door = self.belt_off = self.brake_hold = self.fault = False
     self.brake = False
+    self.acc_main = False         # ACC main: off on every start in the logs
     self.v_ego = 0.0
     self.panda_mode = None        # None = follow t_panda; else the safety mode to report
     self.panda_allows = None      # None = the panda allows steering whenever it is in the car's mode; else what it reports
     self.press_next = False
+    self.inject: list[int] = []     # openpilot events for the next frame only
     self.inject_sp: list[int] = []  # sunnypilot events for the next frame only
     self.was_loading = False
     self.frames: list[Frame] = []
@@ -123,7 +130,7 @@ class Rig:
     CS.parkingBrake = self.park_brake
     CS.doorOpen = self.door
     CS.seatbeltUnlatched = self.belt_off
-    CS.cruiseState.available = False  # ACC main off, as on every start in the logs
+    CS.cruiseState.available = self.acc_main
     if self.press_next:
       CS.buttonEvents = [structs.CarState.ButtonEvent(type=ButtonType.lkas, pressed=True)]
       self.press_next = False
@@ -160,9 +167,11 @@ class Rig:
       self.events.add(EventName.parkBrake)
     if self.fault:
       self.events.add(FAULT)
+    for name in self.inject:
+      self.events.add(name)
     for name in self.inject_sp:
       self.events_sp.add(name)
-    self.inject_sp = []
+    self.inject, self.inject_sp = [], []
 
   def publish_selfdriveState(self, CS):
     self.frames.append(Frame(self.t, self.mads.state_machine.state, self.mads.enabled, self.mads.active,
@@ -197,12 +206,17 @@ class Rig:
 
   @staticmethod
   def heard(frames) -> list[str]:
-    """The sounds the driver hears: soundd starts a sound when the alert's sound changes to it."""
-    out, prev = [], "none"
+    """The sounds the driver hears, by soundd's rule (update_alert): a new sound starts at once; the same sound again
+    starts only after the alert went silent and the first one has played to its end."""
+    out, current, started = [], "none", 0.0
     for f in frames:
-      if f.sound != prev and f.sound != "none":
+      played_once = current == "none" or f.t - started >= SOUND_S - 1e-9
+      if f.sound == "none":
+        if played_once:
+          current = "none"
+      elif f.sound != current:
+        current, started = f.sound, f.t
         out.append(f.sound)
-      prev = f.sound
     return out
 
   @staticmethod

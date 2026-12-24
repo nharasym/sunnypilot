@@ -136,12 +136,14 @@ class StateMachine:
     elif self.state == State.disabled:
       if self.check_contains(ET.ENABLE):
         if self.check_contains(ET.NO_ENTRY):
-          if self.waiting_only():
-            # HL-FIX(lkas-button): only wait reasons stand in the way (Park, parking brake, door, belt, the big model still
-            # loading): arm, with the chime of the event that asked. Before, this path armed for the car-side reasons but
-            # played the refusal ("openpilot Unavailable"), and refused outright while the big model loaded. MADS adds
-            # the "armed" notice (mads.py). The panda saw the same press and allows steering for as long as the
-            # heartbeat reports MADS enabled, which it does while paused.
+          if self.waiting_only() and self._events_sp.has(EventNameSP.lkasEnable):
+            # HL-FIX(lkas-button): MADS's own enable (the button, or ACC main where that switches MADS) with only wait
+            # reasons in the way (Park, parking brake, door, belt, the big model still loading): arm, with that event's
+            # chime. Before, this path armed for the car-side reasons but played the refusal ("openpilot Unavailable"),
+            # and refused outright while the big model loaded. MADS adds the "armed" notice (mads.py). The panda saw
+            # the same press and allows steering for as long as the heartbeat reports MADS enabled, which it does while
+            # paused. A cruise engagement (unified engagement mode) keeps the path below: openpilot's own state
+            # machine refuses it with the same events, and one refusal is the whole answer.
             self.state = State.paused
             self.armed = True
             self.add_current_alert_types(ET.ENABLE)

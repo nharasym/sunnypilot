@@ -71,7 +71,7 @@ def make_mads_for_button(allow_always):
   # HL-FIX(lkas-button): startup is over and the panda reads the button (the too-early press has its own tests,
   # test_lkas_button.py)
   mads.CP = SimpleNamespace(passive=False)
-  mads.panda_frames = mads_module.PANDA_SETTLE_FRAMES
+  mads.panda_frames = mads.panda_settle_frames = mads_module.PANDA_SETTLE_FRAMES
   mads.early_press = mads.loading_prev = mads.off_press = False
   mads.notice, mads.notice_frames = None, 0
   mads.events = FakeEvents()

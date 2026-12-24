@@ -13,11 +13,12 @@ import os
 import unittest
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.mads.mads import NOTICE_S, PANDA_SETTLE_FRAMES, PANDA_SETTLE_S
 from openpilot.sunnypilot.mads.tests.lkas_button_rig import (
-  SELFDRIVED, T_INIT, T_MODEL, T_PANDA, AudibleAlert, EventNameSP, Rig, SafetyModel, State,
+  SELFDRIVED, T_INIT, T_MODEL, T_PANDA, AudibleAlert, EventName, EventNameSP, Rig, SafetyModel, State,
 )
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import ET, AlertSize, AlertStatus, Priority
@@ -137,6 +138,17 @@ class TestTooEarly(unittest.TestCase):
       for t in (T_INIT, T_PANDA, 7.0, T_BUTTON - 0.05):
         self._not_ready(gear, t)
 
+  def test_startup_not_over_is_too_early_whatever_the_panda_shows(self):
+    # the panda's count alone is not enough: here it is full before selfdrived's init
+    r = Rig(t_panda=1.0).to(T_INIT - 0.5)
+    self.assertGreaterEqual(r.mads.panda_frames, PANDA_SETTLE_FRAMES)
+    r.press(0.2)
+    self.assertEqual(State.disabled, r.state)
+    self.assertEqual(NOT_READY, r.frames[-1].text)
+    r.to(T_INIT + 0.1)
+    r.press(0.2)
+    self.assertEqual(State.paused, r.state)
+
   def test_the_first_frame_a_press_counts(self):
     probe = Rig()
     first_car_frame = None
@@ -160,6 +172,21 @@ class TestTooEarly(unittest.TestCase):
       first.step()
     first.press()  # on frame ready_frame
     self.assertEqual(State.paused, first.state)
+
+  def test_another_brand_counts_from_the_first_frame_of_the_cars_mode(self):
+    # the 2.2 s are the Toyota camera's once-a-second frame; a brand with a continuous button message has no such wait
+    for brand in ("honda", "hyundai"):
+      before = Rig(brand=brand)
+      before.acc_main = True
+      before.to(T_PANDA - 0.05)
+      before.press(0.02)
+      self.assertEqual(State.disabled, before.state, brand)
+      self.assertEqual(NOT_READY, before.frames[-1].text, brand)
+      after = Rig(brand=brand)
+      after.acc_main = True
+      after.to(T_PANDA + 0.05)
+      after.press(0.2)
+      self.assertEqual(State.paused, after.state, brand)
 
   def test_the_wait_starts_again_when_the_panda_leaves_the_cars_mode(self):
     r = Rig().to(30.0)
@@ -310,6 +337,66 @@ class TestCommaReady(unittest.TestCase):
     r.to(40.0)
     self.assertNotIn(READY, Rig.shown(r.frames))
 
+  def test_not_after_presses_that_counted(self):
+    # too early, then a press that armed and a press that switched off, all before the load ends: nothing is owed,
+    # and the "off" text is not cut short
+    r = Rig()
+    r.to(5.0)
+    r.press()
+    r.to(9.0)
+    r.press()
+    r.to(11.0)
+    r.press()
+    self.assertEqual(State.disabled, r.state)
+    self.assertFalse(r.mads.early_press)
+    r.to(40.0)
+    self.assertNotIn(READY, Rig.shown(r.frames))
+    # its three seconds less the two 0.2 s chime alerts that take the screen: its own "off" chime and the ready chime
+    self.assertGreater(Rig.seconds(r.since(11.0), OFF), NOTICE_S - 0.5)
+
+  def test_not_after_a_press_that_armed_even_if_something_else_switched_it_off(self):
+    r = Rig()
+    r.to(3.0)
+    r.press()
+    r.to(9.0)
+    r.press()
+    self.assertEqual(State.paused, r.state)
+    r.to(10.0)
+    r.inject_sp = [EventNameSP.controlsMismatchLateral]
+    r.to(40.0)
+    self.assertEqual(State.disabled, r.state)
+    self.assertNotIn(READY, Rig.shown(r.frames))
+
+  def test_not_after_an_off_press(self):
+    # too early; ACC main arms it (the setting where ACC main switches steering assist); the press switches it off
+    r = Rig()
+    r.mads.main_enabled_toggle = True
+    r.to(3.0)
+    r.press()
+    r.to(9.0)
+    r.acc_main = True
+    r.to(11.0)
+    self.assertEqual(State.paused, r.state)
+    r.press()
+    self.assertEqual(State.disabled, r.state)
+    r.to(40.0)
+    self.assertNotIn(READY, Rig.shown(r.frames))
+
+  def test_not_when_something_else_armed_it(self):
+    # too early, then ACC main arms it (the setting where ACC main switches steering assist) half a second before the
+    # load ends: no "comma ready", and "armed" stays up for its three seconds
+    r = Rig()
+    r.mads.main_enabled_toggle = True
+    r.to(3.0)
+    r.press()
+    r.to(T_MODEL - 0.5)
+    r.acc_main = True
+    r.to(T_MODEL + 1.5)
+    self.assertEqual(State.paused, r.state)
+    self.assertEqual(ARMED, r.frames[-1].text)
+    r.to(40.0)
+    self.assertNotIn(READY, Rig.shown(r.frames))
+
   def test_a_failed_big_model_shows_its_own_text(self):
     # the failure notice (20 s) comes up on the same frame and is the one that stays; a press works on the small model
     r = Rig(model_ok=False)
@@ -371,6 +458,53 @@ class TestArmWhileTheModelLoads(unittest.TestCase):
     r.to(T_MODEL + 5.0)
     self.assertTrue(all(f.state == State.disabled for f in r.since(10.1)))
     self.assertEqual(["engage", "disengage", "prompt"], Rig.heard(r.since(9.0)))
+
+  def test_a_press_on_the_frame_the_load_ends_is_still_off(self):
+    # armed, and the press lands on the very frame steering would start by itself: off, as one frame earlier or later
+    probe = Rig(gear="drive").to(9.0)
+    probe.press()
+    probe.to(T_MODEL + 1.0)
+    start = next(f for f in probe.frames if f.active)
+    start_frame = round(start.t / DT_CTRL)
+    for offset in (-1, 0, 1):
+      r = Rig(gear="drive").to(9.0)
+      r.press()
+      while r.sm.frame < start_frame + offset - 1:
+        r.step()
+      r.press(1.0)
+      self.assertEqual(State.disabled, r.state, offset)
+      self.assertFalse(r.mads.active, offset)
+      # one frame later steering had started: that press is the ordinary off while steering, chime only
+      self.assertEqual(offset <= 0, OFF in texts(r.since(start.t - 0.05)), offset)
+
+  def test_a_press_on_the_frame_drive_is_first_seen_is_still_off(self):
+    for frames_after_shift in (0, 1, 2):
+      r = Rig().to(30.0)
+      r.press(5.0)
+      self.assertEqual(State.paused, r.state)
+      r.drive()
+      for _ in range(frames_after_shift):
+        r.step()
+      r.press(1.0)
+      self.assertEqual(State.disabled, r.state, frames_after_shift)
+
+  def test_armed_and_held_by_a_fault_a_press_switches_off(self):
+    # armed in Park, then Drive with a fault: every frame's start attempt is refused. The press ends that, as it ends
+    # every other armed state; before, it was one more refused request
+    r = Rig().to(30.0)
+    r.press(5.0)
+    r.fault = True
+    r.drive().go(2.0)
+    self.assertEqual(State.paused, r.state)
+    self.assertIn("Electronic Stability Control Disabled", texts(r.since(35.0)))
+    t0 = r.t
+    r.press(4.0)
+    self.assertEqual(State.disabled, r.state)
+    self.assertIn("disengage", Rig.heard(r.since(t0)))
+    self.assertEqual("", r.frames[-1].text)
+    r.fault = False
+    r.go(2.0)
+    self.assertEqual(State.disabled, r.state)
 
   def test_a_failed_big_model_starts_on_the_small_one(self):
     r = Rig(gear="drive", model_ok=False).to(9.0)
@@ -479,6 +613,27 @@ class TestParked(unittest.TestCase):
     self.assertTrue(all("lkasOff" not in f.events_sp for f in r.since(t0)))
     self.assertNotIn(OFF, texts(r.since(t0)))
 
+  def test_the_off_text_does_not_come_back_after_an_earlier_off_press(self):
+    r = Rig().to(30.0)
+    r.press(5.0)
+    r.press(5.0)                      # off, by the press
+    r.press(5.0)                      # armed again
+    t0 = r.t
+    r.inject_sp = [EventNameSP.controlsMismatchLateral]
+    r.go(4.0)
+    self.assertEqual(State.disabled, r.state)
+    self.assertTrue(all("lkasOff" not in f.events_sp for f in r.since(t0)))
+
+  def test_the_armed_text_does_not_come_back_after_an_earlier_clean_arming(self):
+    r = Rig().to(30.0)
+    r.press(5.0)                      # armed, cleanly
+    r.press(5.0)                      # off
+    r.fault = True
+    t0 = r.t
+    r.press(5.0)                      # paused with the refusal, as before
+    self.assertEqual(State.paused, r.state)
+    self.assertTrue(all("lkasArmed" not in f.events_sp for f in r.since(t0)))
+
   def test_the_panda_heartbeat_follows(self):
     # pandad reports mads.enabled to the panda: on while armed, off after the off press
     r = Rig().to(30.0)
@@ -522,6 +677,49 @@ class TestRealRefusal(unittest.TestCase):
     self._refused(r, 9.5)
 
 
+  def test_park_with_a_refusing_sunnypilot_event_is_as_before(self):
+    r = Rig().to(30.0)
+    r.inject_sp = [EventNameSP.controlsMismatchLateral]
+    r.press(2.0)
+    self.assertEqual(State.paused, r.state)
+    self._refused(r, 30.0)
+
+
+class TestUnifiedEngagementKept(unittest.TestCase):
+  # "unified engagement mode": engaging cruise also asks MADS to start. openpilot's own state machine refuses that request
+  # with the same events, so it stays one refusal, with nothing armed by the load and no "on" chime
+  def _engage(self, gear, t):
+    r = Rig(gear=gear)
+    r.mads.unified_engagement_mode = True
+    r.to(t)
+    r.inject = [EventName.pcmEnable]
+    r.go(2.0)
+    return r
+
+  def test_cruise_engaged_while_the_model_loads_is_refused_and_arms_nothing(self):
+    r = self._engage("drive", 9.5)
+    self.assertEqual(State.disabled, r.state)
+    self.assertEqual(["refuse"], Rig.heard(r.since(9.5)))
+    self.assertIn("Big Model Loading", texts(r.since(9.5)))
+    self.assertTrue(all("lkasArmed" not in f.events_sp for f in r.frames))
+    r.to(T_MODEL + 3.0)
+    self.assertTrue(all(not f.active for f in r.frames))
+
+  def test_cruise_engaged_in_park_pauses_with_the_refusal_as_before(self):
+    r = self._engage("park", 30.0)
+    self.assertEqual(State.paused, r.state)
+    self.assertEqual(["refuse"], Rig.heard(r.since(30.0)))
+    self.assertTrue(all("lkasArmed" not in f.events_sp for f in r.frames))
+
+  def test_the_button_still_arms_with_the_mode_on(self):
+    r = Rig()
+    r.mads.unified_engagement_mode = True
+    r.to(30.0)
+    r.press(2.0)
+    self.assertEqual(State.paused, r.state)
+    self.assertEqual(["engage"], Rig.heard(r.since(30.0)))
+
+
 class TestRulesKept(unittest.TestCase):
   def test_paused_by_the_brake_a_press_still_means_start(self):
     # "pause steering on brake" mode: paused with nothing to wait for but the driver's foot
@@ -544,7 +742,7 @@ class TestRulesKept(unittest.TestCase):
     r = Rig(gear="drive").to(30.0)
     r.v_ego = 20.0
     r.press(1.0)
-    r.state_machine.state = 1  # openpilot enabled
+    r.state_machine.state = log.SelfdriveState.OpenpilotState.enabled
     r.go(0.5)
     self.assertTrue(r.enabled)
     t0 = r.t
@@ -608,7 +806,7 @@ class TestTheRigIsSelfdrived(unittest.TestCase):
     self.assertIn('return sm->allAliveAndValid({"selfdriveStateSP"}) && mads.getEnabled();', src)
 
   def test_markers(self):
-    for path, n in ((("mads", "mads.py"), 14), (("mads", "state.py"), 6), (("selfdrive", "selfdrived", "events.py"), 2)):
+    for path, n in ((("mads", "mads.py"), 17), (("mads", "state.py"), 6), (("selfdrive", "selfdrived", "events.py"), 2)):
       with open(os.path.join(SP, *path)) as f:
         self.assertEqual(n, f.read().count(MARKER), path)
     with open(os.path.join(BASEDIR, "openpilot", "cereal", "custom.capnp")) as f:
