@@ -269,7 +269,7 @@ class ModularAssistiveDrivingSystem:
             self.early_press = True
             self.set_notice(EventNameSP.lkasNotReady)
         elif self.enabled:
-          self.early_press = False  # HL-FIX(lkas-button): a press that counts: no "comma ready" is owed any more
+          self.early_press = False  # HL-FIX(lkas-button): a press read once presses count: no "comma ready" is owed any more
           if self.selfdrive.enabled:
             self.events_sp.add(EventNameSP.manualSteeringRequired)
           elif not self.active and (self.state_machine.waiting() or not self.paused_by_brake(CS)):
