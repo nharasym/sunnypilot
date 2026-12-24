@@ -302,6 +302,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(brake-hold): Toyota, brake at an openpilot stop keeps the car's own hold; accelerator or RES hands back.
     // Latched at car start (CarParamsSP flags + panda safety param); default OFF
     {"ToyotaStandstillBrakeHold", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FIX(handback-permit): Toyota hybrids, "No Brake Tap After Gas": with cruise engaged below 15 mph the car's cruise
+    // computer gets no brake permission while the accelerator is pressed and for a quarter second after, unless openpilot
+    // asks to stop or to slow firmly (opendbc/sunnypilot/car/toyota/handback.py). Latched at car start (CarParamsSP flags);
+    // default OFF
+    {"ToyotaGasReleaseNoBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(torque-cap): the steering torque limit, 1500-3800 in steps of 50 (1500 = today). Latched at car start into all
     // three caps (CarParamsSP.safetyParam bits 7-12). No BACKUP, so a sunnylink restore never brings back a raised value
     {"ToyotaSteerTorqueMax", {PERSISTENT, INT, "1500"}},

@@ -440,7 +440,8 @@ class TestInitializeParams(unittest.TestCase):
 
   def test_they_sit_before_the_torque_limit_which_stays_last(self):
     values, _ = self.initialize()
-    self.assertEqual(["DisengageOnAccelerator", *KEYS, TORQUE_MAX], list(values)[-5:])
+    # HL-FIX(handback-permit), changed on purpose: one key was added between them and the torque limit
+    self.assertEqual(["DisengageOnAccelerator", *KEYS, "ToyotaGasReleaseNoBrake", TORQUE_MAX], list(values)[-6:])
     self.assertEqual(len(values), len(set(values)))
 
   def test_every_car_start_key_is_declared_with_a_default(self):
