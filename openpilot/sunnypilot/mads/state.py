@@ -21,6 +21,10 @@ GEARS_ALLOW_PAUSED_SILENT = [EventNameSP.silentWrongGear, EventNameSP.silentReve
                              EventNameSP.silentDoorOpen, EventNameSP.silentSeatbeltNotLatched, EventNameSP.silentParkBrake]
 GEARS_ALLOW_PAUSED = [EventName.wrongGear, EventName.reverseGear, EventName.brakeHold,
                       EventName.doorOpen, EventName.seatbeltNotLatched, EventName.parkBrake]
+# HL-FIX(lkas-button): what an armed steering assist can wait for, because it goes away by itself: the car-side reasons above
+# and the big model's load. While one of them holds, a press arms (off -> paused) or switches off (paused -> off).
+WAIT_REASONS = (*GEARS_ALLOW_PAUSED, EventName.bigModelLoading)
+WAIT_REASONS_SP = tuple(GEARS_ALLOW_PAUSED_SILENT)
 
 
 class StateMachine:
@@ -31,6 +35,7 @@ class StateMachine:
     self._events_sp = mads.selfdrive.events_sp
 
     self.state = State.disabled
+    self.armed = False  # HL-FIX(lkas-button): this update() armed from off with nothing but wait reasons in the way
 
   def add_current_alert_types(self, alert_type):
     if not self.selfdrive.enabled:
@@ -42,7 +47,23 @@ class StateMachine:
   def check_contains_in_list(self) -> bool:
     return bool(self._events.contains_in_list(GEARS_ALLOW_PAUSED) or self._events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT))
 
+  def waiting(self) -> bool:
+    # HL-FIX(lkas-button): the car cannot be steered right now for a reason that goes away by itself
+    return self.check_contains_in_list() or bool(self._events.has(EventName.bigModelLoading))
+
+  def waiting_only(self) -> bool:
+    # HL-FIX(lkas-button): waiting(), and no other event refuses entry (a fault, driver monitoring, ...)
+    if not self.waiting():
+      return False
+    for events, reasons in ((self._events, WAIT_REASONS), (self._events_sp, WAIT_REASONS_SP)):
+      mapping = events.get_events_mapping()
+      if any(ET.NO_ENTRY in mapping.get(e, {}) and e not in reasons for e in events.names):
+        return False
+    return True
+
   def update(self):
+    self.armed = False  # HL-FIX(lkas-button)
+
     # soft disable timer and current alert types are from the state machine of openpilot
     # decrement the soft disable timer at every step, as it's reset on
     # entrance in SOFT_DISABLING state
@@ -115,9 +136,19 @@ class StateMachine:
     elif self.state == State.disabled:
       if self.check_contains(ET.ENABLE):
         if self.check_contains(ET.NO_ENTRY):
-          if self.check_contains_in_list():
+          if self.waiting_only():
+            # HL-FIX(lkas-button): only wait reasons stand in the way (Park, parking brake, door, belt, the big model still
+            # loading): arm, with the chime of the event that asked. Before, this path armed for the car-side reasons but
+            # played the refusal ("openpilot Unavailable"), and refused outright while the big model loaded. MADS adds
+            # the "armed" notice (mads.py). The panda saw the same press and allows steering for as long as the
+            # heartbeat reports MADS enabled, which it does while paused.
             self.state = State.paused
-          self.add_current_alert_types(ET.NO_ENTRY)
+            self.armed = True
+            self.add_current_alert_types(ET.ENABLE)
+          else:
+            if self.check_contains_in_list():
+              self.state = State.paused
+            self.add_current_alert_types(ET.NO_ENTRY)
 
         else:
           if self.check_contains(ET.OVERRIDE_LATERAL):

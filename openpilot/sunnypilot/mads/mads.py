@@ -10,6 +10,7 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
 
@@ -30,6 +31,18 @@ IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 # ~2s message-dropout fault escalation.
 LATERAL_MISMATCH_MAX_COUNT = 100
 
+# HL-FIX(lkas-button): the steering-assist button during and right after startup, and while the car cannot be steered.
+# The panda allows steering only on a press it saw itself. It reads no buttons before it has the car's safety mode
+# (selfdrived's init sets that off), and the first camera status frame after that is only its baseline; the camera sends
+# one a second. So a press counts once every panda has shown the car's mode for PANDA_SETTLE_S: one frame period, one
+# lost frame, and the 0.1 s the 10 Hz pandaStates can run behind. Measured on ten starts: mode set 0.13 to 0.22 s after
+# init, first camera frame 0.08 to 0.86 s after that. A press before then shows "Not Ready" and arms nothing.
+PANDA_SETTLE_S = 2.2
+PANDA_SETTLE_FRAMES = int(PANDA_SETTLE_S / DT_CTRL)
+# the four notices are text only and stay up this long, or until they stop being true
+NOTICE_S = 3.0
+NOTICE_FRAMES = int(NOTICE_S / DT_CTRL)
+
 
 class ModularAssistiveDrivingSystem:
   def __init__(self, selfdrive):
@@ -46,6 +59,13 @@ class ModularAssistiveDrivingSystem:
     self.selfdrive = selfdrive
     self.selfdrive.enabled_prev = False
     self.state_machine = StateMachine(self)
+    # HL-FIX(lkas-button)
+    self.panda_frames = 0      # consecutive frames every panda has shown the car's safety mode
+    self.early_press = False   # a press came before it could count: one "comma ready" notice is owed
+    self.loading_prev = False  # the big model was loading on the frame before
+    self.off_press = False     # this frame's press switches an armed steering assist off
+    self.notice = None         # the notice on the screen (an EventNameSP), re-added every frame while it is due
+    self.notice_frames = 0
     self.events = self.selfdrive.events
     self.events_sp = self.selfdrive.events_sp
     self.disengage_on_accelerator = Params().get_bool("DisengageOnAccelerator")
@@ -90,7 +110,45 @@ class ModularAssistiveDrivingSystem:
     if self.events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT):
       return False
 
+    # HL-FIX(lkas-button): armed while the big model loads: no start attempt until the load ends (each one would be
+    # refused with the "Big Model Loading" alert, every frame)
+    if self.events.has(EventName.bigModelLoading):
+      return False
+
     return True
+
+  def button_ready(self) -> bool:
+    # HL-FIX(lkas-button): the comma has finished starting and the panda reads the button (see PANDA_SETTLE_S)
+    return bool(self.selfdrive.initialized) and self.panda_frames >= PANDA_SETTLE_FRAMES
+
+  def sample_button_ready(self) -> None:
+    # HL-FIX(lkas-button)
+    pandas = [ps for ps in self.selfdrive.sm['pandaStates'] if ps.safetyModel not in IGNORED_SAFETY_MODES]
+    car_mode = len(pandas) > 0 and all(ps.safetyModel != SafetyModel.elm327 for ps in pandas)
+    self.panda_frames = min(self.panda_frames + 1, PANDA_SETTLE_FRAMES) if car_mode else 0
+
+  def set_notice(self, name: int) -> None:
+    # HL-FIX(lkas-button)
+    self.notice = name
+    self.notice_frames = NOTICE_FRAMES
+
+  def update_notice(self, state_prev) -> None:
+    # HL-FIX(lkas-button): once a frame, after the state machine. The two notices that describe a change of state start
+    # from the change itself, so the screen never says more than what happened.
+    state = self.state_machine.state
+    if state_prev == State.disabled and state == State.paused and self.state_machine.armed:
+      self.set_notice(EventNameSP.lkasArmed)
+    elif state_prev == State.paused and state == State.disabled and self.off_press:
+      self.set_notice(EventNameSP.lkasOff)
+
+    if self.notice is None:
+      return
+    still_true = state == State.paused if self.notice == EventNameSP.lkasArmed else not self.enabled
+    if self.notice_frames <= 0 or not still_true:
+      self.notice = None
+      return
+    self.notice_frames -= 1
+    self.events_sp.add(self.notice)
 
   def block_unified_engagement_mode(self) -> bool:
     # UEM disabled
@@ -196,9 +254,21 @@ class ModularAssistiveDrivingSystem:
         if not self.selfdrive.enabled and self.selfdrive.enabled_prev:
           self.events_sp.add(EventNameSP.manualLongitudinalRequired)
       if be.type == ButtonType.lkas and be.pressed and (CS.cruiseState.available or self.allow_always):
-        if self.enabled:
+        if not self.enabled and not self.button_ready():
+          # HL-FIX(lkas-button): too early. Before, the enable event was raised and lost (the state machine does not
+          # run before init) or, in the panda's blind second after init, armed here and not in the panda.
+          if not self.CP.passive:
+            self.early_press = True
+            self.set_notice(EventNameSP.lkasNotReady)
+        elif self.enabled:
           if self.selfdrive.enabled:
             self.events_sp.add(EventNameSP.manualSteeringRequired)
+          elif not self.active and self.state_machine.waiting():
+            # HL-FIX(lkas-button): armed, and the car cannot be steered right now (Park, Reverse, parking brake, door,
+            # belt, brake hold, the big model loading): the press is the off switch. Under the rule below it asked to
+            # start steering, was refused, and steering assist could not be switched off while parked.
+            self.events_sp.add(EventNameSP.lkasDisable)
+            self.off_press = True
           elif not self.active:
             # enabled but paused (e.g. after reverse gear): the driver's press means
             # "start steering", not "turn MADS off" — without this, re-engaging from a
@@ -227,9 +297,19 @@ class ModularAssistiveDrivingSystem:
             self.events_sp.remove(EventNameSP.lkasEnable)
             self.events_sp.add(EventNameSP.pedalPressedAlertOnly)
 
+    # HL-FIX(lkas-button): the start right after the big model's load gets the "on" chime (the driver armed it seconds
+    # ago, in Drive); every other start from paused stays silent, as before
+    loading = self.events.has(EventName.bigModelLoading)
     if self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused:
-        self.events_sp.add(EventNameSP.silentLkasEnable)
+        self.events_sp.add(EventNameSP.lkasEnable if self.loading_prev else EventNameSP.silentLkasEnable)
+    self.loading_prev = loading
+
+    # HL-FIX(lkas-button): after a press that came too early, say once when a press will count and steering can start
+    if self.early_press and self.button_ready() and not loading:
+      self.early_press = False
+      if not self.enabled:
+        self.set_notice(EventNameSP.lkasReady)
 
     if self.lateral_mismatch_counter >= LATERAL_MISMATCH_MAX_COUNT:
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
@@ -244,11 +324,15 @@ class ModularAssistiveDrivingSystem:
       return
 
     self.data_sample()
+    self.sample_button_ready()  # HL-FIX(lkas-button)
 
+    self.off_press = False  # HL-FIX(lkas-button)
     self.update_events(CS)
 
+    state_prev = self.state_machine.state
     if not self.CP.passive and self.selfdrive.initialized:
       self.enabled, self.active = self.state_machine.update()
+    self.update_notice(state_prev)  # HL-FIX(lkas-button)
 
     # Copy of previous SelfdriveD states for MADS events handling
     self.selfdrive.enabled_prev = self.selfdrive.enabled

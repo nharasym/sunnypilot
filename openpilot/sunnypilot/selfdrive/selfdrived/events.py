@@ -41,6 +41,13 @@ def road_weather_allowance_alert(CP: car.CarParams, CS: car.CarState, sm: messag
   return NormalPermanentAlert(title, left, duration=road_weather_notice.SHOW_S)
 
 
+def lkas_button_notice(text: str, priority: Priority = Priority.LOW) -> Alert:
+  # HL-FIX(lkas-button): one line, silent (where a chime belongs, the enable / disable event of the same press plays it).
+  # MADS re-adds the event every frame for as long as the notice is due, so it ends the moment it stops being true.
+  # LOW: above the startup text and "Audio Unavailable" (LOWER), under driver monitoring and every warning.
+  return Alert(text, "", AlertStatus.normal, AlertSize.small, priority, VisualAlert.none, AudibleAlert.none, .2)
+
+
 # get event name from enum
 EVENT_NAME_SP = {v: k for k, v in EventNameSP.schema.enumerants.items()}
 
@@ -520,5 +527,29 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # drive (selfdrived raises it for one frame, the alert lasts 6 s). ET.PERMANENT only: never part of engaging or not.
   EventNameSP.roadWeatherAllowance: {
     ET.PERMANENT: road_weather_allowance_alert,
+  },
+
+  # HL-FIX(lkas-button): the steering-assist button's notices (sunnypilot/mads/mads.py raises them). ET.PERMANENT only:
+  # the first one shows before selfdrived's init, when no other alert type is in force, and none of them is part of
+  # engaging or not.
+  # A press before the comma has finished starting or before the panda reads the button: nothing was armed.
+  EventNameSP.lkasNotReady: {
+    ET.PERMANENT: lkas_button_notice("Not Ready"),
+  },
+  # Once, after such a press: a press counts now and steering can start. It comes up on the frame the big model's load
+  # ends, which is the frame of the ready chime (bigModelReady, LOW, 0.2 s): LOWER, so the chime's alert stays the
+  # current one for its 0.2 s and the text follows it. At the same priority the alert manager's choice between two alerts
+  # that start on one frame depends on which was seen first.
+  EventNameSP.lkasReady: {
+    ET.PERMANENT: lkas_button_notice("comma ready", Priority.LOWER),
+  },
+  # The press armed steering assist: it starts by itself when the car can be steered (Drive, parking brake off, door
+  # shut, belt on, big model loaded). The "on" chime comes from lkasEnable.
+  EventNameSP.lkasArmed: {
+    ET.PERMANENT: lkas_button_notice("Steering Assist Armed"),
+  },
+  # The press switched an armed steering assist off. The "off" chime comes from lkasDisable.
+  EventNameSP.lkasOff: {
+    ET.PERMANENT: lkas_button_notice("Steering Assist Off"),
   },
 }
