@@ -609,6 +609,13 @@ struct OnroadEventSP @0xda96579883444c35 {
     weatherCautionSlip @42;
     weatherCautionGapLocked @43;
     roadWeatherAllowance @44;  # HL-FEAT(road-weather): the start-of-drive allowance notice
+    # HL-FIX(lkas-button): the steering-assist button's four text notices, raised by MADS (sunnypilot/mads/mads.py): a
+    # press before the comma and the panda can act on it, the one reminder after such a press, a press that armed, and
+    # a press that switched an armed steering assist off
+    lkasNotReady @45;
+    lkasReady @46;
+    lkasArmed @47;
+    lkasOff @48;
   }
 }
 
