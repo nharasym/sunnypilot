@@ -38,6 +38,7 @@ class Pair:
     self.next_camera = camera_phase       # when its next once-a-second frame is due
     self.next_check = check_phase         # the panda's next 1 Hz check
     self.allowed: list[bool] = []         # the panda's permission, frame by frame
+    self.worst = 0                        # the longest the comma steered without the panda's permission, in frames
     self.rig.panda_mode = SafetyModel.elm327
     self.rig.panda_allows = False
 
@@ -77,6 +78,7 @@ class Pair:
         self.safety.mads_heartbeat_check()
         self.next_check += 1.0
     self.allowed.append(bool(self.car_mode and self.safety.get_controls_allowed_lateral()))
+    self.worst = max(self.worst, r.mads.lateral_mismatch_counter)
 
   def to(self, t):
     while self.rig.t < t - 1e-9:
@@ -102,7 +104,7 @@ class Pair:
     return any("controlsMismatchLateral" in f.events_sp for f in self.rig.frames)
 
   def worst_mismatch(self) -> int:
-    return self.rig.mads.lateral_mismatch_counter
+    return self.worst
 
 
 class TestCommaAndPandaAgree(unittest.TestCase):
