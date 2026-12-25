@@ -137,7 +137,9 @@ SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIG
 # bumper, inside the 1.5-7.5 m of the standing cases), it never stood 12 (no rule: nothing says where the line is)
 SIGN_Q_ROLL_V = 4.5         # its standing spot is also remembered while we roll below this (10 mph) ...
 SIGN_Q_LEFT_S = 0.3         # ... and, rolling, it has left once it has not stood for this long (a radar blink is shorter)
-SIGN_Q_ROLL_NEED = 1.5      # a rolling start that would need more than this to stop at the spot is left alone
+SIGN_Q_ROLL_NEED = 1.0      # a rolling start that would need more than this to stop at the spot is left alone, counted
+SIGN_Q_ROLL_SLEW_S = 0.5    # ... after this much more travel: the entry starts at 0 or below and builds at SIGN_Q_JERK
+                            # (review, 2026-12-25: with 1.5 and no allowance every start above 1.25 braked at the 2.5 cap)
 
 # --- an armed stop carried through the turn mode (ToyotaStopSignStopTurn). Measured 2026-12-25 on the 109 camera
 # sightings since 12-20: below its speed a turn signal gives the model a turn, and from that frame the plan's slowest
@@ -148,6 +150,10 @@ SIGN_TURN_AGE_S = 0.5        # modelDataV2SP older than this at the planner says
 SIGN_TURN_PULLBACK = 0.07    # the target is the last one seen, often from 30 m or more. Seen from 30-40 m the stop point
 SIGN_TURN_PULLBACK_MAX = 3.0 # later sat a median 2.2-2.5 m nearer (from 20 m: 1.4, from 12 m: 0.6; largest 5.5): pulled
                              # back once by this share of the distance still to go, at most this
+SIGN_TURN_YAW_MAX = 0.6      # rad (34 deg). A kept stop is given up once the car has turned this far since the turn mode
+                             # began: at a stop sign the stop comes before the turn, so a car that has turned went
+                             # somewhere else (a driveway or side street short of the sign). Without it only the camera
+                             # rule is left, 4.5 s after the camera lost the sign (review, 2026-12-25)
 
 # --- go after the accelerator at a stop sign (StopSign.go). Measured 2026-12: at 3 sign stops the hold was released by
 # the accelerator, but stopped at the sign the model keeps its stop flag up, so the brake came back 0.15-0.25 s after

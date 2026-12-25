@@ -417,6 +417,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       cameraLost @14;
       queueTimeout @15;
       queueStopped @16;       # the car stopped well short of the target (something else stopped it)
+      turned @17;             # a stop kept through the turn mode was given up: the car has turned (the sign was not its stop)
     }
   }
 
