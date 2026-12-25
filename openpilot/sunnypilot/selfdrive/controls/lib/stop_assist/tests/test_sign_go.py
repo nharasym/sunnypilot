@@ -19,6 +19,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers i
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.test_planner_integration import FakePM, make_frame, new_planner
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.test_stop_sign import Cam, Params, SignSim, filled
 
+SOLVER_ACCEL = 1.0   # what the fake solver of test_planner_integration asks with no car ahead (its FakeMpc.MPC_ACCEL)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPENPILOT = os.path.abspath(os.path.join(HERE, *[os.pardir] * 6))
 
@@ -370,7 +372,7 @@ class TestGoEnd(unittest.TestCase):
     recs = sim.run(40)
     self.assertIsNone(ss._go_fade)
     fade = [after[2] for before, after in cam.changed[n - 1:]]
-    self.assertGreaterEqual(len(fade), 6)                       # 0.6 -> 0 at 1.5 m/s^3 = 0.4 s = 8 frames
+    self.assertGreaterEqual(len(fade), 6)                       # 1.2 -> 0 at 1.5 m/s^3 = 0.8 s = 16 frames
     self.assertAlmostEqual(fade[0][0], C.SIGN_GO_ACCEL, delta=1e-6)
     for a, b in itertools.pairwise(fade):
       self.assertAlmostEqual(a[0] - b[0], C.SIGN_GO_FADE_JERK * 0.05, delta=1e-6)   # no step
@@ -381,7 +383,7 @@ class TestGoEnd(unittest.TestCase):
     sim, _, ss = held()
     tap(sim)
     sim.run_until(lambda r: r['v'] > 0.5)
-    sim.a_model_override = 1.0
+    sim.a_model_override = C.SIGN_GO_ACCEL + 0.4
     sim.run_until(lambda r: not ss._go_on, max_frames=400)
     self.assertIsNone(ss._go_fade)
 
@@ -692,7 +694,7 @@ class TestGoHandBack(unittest.TestCase):
     self.assertEqual(ss.go_cruise(0.08), C.SIGN_GO_ACCEL)
     self.assertEqual(type(ss.go_cruise(0.08)), float)
     self.assertEqual(ss.go_cruise(-0.3), C.SIGN_GO_ACCEL)
-    self.assertEqual(ss.go_cruise(0.9), 0.9)                     # never lowered
+    self.assertEqual(ss.go_cruise(C.SIGN_GO_ACCEL + 0.3), C.SIGN_GO_ACCEL + 0.3)   # never lowered
     self.assertTrue(math.isnan(ss.go_cruise(math.nan)))          # not a number stays so
     # it lasts one frame: a frame that is not a reset frame of a go gives nothing
     ss._f = frame(v=0.0, standstill=True, gas=False, s=4.0, t=10 ** 10 + 50_000_000)
@@ -728,10 +730,11 @@ class TestGoHandBack(unittest.TestCase):
       sim, cam, ss = held()
       cam.use_reset = use_reset
       sim.cruise_accel = 0.08          # the planner in reset under the foot: the standing car's own accel
+      sim.mpc_accel = C.SIGN_GO_ACCEL + 0.3   # the solver asks more than the go accel: the go is what the car gets
       sim.gas = True
       down = sim.run(6)
       sim.gas = False
-      sim.cruise_accel = 0.68          # the law's first frame from the go accel
+      sim.cruise_accel = C.SIGN_GO_ACCEL + 0.08   # the law's first frame from the go accel
       up = sim.run(10)
       if use_reset:
         self.assertFalse(any(r['out_stop'] for r in down + up))
@@ -787,8 +790,10 @@ class TestGoHandBackInThePlanner(unittest.TestCase):
     self.assertEqual([stop for _, stop in run.down], [True] + [False] * (len(run.down) - 1))
     self.assertFalse(any(stop for _, stop in run.up))
     self.assertEqual(run.a_cruise_at_lift, C.SIGN_GO_ACCEL)
-    self.assertAlmostEqual(run.up[0][0], C.SIGN_GO_ACCEL, places=5)        # the first plan after the foot lifted
-    self.assertTrue(all(a >= C.SIGN_GO_ACCEL - 1e-5 for a, _ in run.up))
+    # the first plan after the foot lifted: the go accel, or the solver's own request when that is lower (the fake
+    # solver here asks SOLVER_ACCEL; the go only raises the model's entry and starts the cruise law, it lifts no other)
+    self.assertAlmostEqual(run.up[0][0], min(C.SIGN_GO_ACCEL, SOLVER_ACCEL), places=5)
+    self.assertTrue(all(a >= min(C.SIGN_GO_ACCEL, SOLVER_ACCEL) - 1e-5 for a, _ in run.up))
     self.assertFalse(run.p.stop_sign._faulted)
 
   def test_as_called_up_to_r108_it_lifted_onto_a_stop_flag_and_a_climb_from_zero(self):
@@ -882,7 +887,7 @@ class TestGoWiring(unittest.TestCase):
     self.assertIn('go', custom.LongitudinalPlanSP.StopSign.schema.fields)
 
   def test_constants(self):
-    self.assertEqual((C.SIGN_GO_ACCEL, C.SIGN_GO_TRAVEL_M, C.SIGN_GO_V, C.SIGN_GO_MAX_S), (0.6, 3.0, 1.34, 5.0))
+    self.assertEqual((C.SIGN_GO_ACCEL, C.SIGN_GO_TRAVEL_M, C.SIGN_GO_V, C.SIGN_GO_MAX_S), (1.2, 3.0, 1.34, 5.0))
     self.assertFalse(hasattr(C, 'SIGN_GO_A0') or hasattr(C, 'SIGN_GO_JERK'))   # no ramp up to the go accel
     self.assertGreater(C.SIGN_GO_ACCEL, 0.3)   # above the car controller's PERMIT_BRAKING line (opendbc toyota carcontroller)
     self.assertEqual((C.SIGN_GO_HELD_M, C.SIGN_GO_MODEL_BRAKE, C.SIGN_GO_END_M, C.SIGN_GO_ARM_BLOCK_M), (1.5, 0.3, 6.0, 10.0))

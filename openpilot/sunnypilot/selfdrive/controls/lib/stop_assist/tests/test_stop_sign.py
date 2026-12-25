@@ -23,8 +23,8 @@ ROLL_V = 1.8
 
 
 class Params:
-  def __init__(self, on=True, queue=False):
-    self.d = {"ToyotaStopSignStop": on, "ToyotaStopSignStopQueue": queue}
+  def __init__(self, on=True, queue=False, turn=False):
+    self.d = {"ToyotaStopSignStop": on, "ToyotaStopSignStopQueue": queue, "ToyotaStopSignStopTurn": turn}
     self.reads = 0
 
   def get_bool(self, key, block=False):
@@ -78,9 +78,9 @@ class SignSim(Sim):
     return x, v, a_model, False
 
 
-def make(on=True, queue=False, **kw):
+def make(on=True, queue=False, turn=False, **kw):
   ev = FakeEvents()
-  p = Params(on, queue)
+  p = Params(on, queue, turn)
   ss = StopSign(NS(openpilotLongitudinalControl=True), ev, p)
   cam = Cam(ss)
   return SignSim(cam, **kw), cam, ss, ev, p

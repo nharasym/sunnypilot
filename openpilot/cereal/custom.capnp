@@ -383,6 +383,8 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     queue @11 :Bool;          # this episode is the stop after a car ahead left (ToyotaStopSignStopQueue)
     queueEnabled @12 :Bool;   # the ToyotaStopSignStopQueue setting
     go @13 :Bool;             # the model's planner entry was raised this frame (go after the accelerator at a sign)
+    turnKept @14 :Bool;       # this frame's approach was kept by the turn-mode rule (the plan is the turn's: no dropout)
+    turnEnabled @15 :Bool;    # the ToyotaStopSignStopTurn setting
 
     enum State {
       off @0;
