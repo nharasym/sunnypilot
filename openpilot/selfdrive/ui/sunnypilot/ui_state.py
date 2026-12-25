@@ -12,6 +12,7 @@ from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
+from openpilot.sunnypilot.angle_steer.rules import keeps_torque_settings  # HL-FEAT(angle-steer)
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
@@ -232,6 +233,16 @@ class UIStateSP:
       return None
     return state if isinstance(state, dict) else None
 
+  def _keeps_torque_settings(self, CP) -> bool:
+    # HL-FEAT(angle-steer): the rule is sunnypilot/angle_steer/rules.py: the latch flag in CarParamsSP, or CarParams alone
+    # for the moment at a car start when this thread holds the new CarParams next to the old CarParamsSP. This runs on the
+    # params thread, which has no guard of its own, so it must never raise; if the rule cannot be read the settings are
+    # kept, which deletes nothing
+    try:
+      return keeps_torque_settings(CP, self.CP_SP)
+    except Exception:
+      return True
+
   def _enforce_constraints(self) -> None:
     has_long = self.has_longitudinal_control
     CP = self.CP
@@ -246,7 +257,9 @@ class UIStateSP:
         self.params.put_bool("NeuralNetworkLateralControl", False, block=True)
 
       # Angle or curvature steering: no torque-based lateral controls
-      if CP.steerControlType != car.CarParams.SteerControlType.torque:
+      # HL-FEAT(angle-steer): except on the car that is steered by angle only because the Angle Steering switch is latched:
+      # its three torque settings wait, untouched, for the first start with the switch off again
+      if CP.steerControlType != car.CarParams.SteerControlType.torque and not self._keeps_torque_settings(CP):
         self.params.remove("EnforceTorqueControl")
         self.params.remove("NeuralNetworkLateralControl")
         self.params.remove("LateralJerkTorqueController")

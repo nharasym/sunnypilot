@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, Bi
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.angle_steer.page_mici import angle_steer_row_mici, torque_feel_row_mici  # HL-FEAT(angle-steer)
 from openpilot.sunnypilot.device_lock.lock_setup_mici import device_lock_circle_button_mici  # HL-FEAT(device-lock)
 from openpilot.sunnypilot.home_tunnel.page_mici import home_tunnel_row_mici  # HL-FEAT(home-tunnel)
 from openpilot.sunnypilot.log_archive.page_mici import log_archive_row_mici  # HL-FEAT(log-archive)
@@ -51,6 +52,11 @@ class SettingsLayoutSP(OP.SettingsLayout):
     # HL-FEAT(home-tunnel): the tunnel's switch and status, after the torque row, through the same add_widget path
     sc.add_widget(home_tunnel_row_mici())
     sc._items.insert(3, sc._items.pop())
+    # HL-FEAT(angle-steer): the Angle Steering switch and its sub-setting, after the tunnel row, through the same add_widget path
+    sc.add_widget(angle_steer_row_mici())
+    sc._items.insert(4, sc._items.pop())
+    sc.add_widget(torque_feel_row_mici())
+    sc._items.insert(5, sc._items.pop())
 
     self.icon_offroad_enable = gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/always_offroad.png", BIG_ICON_SIZE,
                                                BIG_ICON_SIZE)

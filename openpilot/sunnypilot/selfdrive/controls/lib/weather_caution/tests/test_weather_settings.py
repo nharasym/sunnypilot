@@ -95,7 +95,8 @@ class TestVehicleYaml(unittest.TestCase):
   def setUp(self):
     self.text = _read(VEHICLE_YAML)
     i = self.text.index(f"- key: {KEY}\n")
-    self.block = self.text[i:]
+    # HL-FEAT(angle-steer), changed on purpose: the item is no longer the last one in the file, so its block ends at the next
+    self.block = self.text[i:self.text.index("\n  - key: ", i)]
 
   def test_item_sits_in_the_toyota_section_once(self):
     start = self.text.index("- id: toyota")
@@ -125,7 +126,8 @@ class TestCompiledSettings(unittest.TestCase):
   def test_compiled_once_at_the_end_of_the_toyota_list(self):
     self.assertEqual(self.keys.count(KEY), 1)
     self.assertEqual(_read(SETTINGS_JSON).count('"' + KEY + '"'), 1)
-    self.assertEqual(self.keys[-1], KEY)
+    # HL-FEAT(angle-steer), changed on purpose: two rows were appended after it (angle_steer/tests/test_angle_steer_settings.py)
+    self.assertEqual(self.keys[-3:], [KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")

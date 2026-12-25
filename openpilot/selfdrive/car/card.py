@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.steer_mode_learned import swap_learned_values  # HL-FEAT(angle-steer)
 
 REPLAY = "REPLAY" in os.environ
 
@@ -161,6 +162,11 @@ class Car:
     prev_cp = self.params.get("CarParamsPersistent")
     if prev_cp is not None:
       self.params.put("CarParamsPrevRoute", prev_cp, block=True)
+
+    # HL-FEAT(angle-steer): on a start in the other steering mode (the Angle Steering switch), the values the car learned
+    # are swapped for that mode's own, together with the CarParamsPrevRoute that validates them. After the write above and
+    # before CarParams below, which every learner waits for. It does nothing on a start in the same mode and never raises
+    swap_learned_values(self.params, self.CP, self.CP_SP)
 
     # Write CarParams for controls and radard
     cp_bytes = self.CP.to_bytes()
