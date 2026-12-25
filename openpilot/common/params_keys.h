@@ -290,9 +290,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"StopAssistLightsMoreStops", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(stop-sign): "Stop Sign: Full Stop" (stop_assist/stop_sign.py): a full stop, held until the accelerator, where the car
     // camera's stop sign (0x36D) and openpilot's own plan agree; and its second switch, the stop at the line after a car ahead
-    // left. Both read every 3 s, no restart; sunnylink Vehicle page; default OFF
+    // left; and its third, an armed stop carried through the turn mode of a turn signal. All read every 3 s, no restart;
+    // sunnylink Vehicle page; default OFF
     {"ToyotaStopSignStop", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaStopSignStopQueue", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"ToyotaStopSignStopTurn", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(pass-accel): passing acceleration on a left turn signal (sunnypilot/selfdrive/controls/lib/pass_accel): the
     // lead-follow and model requests are lifted to a Toyota-shaped pass request under conditions. Read every 3 s by the
     // planner, no restart; sunnylink Vehicle page; default OFF

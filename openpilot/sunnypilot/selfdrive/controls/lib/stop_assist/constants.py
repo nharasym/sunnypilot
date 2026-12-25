@@ -132,6 +132,22 @@ SIGN_Q_JERK = 3.0           # slew of the creep's command
 SIGN_Q_HOLD_REM = 1.5       # a standstill within this of the target is our stop: hold. Farther off, something else stopped the car
 SIGN_Q_MAX_S = 20.0         # a creep longer than this is given up
 SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIGN_Q_LEAD_MAX: it only moved up one place
+# ... and the same stop when we were still rolling up as it left. Measured 2026-12-25 (26 second-in-line cases since
+# 12-20): it stood and we stood 10, it stood and we rolled 4 (the owner's own stop then 2.2 and 6.0 m beyond its rear
+# bumper, inside the 1.5-7.5 m of the standing cases), it never stood 12 (no rule: nothing says where the line is)
+SIGN_Q_ROLL_V = 4.5         # its standing spot is also remembered while we roll below this (10 mph) ...
+SIGN_Q_LEFT_S = 0.3         # ... and, rolling, it has left once it has not stood for this long (a radar blink is shorter)
+SIGN_Q_ROLL_NEED = 1.5      # a rolling start that would need more than this to stop at the spot is left alone
+
+# --- an armed stop carried through the turn mode (ToyotaStopSignStopTurn). Measured 2026-12-25 on the 109 camera
+# sightings since 12-20: below its speed a turn signal gives the model a turn, and from that frame the plan's slowest
+# point is the turn's (10-11 mph), not the roll at the sign (3-4 mph). Armed approaches without the turn mode: 31 of 32
+# carried to the stop; with it 27 of 39 (5 lost to DROP_MAX_S, 7 to the green rule). On video 11 of those 12 are the
+# stop sign at the junction the owner turned at (1 too dark to tell).
+SIGN_TURN_AGE_S = 0.5        # modelDataV2SP older than this at the planner says nothing (it is sent with every model frame)
+SIGN_TURN_PULLBACK = 0.07    # the target is the last one seen, often from 30 m or more. Seen from 30-40 m the stop point
+SIGN_TURN_PULLBACK_MAX = 3.0 # later sat a median 2.2-2.5 m nearer (from 20 m: 1.4, from 12 m: 0.6; largest 5.5): pulled
+                             # back once by this share of the distance still to go, at most this
 
 # --- go after the accelerator at a stop sign (StopSign.go). Measured 2026-12: at 3 sign stops the hold was released by
 # the accelerator, but stopped at the sign the model keeps its stop flag up, so the brake came back 0.15-0.25 s after
@@ -142,7 +158,9 @@ SIGN_Q_REQUEUE_S = 0.5      # the car ahead standing again this long, within SIG
 # the hybrid's creep, which its PCM holds with the brake while PERMIT_BRAKING is set (it is below +0.3): 2,600 N for 0.4 s
 # after a tap that had released the brake. The go accel is therefore asked in the first frame after the foot lifts, the
 # cruise entry's stop flag is cleared while the planner is in reset, and the cruise law starts from the go accel ---
-SIGN_GO_ACCEL = 0.6         # the model's entry is raised to at least this (the owner's own starts there: 1.0-2.6), at once
+SIGN_GO_ACCEL = 1.2         # the model's entry is raised to at least this, at once. 0.6 until 2026-12-25: the owner pressed
+                            # the accelerator again 0.8 s after the tap ("too gentle"); his own starts there are 1.0-2.6,
+                            # the car's own start behind a car that moves off asked 1.55
 SIGN_GO_TRAVEL_M = 3.0      # done after this much travel ...
 SIGN_GO_V = 1.34            # ... at or above this speed (3 mph): the model drives on by itself from here
 SIGN_GO_MAX_S = 5.0         # given up this long after the foot lifted if the car has not got there (something is in the way)
@@ -150,7 +168,7 @@ SIGN_GO_HELD_M = 1.5        # "this feature held the car here": within this of w
 SIGN_GO_MODEL_BRAKE = 0.3   # the model braking harder than this ends it (standing at a sign it asks -0.1 to +0.1; rolling, +0.4 and up)
 SIGN_GO_END_M = 6.0         # this much travel ends it whatever the speed (a foot held down at a crawl keeps no go alive)
 SIGN_GO_ARM_BLOCK_M = 10.0  # a go taken on the camera alone: no arming for this much travel (as RELEASED_TRAVEL_M)
-SIGN_GO_FADE_JERK = 1.5     # a go that ended by travel eases its floor out at this rate (0.6 -> 0 in 0.4 s)
+SIGN_GO_FADE_JERK = 1.5     # a go that ended by travel eases its floor out at this rate (1.2 -> 0 in 0.8 s)
 SIGN_GO_CAM_PAST_M = 40.0   # after a go ended by travel the camera alone starts no new one for this much travel (its report
                             # outlived the sign by about 5 s / 15-20 m in the 2026-12 logs)
 SIGN_GO_PAST_LEAD_M = 30.0  # ... and only while a car is ahead within this (the owner, 2026-12-20: with nobody ahead the second

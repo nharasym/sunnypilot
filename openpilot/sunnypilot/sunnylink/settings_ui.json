@@ -2704,7 +2704,20 @@
           "key": "ToyotaStopSignStopQueue",
           "widget": "toggle",
           "title": "Stop Sign: Also After A Car Ahead Leaves",
-          "description": "When you were stopped behind a car at a stop sign and it drives off, the car creeps up to about where that car's front bumper stood, stops again and stays stopped until you tap the accelerator. The stop point is a guess from where the car ahead stood (the camera gives no distance and openpilot's plan is no help at walking speed), so it can be several feet off the line either way. If the car ahead only moved up one place in a queue, the car follows it as usual. Default off.",
+          "description": "When a car ahead has stopped at a stop sign and drives off, with you stopped behind it or still rolling up below 10 mph, the car creeps up to about where that car's front bumper stood, stops and stays stopped until you tap the accelerator. A car ahead that rolls through without stopping gives no such point, so that stop is still yours. The stop point is a guess from where the car ahead stood (the camera gives no distance and openpilot's plan is no help at walking speed), so it can be several feet off the line either way. If the car ahead only moved up one place in a queue, the car follows it as usual. Default off.",
+          "enablement": [
+            {
+              "type": "param",
+              "key": "ToyotaStopSignStop",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "ToyotaStopSignStopTurn",
+          "widget": "toggle",
+          "title": "Stop Sign: Keep Stopping With The Signal On",
+          "description": "With a turn signal on below about 20 mph, openpilot plans the turn and its plan no longer shows the stop, so without this the car lets go of a stop it had started, about 40 ft before the sign. With it on, a stop that had started is finished (full stop, tap the accelerator to go) as long as the car's camera keeps showing the sign. It aims at the stop point last seen, pulled back a few feet, so it may stop a little short. It does not make the car stop at more signs. A sign first seen with the signal already on is still yours. Your pedals always override. Default off.",
           "enablement": [
             {
               "type": "param",

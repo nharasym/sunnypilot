@@ -31,9 +31,21 @@ sign, the plan gives no stop point once that car leaves (below ~3 m/s it is the 
 taken to be where the car ahead's front bumper stood: its radar distance while both stood + SIGN_Q_LEAD_LEN, less the
 offset. From there the entry is a speed envelope (creep at most SIGN_Q_V_MAX, down to 0 at the target) and then the
 same hold. If the car ahead stops again close by, it only moved up a place: the episode ends and the follow planner
-has the car, as stock. HERE THE COMMA DOES NOT AGREE WITH ANYTHING: this part acts on the camera and the radar alone.
+has the car, as stock. The same stop is taken when we were still rolling up (below SIGN_Q_ROLL_V) as that car, which
+had stood, left: its spot is remembered in road coordinates, and it has left once it has not stood for SIGN_Q_LEFT_S.
+A car that never stood gives no spot and no stop. HERE THE COMMA DOES NOT AGREE WITH ANYTHING: this part acts on the camera and the radar alone.
 Evidence is 6 logged cases with the true stop 1.5-7.5 m beyond the lead's rear bumper, so expect errors of a car's
 half-length either way.
+
+The turn mode (its own switch, ToyotaStopSignStopTurn). Below its speed a turn signal gives the model a turn
+(modelDataV2SP.laneTurnDirection), and from that frame the plan is the turn's: its slowest point is the turn speed, the
+comma side goes false and stays false, and the model's action says nothing about the sign. So an approach that was
+armed (camera AND plan, as always) is carried through it: on a turn-mode frame without our stop the dropout clock does
+not run, the green rule is not read and the law is not clamped to the model's action. The target stays the last one
+seen, pulled back once by SIGN_TURN_PULLBACK of the distance to go (a stop point seen from far sits nearer in the end).
+What still ends it: the camera silent SIGN_CAM_LOST_S with more than FREEZE_M to go, a car ahead taking the stop, the
+pedals, a disengage, the setting. When the turn mode ends before the stop the dropout clock starts from that frame.
+Arming is unchanged: a sign first seen with the turn mode already on is not taken.
 
 Go after the accelerator (go(), no switch of its own). The hold ends on the accelerator, but stopped at the sign the
 model keeps asking to stop, so the planner would brake again the moment the foot lifts. The accelerator pressed at a
@@ -126,6 +138,15 @@ class StopSign(StopAssist):
     self._q_t0 = 0
     self._q_requeue_t0: int | None = None
     self._q_episode = False
+    self._q_moving = False             # the last IDLE frame was not a standstill
+    self._q_v_cap = C.SIGN_Q_V_MAX     # the creep's speed cap: SIGN_Q_V_MAX, or the speed we rolled at when it began
+    self._q_hold_left_s: float | None = None   # odometer where the last HOLD ended: no rolling start for that sign again
+    self._stock_min = 0.0              # the planner's output without us, this frame
+    # the turn mode
+    self._turn_on = False              # the ToyotaStopSignStopTurn setting
+    self._turn = False                 # the setting is on and the model was given a turn this frame
+    self._turn_kept = False            # this frame's approach was kept by the turn-mode rule
+    self._turn_pulled = False          # this episode's target was pulled back already
     # go after the accelerator
     self._f = None             # this frame's inputs (None: nothing was read)
     self._go_on = False
@@ -146,6 +167,7 @@ class StopSign(StopAssist):
       self.params = Params()
     self._setting_on = bool(self.params.get_bool("ToyotaStopSignStop"))
     self._queue_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopQueue"))
+    self._turn_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopTurn"))
     self._offset_setting_m = C.SIGN_OFFSET_M
 
   def _set_rules(self, more: bool) -> None:
@@ -156,6 +178,8 @@ class StopSign(StopAssist):
 
   def _off(self) -> list:
     self._cam = False
+    self._turn = False
+    self._turn_kept = False
     self._q_reset()
     return super()._off()
 
@@ -181,6 +205,8 @@ class StopSign(StopAssist):
         f.d_raw = None
     self._plan_stop_m = f.d_raw if f.d_raw is not None else -1.0
     self._cam = self._read_camera(sm, f.t)
+    self._turn = self._turn_on and self._read_turn(sm, f.t)
+    self._turn_kept = False
     # FINAL rides through a short model gap: the base odometer skips a gap, so advance it by the speed now (the car is
     # braking: this overstates the travel, which stops the car earlier, never later)
     if (self._state == State.FINAL and f.gap and f.dt is not None and 0.0 < f.dt <= C.SIGN_FINAL_GAP_MAX_S and
@@ -197,6 +223,20 @@ class StopSign(StopAssist):
     try:
       t_cs = int(sm.logMonoTime['carStateSP'])
       return t_cs > 0 and abs(t - t_cs) <= _ns(C.SIGN_CAM_AGE_S) and bool(sm['carStateSP'].stopSignCam)
+    except Exception:
+      return False
+
+  @staticmethod
+  def _read_turn(sm, t: int) -> bool:
+    """The turn mode: the model was given a turn (modelDataV2SP.laneTurnDirection is not none: a turn signal below the
+    lane turn speed, the same value modeld sent with this model frame), from a message no older than SIGN_TURN_AGE_S.
+    Anything else (no message, an old one, a read error) is no turn mode: the approach then runs as without the switch."""
+    try:
+      t_md = int(sm.logMonoTime['modelDataV2SP'])
+      if not (t_md > 0 and abs(t - t_md) <= _ns(C.SIGN_TURN_AGE_S)):
+        return False
+      d = sm['modelDataV2SP'].laneTurnDirection
+      return int(getattr(d, 'raw', d)) != 0
     except Exception:
       return False
 
@@ -219,6 +259,8 @@ class StopSign(StopAssist):
       ss.queue = bool(self._q_episode)
       ss.queueEnabled = bool(self._queue_on)
       ss.go = bool(self._go_out)
+      ss.turnKept = bool(self._turn_kept)
+      ss.turnEnabled = bool(self._turn_on)
     except Exception:
       self._fault("fill")
       try:
@@ -357,6 +399,7 @@ class StopSign(StopAssist):
       self.events_sp.add(event)
 
   def _run(self, f, candidates) -> list:
+    self._stock_min = min((float(c[0]) for c in candidates), default=0.0)
     if self._state in (State.FINAL, State.HOLD):
       return self._committed(f, candidates)
     out = super()._run(f, candidates)
@@ -367,6 +410,8 @@ class StopSign(StopAssist):
   def _committed(self, f, candidates) -> list:
     """FINAL and HOLD. The pedals and a disengage first, whatever else is wrong with the frame; then nothing but the
     setting (FINAL eases out, a hold stays) and a long model gap in FINAL end the stop."""
+    if self._state == State.HOLD and (f.gas or f.brake or not f.long_active or not f.enabled):
+      self._q_hold_left_s = f.s  # this sign's stop is done: _queue_watch starts no rolling one for it
     if f.gas:
       if self._state == State.HOLD and f.standstill:
         self._go_held_s = f.s  # go(): the driver's go at this sign
@@ -387,6 +432,8 @@ class StopSign(StopAssist):
   def _end(self, state: int, reason: int) -> list:
     self._q_episode = False
     self._q_requeue_t0 = None
+    self._q_v_cap = C.SIGN_Q_V_MAX
+    self._turn_pulled = False
     self._q_reset()
     return super()._end(state, reason)
 
@@ -430,6 +477,7 @@ class StopSign(StopAssist):
     if f.t - self._confirm_t0 < _ns(C.SIGN_CONFIRM_S) or len(self._window) < C.SIGN_CONFIRM_MIN or not points_agree(self._window):
       return []
     self._offset_m = C.SIGN_OFFSET_M
+    self._turn_pulled = False
     self._tracker.start(self._window, self._offset_m, f.s)
     self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)  # start from the planner's current output: the first entry is no step
     self._t_our_stop = f.t
@@ -442,7 +490,38 @@ class StopSign(StopAssist):
       self._cam_t = f.t
     elif f.t - self._cam_t >= _ns(C.SIGN_CAM_LOST_S) and self._tracker.target - f.s > C.FREEZE_M:
       return self._ramp(Reason.CAMERA_LOST, f, stock_min)
+    if self._turn and not seeded and not self._ours(f):
+      return self._approach_turn(f, stock_min)
     return super()._approach(f, stock_min, seeded)
+
+  def _approach_turn(self, f, stock_min: float) -> list:
+    """APPROACH on a turn-mode frame whose plan does not show our stop (none, or one well beyond it): the plan is the
+    turn's, so this is no dropout. The armed stop is kept; the camera rule above, the car ahead, the pedals, a disengage
+    and the setting (the guards in _run) still end it. The law is not clamped: the model's action is the turn's too."""
+    tr = self._tracker
+    if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, tr.target + self._offset_m - f.s, f.v, self._lead_through):
+      return self._ramp(Reason.LEAD, f, stock_min)
+    if not self._turn_pulled:
+      # the target is now the last one seen: a stop point seen from far sits nearer in the end (constants.py)
+      self._turn_pulled = True
+      rem = tr.target - f.s
+      if not tr.frozen and math.isfinite(rem) and rem > C.FREEZE_M:
+        pull = min(C.SIGN_TURN_PULLBACK * rem, C.SIGN_TURN_PULLBACK_MAX)
+        # comfort before position: never nearer than a stop the arm rule would still have taken (SIGN_MAX_NEED)
+        pull = max(min(pull, rem - f.v * f.v / (2.0 * C.SIGN_MAX_NEED)), 0.0) if math.isfinite(f.v) else 0.0
+        tr.target -= pull
+        if tr.anchor is not None:
+          tr.anchor -= pull
+    # the clocks restart from here if the turn mode ends before the stop
+    self._t_our_stop = f.t
+    self._drop_a0 = None
+    self._new_stop_t0 = None
+    tr.update(None, f.s, f.dt)  # keeps the target; may record the anchor
+    if tr.target - f.s <= C.FREEZE_M or f.v < C.FREEZE_V:
+      self._state = State.FINAL
+      tr.freeze()
+    self._turn_kept = True
+    return self._law(f, clamp=False)
 
   def _final(self, f, stock_min: float) -> list:
     if f.standstill:
@@ -463,30 +542,69 @@ class StopSign(StopAssist):
     self._q_cam_t = None
 
   def _queue_watch(self, f) -> bool:
-    """IDLE. Standing behind a standing car with the camera's stop sign: remember how far ahead it stands. The frame
-    we move off: start the creep to where its front bumper stood (True), if all of that is recent."""
+    """IDLE. Behind a standing car with the camera's stop sign: remember where it stands, in road coordinates (its rear
+    bumper). Standing behind it: the frame we move off, start the creep to where its front bumper stood (True), if all
+    of that is recent. Still rolling up below SIGN_Q_ROLL_V: the same, once it has not stood for SIGN_Q_LEFT_S."""
     if f.standstill:
-      self._q_s = f.s
+      self._q_moving = False
       if self._cam:
         self._q_cam_t = f.t
-      standing = (f.lead_present and math.isfinite(f.lead_drel) and math.isfinite(f.lead_vrel) and
-                  0.0 < f.lead_drel <= C.SIGN_Q_LEAD_MAX and abs(f.v + f.lead_vrel) < C.SIGN_Q_LEAD_STILL)
-      if standing:
-        self._q_d.append(f.lead_drel)
+      if self._lead_stands(f):
+        self._q_d.append(f.s + f.lead_drel)
         del self._q_d[:-C.SIGN_Q_SAMPLES]
         self._q_t_lead = f.t
       elif self._q_d and f.t - self._q_t_lead > _ns(C.SIGN_Q_MEMORY_S):
         self._q_d = []
       return False
-    ok = (len(self._q_d) >= C.SIGN_Q_SAMPLES_MIN and f.t - self._q_t_lead <= _ns(C.SIGN_Q_MEMORY_S) and
-          self._q_cam_t is not None and f.t - self._q_cam_t <= _ns(C.SIGN_CAM_LOST_S) and
-          f.v < C.ARM_V_MIN and not f.force_decel and f.t >= self._arm_block_until)
-    d0 = median(self._q_d) if ok else 0.0
-    self._q_reset()
-    if not ok:
+    recent = (len(self._q_d) >= C.SIGN_Q_SAMPLES_MIN and f.t - self._q_t_lead <= _ns(C.SIGN_Q_MEMORY_S) and
+              self._q_cam_t is not None and f.t - self._q_cam_t <= _ns(C.SIGN_CAM_LOST_S) and
+              not f.force_decel and f.t >= self._arm_block_until)
+    if not self._q_moving:
+      # the frame we move off
+      self._q_moving = True
+      ok = recent and f.v < C.ARM_V_MIN
+      spot = median(self._q_d) if ok else 0.0
+      self._q_reset()
+      return ok and self._queue_start(f, spot, C.SIGN_Q_V_MAX, C.SIGN_Q_A_MAX)
+    # rolling up behind it
+    if self._q_hold_left_s is not None:
+      if self._cam and f.s - self._q_hold_left_s < C.SIGN_GO_CAM_PAST_M:
+        self._q_reset()
+        return False  # the camera still reports the sign we stopped at: one stop per sign
+      self._q_hold_left_s = None
+    if not (math.isfinite(f.v) and f.v < C.SIGN_Q_ROLL_V):
+      self._q_reset()
       return False
+    if self._cam:
+      self._q_cam_t = f.t
+    if self._lead_stands(f):
+      self._q_d.append(f.s + f.lead_drel)
+      del self._q_d[:-C.SIGN_Q_SAMPLES]
+      self._q_t_lead = f.t
+      return False
+    if not self._q_d:
+      return False
+    since = f.t - self._q_t_lead
+    if since > _ns(C.SIGN_Q_MEMORY_S):
+      self._q_reset()
+      return False
+    if since < _ns(C.SIGN_Q_LEFT_S):
+      return False  # a radar blink is not the car leaving
+    spot = median(self._q_d) if recent else 0.0
+    rem = spot + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M - f.s
+    ok = recent and rem > C.RESERVE_M and required_decel(f.v, rem - C.RESERVE_M) <= C.SIGN_Q_ROLL_NEED
+    self._q_reset()
+    return ok and self._queue_start(f, spot, max(C.SIGN_Q_V_MAX, f.v), _clip(self._stock_min, -C.A_CAP, C.SIGN_Q_A_MAX))
+
+  @staticmethod
+  def _lead_stands(f) -> bool:
+    return (f.lead_present and math.isfinite(f.lead_drel) and math.isfinite(f.lead_vrel) and
+            0.0 < f.lead_drel <= C.SIGN_Q_LEAD_MAX and abs(f.v + f.lead_vrel) < C.SIGN_Q_LEAD_STILL)
+
+  def _queue_start(self, f, spot: float, v_cap: float, a0: float) -> bool:
+    """spot: where the car ahead's rear bumper stood (road coordinates). Always True."""
     self._tracker.reset()
-    self._tracker.target = self._q_s + d0 + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M
+    self._tracker.target = spot + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M
     self._tracker.frozen = True
     self._offset_m = C.SIGN_OFFSET_M
     self._state = State.QUEUE
@@ -494,8 +612,9 @@ class StopSign(StopAssist):
     self._q_episode = True
     self._q_t0 = f.t
     self._q_requeue_t0 = None
+    self._q_v_cap = v_cap
     self._cam_t = f.t
-    self._a_cmd = C.SIGN_Q_A_MAX
+    self._a_cmd = a0
     return True
 
   def _queue(self, f, stock_min: float) -> list:
@@ -525,8 +644,17 @@ class StopSign(StopAssist):
         return self._hold(f)
       return self._end(State.IDLE, Reason.QUEUE_STOPPED)
 
-    v_t = min(C.SIGN_Q_V_MAX, math.sqrt(2.0 * C.SIGN_Q_DECEL * max(rem - C.RESERVE_M, 0.0)))
-    a = _clip(C.SIGN_Q_K * (v_t - f.v), -C.A_CAP, C.SIGN_Q_A_MAX)
+    v_env = math.sqrt(2.0 * C.SIGN_Q_DECEL * max(rem - C.RESERVE_M, 0.0))
+    if math.isfinite(f.v):
+      # a rolling start: the cap comes down with the car, to the creep speed and no lower (it never speeds up again)
+      self._q_v_cap = max(C.SIGN_Q_V_MAX, min(self._q_v_cap, f.v))
+    v_t = min(self._q_v_cap, v_env)
+    a = C.SIGN_Q_K * (v_t - f.v)
+    if self._q_v_cap > C.SIGN_Q_V_MAX and v_env < self._q_v_cap:
+      # a rolling start meets the envelope at speed: its own deceleration is fed forward, or the car lags it and
+      # then brakes twice as hard (a standing start creeps below it and never needed this)
+      a -= C.SIGN_Q_DECEL
+    a = _clip(a, -C.A_CAP, C.SIGN_Q_A_MAX)
     step = C.SIGN_Q_JERK * self._dt(f)
     a = _clip(a, self._a_cmd - step, self._a_cmd + step)
     self._a_cmd = a
