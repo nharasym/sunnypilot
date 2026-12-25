@@ -341,7 +341,7 @@ class WeatherCaution:
       msg.roadLevel = self._road.level
       msg.roadState = road_input.FAULT if self._road_faulted is not False else self._road.state
       msg.roadHoldLeft = float(self._road.hold_left)
-      msg.roadSwitchOn = bool(self._road_on) and not self._inert
+      msg.roadSwitchOn = bool(self._road_on)   # only ever read with the first switch on, on a car this feature runs on
     except Exception:
       pass
 
