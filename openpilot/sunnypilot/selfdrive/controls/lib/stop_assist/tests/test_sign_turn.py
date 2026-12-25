@@ -10,8 +10,11 @@ from types import SimpleNamespace as NS
 
 from openpilot.cereal import custom
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import Reason, State, StopSign
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import DT_NS, FakeEvents
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import required_decel
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import Reason, State, StopSign, sign_planned_stop
+import numpy as np
+
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import DT_NS, T_IDXS, FakeEvents
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.test_stop_sign import Cam, Params, SignSim, filled, plan_roll
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,8 +31,10 @@ class TurnCam(Cam):
     self.turn = NONE
     self.md_age_ns = 0
     self.md_missing = False
+    self.curv = 0.0          # controlsState.curvature, 1/m: the road wheels' own
 
   def update(self, sm, cands):
+    sm['controlsState'].curvature = self.curv
     if not self.md_missing:
       sm['modelDataV2SP'] = NS(laneTurnDirection=self.turn)
       sm.logMonoTime['modelDataV2SP'] = sm.logMonoTime['modelV2'] - self.md_age_ns
@@ -52,6 +57,14 @@ def make(turn=True, queue=False, on=True, **kw):
   ss = StopSign(NS(openpilotLongitudinalControl=True), ev, p)
   cam = TurnCam(ss)
   return TurnSim(cam, **kw), cam, ss, ev, p
+
+
+def plan_far(v: float, d: float):
+  """A plan that keeps the speed except for one slow point d metres on (a stop that is not ours, further along)."""
+  x = np.linspace(0.0, 60.0, len(T_IDXS)).astype(np.float32)
+  vv = np.full(len(T_IDXS), max(v, 3.0), dtype=np.float32)
+  vv[int(np.argmin(np.abs(x - d)))] = 1.5
+  return x, vv
 
 
 def given_up(case, r, reason, msg=None):
@@ -141,12 +154,18 @@ class TestTurnModeCarriesTheStop(unittest.TestCase):
   def test_the_pull_back_never_asks_for_more_than_the_arm_rule_allows(self):
     sim, cam, ss = armed()
     sim.run_until(lambda r: ss._tracker.target - r['x'] < 24.0, 400)   # nearer: the stop already needs about 1.5
-    v, rem = sim.v, ss._tracker.target - sim.x
-    need_before = v * v / (2.0 * rem)
+    turn_begins(sim, cam)
+    x0, v0, t0 = sim.x, sim.v, ss._tracker.target
+    sim.step()
+    self.assertLess(ss._tracker.target, t0)                                       # it was pulled ...
+    self.assertLessEqual(required_decel(v0, ss._tracker.target - x0), C.SIGN_MAX_NEED + 1e-6)   # ... to the arm rule's limit at most
+    sim, cam, ss = armed()
+    ss._tracker.target = sim.x + sim.v * sim.v / (2.0 * 1.9) + C.LAT_S * sim.v + C.RESERVE_M   # a stop that needs 1.9 already
+    x0, v0, t0 = sim.x, sim.v, ss._tracker.target
     turn_begins(sim, cam)
     sim.step()
-    rem_after = ss._tracker.target - sim.x + sim.v * 0.05
-    self.assertLessEqual(v * v / (2.0 * rem_after), max(need_before, C.SIGN_MAX_NEED) + 0.05)
+    self.assertLess(t0 - ss._tracker.target, 0.07 * (t0 - x0) - 0.3)              # little room left: less than the 7 %
+    self.assertLessEqual(required_decel(v0, ss._tracker.target - x0), max(required_decel(v0, t0 - x0), C.SIGN_MAX_NEED) + 1e-6)
     sim, cam, ss = armed()
     ss._tracker.target = sim.x + sim.v * sim.v / (2.0 * C.SIGN_MAX_NEED) - 0.5   # already past that line: no pull at all
     t0 = ss._tracker.target
@@ -154,7 +173,7 @@ class TestTurnModeCarriesTheStop(unittest.TestCase):
     sim.step()
     self.assertEqual(ss._tracker.target, t0)
 
-  def test_no_pull_back_inside_the_freeze(self):
+  def test_final_was_committed_before_and_is_untouched(self):
     sim, cam, ss = armed()
     sim.run_until(lambda r: r['state'] == State.FINAL, 400)
     t1 = ss._tracker.target
@@ -163,12 +182,19 @@ class TestTurnModeCarriesTheStop(unittest.TestCase):
     self.assertEqual((r['state'], ss._tracker.target), (State.HOLD, t1))   # FINAL was committed before, nothing changes
 
   def test_a_stop_far_beyond_ours_in_the_plan_does_not_end_it(self):
-    sim, cam, ss = armed()
-    turn_begins(sim, cam)
-    sim.plan_override = plan_roll(sim.v, 55.0)                  # a slow point 55 m on: past the turn, not our sign
-    recs = sim.run(int((C.NEW_STOP_S + 1.0) / 0.05))
-    self.assertTrue(all(rec['state'] in (State.APPROACH, State.FINAL) for rec in recs))
-    self.assertEqual(sim.run_until(lambda r: r['state'] not in (State.APPROACH, State.FINAL), 600)['state'], State.HOLD)
+    for turn in (False, True):
+      sim, cam, ss = armed(turn=turn)
+      sim.run_until(lambda r: ss._tracker.target - r['x'] < 26.0, 400)
+      cam.turn = LEFT
+      sim.a_model_override = -0.3
+      sim.plan_override = plan_far(sim.v, 52.0)                 # a slow point 52 m on: 26 m past ours, the next junction
+      self.assertIsNotNone(sign_planned_stop(*sim.plan_override))
+      recs = sim.run(int((C.NEW_STOP_S + 0.5) / 0.05))
+      if turn:
+        self.assertTrue(all(rec['state'] in (State.APPROACH, State.FINAL) for rec in recs))
+        self.assertEqual(sim.run_until(lambda r: r['state'] not in (State.APPROACH, State.FINAL), 600)['state'], State.HOLD)
+      else:
+        self.assertTrue(any(rec['reason'] == Reason.NEW_STOP for rec in recs))   # without the switch: a different stop, let go
 
 
 class TestTurnModeStillEnds(unittest.TestCase):
@@ -223,6 +249,63 @@ class TestTurnModeStillEnds(unittest.TestCase):
       n += 1
     self.assertEqual(sim.records[-1]['reason'], Reason.STOP_LOST)
     self.assertGreaterEqual(n, int(C.DROP_MAX_S / 0.05) - 1)     # the full dropout time from the frame it ended
+
+
+  def test_the_car_having_turned_gives_the_stop_up(self):
+    # the signal was for a driveway short of the sign: the car turns in while the kept stop is still ahead
+    sim, cam, ss = armed()
+    turn_begins(sim, cam)
+    sim.run(4)
+    cam.curv = 0.12                                             # a tight turn: about 1 rad/s at this speed
+    n = 0
+    while sim.step()['state'] == State.APPROACH:
+      n += 1
+    given_up(self, sim.records[-1], Reason.TURNED)
+    self.assertLess(n * 0.05, 1.2)                               # within about a second of turning in
+    sim.run_until(lambda r: r['state'] == State.IDLE, 100)
+    self.assertEqual(ss._turn_yaw, 0.0)                          # and nothing of it is left for the next sign
+    # the bend of a road on the way to the sign is not a turn
+    sim, cam, ss = armed()
+    turn_begins(sim, cam)
+    cam.curv = 0.004
+    self.assertEqual(sim.run_until(lambda r: r['state'] not in (State.APPROACH, State.FINAL), 600)['state'], State.HOLD)
+    self.assertEqual((C.SIGN_TURN_YAW_MAX, int(Reason.TURNED)), (0.6, 17))
+
+  def test_a_model_gap_and_the_main_switch_end_a_kept_approach(self):
+    sim, cam, ss = armed()
+    turn_begins(sim, cam)
+    sim.run(5)
+    r = sim.step(DT_NS * 10)                                    # 0.5 s without a model frame
+    self.assertEqual((r['state'], r['reason'], r['entries']), (State.IDLE, Reason.MODEL_GAP, []))
+    sim, cam, ss = armed()
+    turn_begins(sim, cam)
+    sim.run(5)
+    ss.params.d["ToyotaStopSignStop"] = False
+    ss._read_settings()
+    sim.step()
+    self.assertEqual(sim.records[-1]['reason'], Reason.SETTING_OFF)
+    self.assertFalse(ss._turn_on)
+
+  def test_nothing_is_left_over_for_the_next_stop(self):
+    sim, cam, ss = armed()
+    sim.run_until(lambda r: ss._tracker.anchor is not None, 400)
+    self.assertGreater(ss._tracker.target - sim.x, C.FREEZE_M + 1.0)
+    t0, a0 = ss._tracker.target, ss._tracker.anchor
+    turn_begins(sim, cam)
+    sim.step()
+    self.assertGreater(t0 - ss._tracker.target, 0.3)
+    self.assertAlmostEqual(a0 - ss._tracker.anchor, t0 - ss._tracker.target, places=6)   # the near-phase anchor moves with it
+    self.assertTrue(ss._turn_pulled)
+    sim.brake = True
+    sim.step()
+    self.assertEqual((ss._turn_pulled, ss._turn_yaw, ss._turn_kept), (False, 0.0, False))
+    ss._turn, ss._turn_kept = True, True
+    ss._off()
+    self.assertEqual((ss._turn, ss._turn_kept), (False, False))
+    with_fault = filled(ss)
+    ss._turn_kept, ss._faulted = True, True
+    self.assertFalse(filled(ss).turnKept)                        # a fault is not "kept"
+    self.assertFalse(with_fault.turnKept)
 
 
 class TestTurnModeInput(unittest.TestCase):
@@ -295,7 +378,7 @@ def rolling(queue=True, v=2.5, d_lead=8.0, cam=True, stood_s=1.5):
 
 def leaves(sim, lead_x):
   sim.lead = (lead_x + 14.0 - sim.x, 4.0)
-  sim.mpc_accel = 1.2                            # the stock planner would now follow it off
+  sim.mpc_accel = sim.cruise_accel = sim.a_model_override = 1.2   # every stock entry now wants to follow it off
 
 
 class TestQueueWhileRolling(unittest.TestCase):
@@ -311,14 +394,14 @@ class TestQueueWhileRolling(unittest.TestCase):
     self.assertAlmostEqual(sim.x, lead_x + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M, delta=0.8)
     self.assertTrue(filled(ss).queue)
     self.assertLess(max(rec['v'] for rec in sim.records), 2.5 + 0.3)        # it never speeds up above the roll
-    self.assertGreater(min(rec['out_a'] for rec in sim.records), -1.6)      # a gentle stop from the roll
+    self.assertGreater(min(rec['out_a'] for rec in sim.records), -1.5)      # a gentle stop from the roll
     self.assertTrue(all(rec['out_stop'] for rec in sim.run(100)))           # held until the accelerator
     sim.gas = True
     self.assertEqual(sim.step()['state'], State.RELEASED)
 
   def test_having_slowed_it_does_not_speed_up_again(self):
     # the car ahead leaves, the follow planner slows us further before it launches: the creep then stays at the creep speed
-    sim, c, ss, lead_x = rolling(v=3.2, d_lead=10.0)
+    sim, c, ss, lead_x = rolling(v=3.0, d_lead=12.0, stood_s=1.6)
     leaves(sim, lead_x)
     sim.run_until(lambda r: r['state'] == State.QUEUE, 20)
     sim.mpc_accel = -1.0
@@ -354,16 +437,35 @@ class TestQueueWhileRolling(unittest.TestCase):
     self.assertEqual(sim.run_until(lambda r: r['state'] != State.IDLE, 20)['state'], State.QUEUE)
 
   def test_too_fast_too_few_samples_or_too_late_starts_nothing(self):
-    sim, c, ss, lead_x = rolling(v=C.SIGN_Q_ROLL_V + 0.3, d_lead=30.0)       # faster than the roll speed
-    leaves(sim, lead_x)
-    self.assertFalse(any(rec['entries'] for rec in sim.run(60)))
+    need = C.SIGN_Q_ROLL_NEED
+    try:
+      C.SIGN_Q_ROLL_NEED = 99.0                                                # the need rule out of the way: the speed alone
+      for v, starts in ((C.SIGN_Q_ROLL_V + 0.3, False), (C.SIGN_Q_ROLL_V - 0.3, True)):
+        sim, c, ss, ev, p = make(turn=False, queue=True, v0=v, stop_at=None)
+        sim.checker = NS(check=lambda rec: None)
+        sim.mpc_accel, sim.a_model_override, sim.model_stop_override = 0.0, 0.3, False
+        for _ in range(24):
+          sim.lead = (9.0, -sim.v)                                             # a car reading as standing 9 m ahead
+          sim.step()
+        sim.lead = (25.0, 4.0)
+        self.assertEqual(any(rec['state'] == State.QUEUE for rec in sim.run(12)), starts, v)
+    finally:
+      C.SIGN_Q_ROLL_NEED = need
     sim, c, ss, lead_x = rolling(stood_s=0.3)                                  # it stood for under 10 frames
     leaves(sim, lead_x)
     self.assertFalse(any(rec['entries'] for rec in sim.run(60)))
-    sim, c, ss, lead_x = rolling(v=4.0, d_lead=7.0, stood_s=1.4)              # its spot is too near to stop at gently
+    sim, c, ss, lead_x = rolling(v=3.6, d_lead=7.0, stood_s=1.2)              # its spot is too near to stop at gently
     leaves(sim, lead_x)
     self.assertFalse(any(rec['entries'] for rec in sim.run(60)))
-    self.assertEqual((C.SIGN_Q_ROLL_V, C.SIGN_Q_LEFT_S, C.SIGN_Q_ROLL_NEED), (4.5, 0.3, 1.5))
+    sim, c, ss, lead_x = rolling()
+    sim.force_decel = True                                                    # an unresponsive driver: nothing new starts
+    leaves(sim, lead_x)
+    self.assertFalse(any(rec['state'] == State.QUEUE for rec in sim.run(40)))
+    sim, c, ss, lead_x = rolling()
+    ss._arm_block_until = sim.t + 10 ** 10                                    # the block after a model switch covers it too
+    leaves(sim, lead_x)
+    self.assertFalse(any(rec['state'] == State.QUEUE for rec in sim.run(40)))
+    self.assertEqual((C.SIGN_Q_ROLL_V, C.SIGN_Q_LEFT_S, C.SIGN_Q_ROLL_NEED, C.SIGN_Q_ROLL_SLEW_S), (4.5, 0.3, 1.0, 0.5))
 
   def test_one_stop_per_sign(self):
     # after the hold at the sign the camera goes on reporting it: a car standing just past it starts no second stop
@@ -385,6 +487,64 @@ class TestQueueWhileRolling(unittest.TestCase):
     c.cam = False                               # the report drops once: the next sign counts again
     sim.step()
     self.assertIsNone(ss._q_hold_left_s)
+
+  def test_a_stop_of_the_drivers_own_at_the_sign_counts_too(self):
+    # he stops at the sign himself and drives on; the camera still shows the sign; a car stands just past the line
+    sim, c, ss, ev, p = make(turn=False, queue=True, v0=0.0, stop_at=None)
+    sim.checker = NS(check=lambda rec: None)
+    sim.a_model_override, sim.model_stop_override, sim.mpc_accel = 0.3, False, 0.6
+    sim.brake = True
+    sim.run(20)
+    sim.brake = False
+    sim.run_until(lambda r: r['v'] > 2.0, 200)                  # it moves off from a standstill with the report up
+    self.assertIsNotNone(ss._q_hold_left_s)
+    lead_x = sim.x + 9.0
+    sim.mpc_accel = 0.0
+    for _ in range(30):
+      sim.lead = (lead_x - sim.x, -sim.v)
+      sim.step()
+    leaves(sim, lead_x)
+    self.assertFalse(any(rec['state'] == State.QUEUE for rec in sim.run(40)))
+    # 40 m on, or the report dropped once, the next sign counts again
+    ss._q_hold_left_s = sim.x - C.SIGN_GO_CAM_PAST_M - 1.0
+    sim.v, sim.a = 2.5, 0.0                                     # rolling slowly again, further on
+    lead_x = sim.x + 9.0
+    sim.mpc_accel, sim.cruise_accel, sim.a_model_override = 0.0, 0.4, 0.3
+    for _ in range(30):
+      sim.lead = (lead_x - sim.x, -sim.v)
+      sim.step()
+    self.assertIsNone(ss._q_hold_left_s)
+    leaves(sim, lead_x)
+    self.assertTrue(any(rec['state'] == State.QUEUE for rec in sim.run(40)))
+    # standing behind a car that still stands close ahead and moving up to it is not "our stop at the sign"
+    sim, c, ss, ev, p = make(turn=False, queue=True, v0=0.0, stop_at=None)
+    sim.lead, sim.mpc_accel, sim.a_model_override, sim.model_stop_override = (6.0, 0.0), 0.5, 0.5, False
+    sim.run(10)
+    self.assertIsNone(ss._q_hold_left_s)
+
+  def test_driving_up_standing_and_moving_off_is_the_standing_start(self):
+    sim, c, ss, ev, p = make(turn=False, queue=True, v0=3.0, stop_at=None)
+    sim.checker = NS(check=lambda rec: None)
+    sim.a_model_override, sim.model_stop_override = 0.3, False
+    lead_x = 14.0
+    while sim.v > 0.0 or len(sim.records) < 5:                   # the follow planner stops us about 4 m behind it
+      sim.lead = (lead_x - sim.x, -sim.v)
+      sim.mpc_accel = -1.2 if lead_x - sim.x < 4.0 + sim.v * sim.v / 2.0 else 0.0
+      sim.step()
+    for _ in range(30):
+      sim.lead = (lead_x - sim.x, 0.0)
+      sim.model_stop_override, sim.mpc_accel = True, -0.5
+      sim.step()
+    self.assertEqual(ss.state, State.IDLE)
+    sim.model_stop_override = False
+    leaves(sim, lead_x)
+    r = sim.run_until(lambda r: r['state'] != State.IDLE, 60)
+    self.assertEqual(r['state'], State.QUEUE)
+    self.assertEqual(ss._q_v_cap, C.SIGN_Q_V_MAX)                # the standing start: the creep speed, whatever the roll-in was
+    n0 = len(sim.records)
+    sim.run_until(lambda r: r['state'] == State.HOLD, 600)
+    self.assertAlmostEqual(sim.x, lead_x + C.SIGN_Q_LEAD_LEN - C.SIGN_OFFSET_M, delta=0.8)
+    self.assertLess(max(rec['v'] for rec in sim.records[n0:]), C.SIGN_Q_V_MAX + 0.3)
 
   def test_the_standing_case_is_as_before(self):
     sim, c, ss, ev, p = make(turn=False, queue=True, v0=0.0, stop_at=None)
