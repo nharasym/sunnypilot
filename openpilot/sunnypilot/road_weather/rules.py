@@ -6,17 +6,18 @@ See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(road-weather): the decisions of the road weather lookup, pure (no clock, no file, no network, no message).
 
-Logged only: nothing in the car acts on the road state. The program (road_weatherd.py) asks a road weather service for
-the state of the road at the car's position and publishes the answer. This module decides
+The program (road_weatherd.py) asks a road weather service for the state of the road at the car's position and publishes
+the answer. Nothing in here acts on the car: the planner reads the published verdict and acts on it only with its own
+setting on (sunnypilot/selfdrive/controls/lib/weather_caution/road_input.py). This module decides
   - when a position is good enough to ask about and when a request is due (the two rates, the distances, the pauses);
   - what the month's allowance of accesses allows (the count, the notice, the stop, the renewal);
-  - which of the answer's periods is in use, for how long the answer is usable, and the would-be caution verdict.
+  - which of the answer's periods is in use, for how long the answer is usable, and the caution verdict.
 Every number here is a first value to tune from the drive logs.
 """
 import dataclasses
 import math
 
-RULES_VERSION = 1
+RULES_VERSION = 2            # in every message; the planner acts only on its own version (road_input.py)
 
 # --- when to ask ---------------------------------------------------------------------------------------------------------
 SLOW_S = 300.0              # between requests when the road is dry and the air is mild
@@ -52,13 +53,15 @@ CONDITIONS = {"DRY": DRY, "MOIST": MOIST, "WET": WET, "SLUSH": SLUSH, "SNOW": SN
 ROAD_UNKNOWN, ROAD_PRIMARY, ROAD_SECONDARY, ROAD_OTHER = range(4)
 ROAD_TYPES = {"primary": ROAD_PRIMARY, "secondary": ROAD_SECONDARY}
 
-# --- the would-be verdict (nothing reads it) -------------------------------------------------------------------------------
+# --- the verdict (the planner's road input reads it) -----------------------------------------------------------------------
 LEVEL_NONE, LEVEL_NORMAL, LEVEL_WET, LEVEL_HEAVY_WATER, LEVEL_ICY = range(5)
 REASON_NONE, REASON_DRY, REASON_MOIST, REASON_WET, REASON_WATER_FILM, REASON_HYDROPLANE, REASON_SLUSH, REASON_SNOW, \
   REASON_ICE, REASON_ICE_CHANCE = range(10)
 ICE_CHANCE_PCT = 50.0       # a chance of ice at or above this counts as icy whatever the stated road state
-WATER_FILM_MM = 0.5         # a wet road with this much water on it: the stricter "heavy water" tier
-HYDROPLANE_PCT = 20.0       # so does a hydroplane risk at or above this
+WATER_FILM_MM = 0.7         # a wet road with this much water on it: the stricter "heavy water" tier ...
+WATER_FILM_OUT_MM = 0.5     # ... which then lasts until the water is below this
+HYDROPLANE_PCT = 20.0       # so does a hydroplane risk at or above this, whatever the stated road state ...
+HYDROPLANE_OUT_PCT = 16.0   # ... until it is below this
 
 # --- the allowance ---------------------------------------------------------------------------------------------------------
 ALLOWANCE = 15000           # accesses in a period (a month) on the free plan, until the service states its own figure
@@ -207,8 +210,10 @@ def usable(age_s: float, moved_m: float) -> bool:
   return 0.0 <= age_s <= USABLE_S and 0.0 <= moved_m <= USABLE_M
 
 
-def verdict(p: Period | None) -> tuple[int, int]:
-  """(would-be level, the reason). No usable period or an unknown road state: no verdict, never "normal"."""
+def verdict(p: Period | None, previous: int = LEVEL_NONE) -> tuple[int, int]:
+  """(level, the reason). No usable period or an unknown road state: no verdict, never "normal". A damp (moist) road is
+  normal: only a wet one starts anything. previous: the level this gave on the pass before; while that was heavy water
+  the two lower "out" lines apply, so a road that sits near a line does not go back and forth across it."""
   if p is None or p.condition == UNKNOWN:
     return LEVEL_NONE, REASON_NONE
   if p.condition == ICE:
@@ -219,14 +224,15 @@ def verdict(p: Period | None) -> tuple[int, int]:
     return LEVEL_ICY, REASON_SLUSH
   if p.chance_ice >= ICE_CHANCE_PCT:          # NaN compares False
     return LEVEL_ICY, REASON_ICE_CHANCE
-  if p.condition == WET and p.water_film_mm >= WATER_FILM_MM:
+  heavy = previous == LEVEL_HEAVY_WATER
+  if p.condition == WET and p.water_film_mm >= (WATER_FILM_OUT_MM if heavy else WATER_FILM_MM):
     return LEVEL_HEAVY_WATER, REASON_WATER_FILM
-  if p.risk_hydroplane >= HYDROPLANE_PCT:
+  if p.risk_hydroplane >= (HYDROPLANE_OUT_PCT if heavy else HYDROPLANE_PCT):
     return LEVEL_HEAVY_WATER, REASON_HYDROPLANE
   if p.condition == WET:
     return LEVEL_WET, REASON_WET
   if p.condition == MOIST:
-    return LEVEL_WET, REASON_MOIST
+    return LEVEL_NORMAL, REASON_MOIST
   return LEVEL_NORMAL, REASON_DRY
 
 

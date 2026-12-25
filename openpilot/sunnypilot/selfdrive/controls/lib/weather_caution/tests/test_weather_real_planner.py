@@ -14,7 +14,10 @@ See the LICENSE.md file in the root directory for more details.
 #    asks for more than GAP_STEP_DECEL (measured: 0.22 at 74 mph), and nothing differs before the light,
 #  - the limit: a launch with nobody ahead never exceeds it, the request never steps, it comes back up at RAMP when the
 #    slip time ends, and the car is never asked to slow because of it,
-#  - a pass in progress when the level starts ends softly.
+#  - a pass in progress when the level starts ends softly,
+#  - the road weather: with its own switch off a live "heavy water" message changes nothing, frame by frame, against no
+#    message at all; with it on, wet holds 1.2 and leaves the gap alone, heavy water holds 1.0 at Relaxed, icy 0.8; the
+#    request never steps and is never asked to slow; when the messages stop the level is held, then released at RAMP.
 # A run is cached per scenario for the life of the process, as in test_pass_real_planner. unittest.TestCase, setUp only;
 # every planner is built inside OpenpilotPrefix with fake params (sim_harness.run).
 import unittest
@@ -25,8 +28,10 @@ import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
+from openpilot.sunnypilot.road_weather import rules as R
 from openpilot.sunnypilot.selfdrive.controls.lib.pass_accel.pass_accel import End, State
 from openpilot.sunnypilot.selfdrive.controls.lib.pass_accel.tests.sim_harness import MPH, PUBLISHED, Scenario, at, run
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import road_input as RI
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import weather_caution as W
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level
 
@@ -40,19 +45,21 @@ FOLLOW = {'on': False, 'warm': 25.0, 'dur': 60.0, 'sig_on': 1e9, 'model_a': 0.5}
 LAUNCH = {'on': False, 'warm': 2.0, 'dur': 25.0, 'sig_on': 1e9, 'model_a': 2.0, 'lead_gone': -1e9, 'v0_mph': 27.0,
           'room_mph': 45.0}                                                           # nobody ahead, far below the set speed
 SLIP = (0.0, 1.0)
+SHORT_ROAD_HOLD_S = 8.0  # the road weather's hold used where a run has to see it end
+DRY, WET, HEAVY, ICY = R.LEVEL_NORMAL, R.LEVEL_WET, R.LEVEL_HEAVY_WATER, R.LEVEL_ICY
+ROAD_STATE_FRESH, ROAD_STATE_FROZEN = float(RI.FRESH), float(RI.FROZEN)
 
 
-def sim(hold_s: float | None = None, **kw) -> dict:
-  """The run of a scenario, simulated once per process. hold_s: SLIP_HOLD_S for this run only."""
+def sim(hold_s: float | None = None, road_hold_s: float | None = None, **kw) -> dict:
+  """The run of a scenario, simulated once per process. hold_s: SLIP_HOLD_S for this run only; road_hold_s: the road
+  weather's HOLD_S for this run only."""
   sc = Scenario(**kw)
-  key = (hold_s,) + astuple(sc)
+  key = (hold_s, road_hold_s) + astuple(sc)
   r = _RUNS.get(key)
   if r is None:
-    if hold_s is None:
+    with patch.object(W, "SLIP_HOLD_S", W.SLIP_HOLD_S if hold_s is None else hold_s), \
+         patch.object(RI, "HOLD_S", RI.HOLD_S if road_hold_s is None else road_hold_s):
       r = run(sc)
-    else:
-      with patch.object(W, "SLIP_HOLD_S", hold_s):
-        r = run(sc)
     _RUNS[key] = r
   return r
 
@@ -216,14 +223,267 @@ class TestRelease(unittest.TestCase):
 
 
 class TestForcedLevels(unittest.TestCase):
-  def test_wet_holds_1_2_and_icy_0_8(self):
-    for forced, limit in ((Level.WET, 1.2), (Level.ICY, 0.8)):
+  def test_wet_holds_1_2_heavy_water_1_0_and_icy_0_8(self):
+    for forced, limit, locked in ((Level.WET, 1.2, 0.0), (Level.HEAVY_WATER, 1.0, 1.0), (Level.ICY, 0.8, 1.0)):
       r = sim(weather=True, forced=forced, personality='standard', **{**LAUNCH, 'warm': 6.0, 'dur': 10.0, 'v0_mph': 5.0})
       m = after(r, -2.0)
       self.assertTrue(np.all(r['level'][m] == forced), forced)
       self.assertLessEqual(float(r['cmd'][m].max()), limit + 1e-6, forced)
       self.assertGreaterEqual(float(r['cmd'][after(r, 0.0)].max()), limit - 0.05, forced)
-      self.assertTrue(np.all(r['gap_locked'][m] == 1.0))
+      self.assertTrue(np.all(r['gap_locked'][m] == locked), forced)
+
+
+class TestRoadSwitchOffIsIdentical(unittest.TestCase):
+  """The key one. With "Act on Road Weather" off, a live message that says heavy water (or icy) changes nothing against a
+  planner that never gets the message: the car's motion, the planner's outputs, both published messages (the
+  weatherCaution part too), and the solver's carried state, frame by frame."""
+
+  def identical(self, level: int, **kw):
+    with_message = sim(weather=True, road_switch=False, road=((-99.0, level),), record=True, **kw)
+    without = sim(weather=True, road_switch=False, record=True, **kw)
+    for k in IDENTITY_KEYS + ('level', 'gap_locked', 'accel_limit', 'limiting', 'boost_fade', 'slip_left', 'road_level', 'road_state'):
+      self.assertTrue(np.array_equal(with_message[k], without[k]), k)
+    self.assertEqual(len(with_message['published']), len(without['published']))
+    for i, (a, b) in enumerate(zip(with_message['published'], without['published'], strict=True)):
+      for name, x, y in zip(PUBLISHED, a, b, strict=True):
+        self.assertEqual(x, y, (i, name))
+    self.assertTrue(np.all(with_message['road_level'] == Level.NORMAL))
+    self.assertTrue(np.all(with_message['road_state'] == float(RI.OFF)))
+    return with_message
+
+  def test_behind_a_lead(self):
+    r = self.identical(HEAVY, personality='aggressive', **{**FOLLOW, 'dur': 15.0})
+    self.assertTrue(np.all(r['level'] == Level.NORMAL))
+    self.assertTrue(np.all(r['gap_locked'] == 0.0))
+
+  def test_a_launch(self):
+    r = self.identical(ICY, personality='standard', **{**LAUNCH, 'dur': 10.0})
+    self.assertTrue(np.all(r['accel_limit'] == 2.0))
+    self.assertTrue(np.all(r['boost_fade'] == 1.0))
+
+  def test_with_a_slip_light_the_slip_level_is_the_same_too(self):
+    r = self.identical(HEAVY, personality='aggressive', slip=SLIP, **{**FOLLOW, 'dur': 15.0})
+    self.assertEqual(at(r, 5.0, 'level'), Level.SLIP)
+
+  def test_weather_caution_off_with_the_road_switch_on_is_the_planner_without_the_feature(self):
+    kw = {'personality': 'standard', **LAUNCH, 'dur': 10.0}
+    off = sim(weather=False, road_switch=True, road=((-99.0, ICY),), record=True, **kw)
+    none = sim(weather_hooks=False, record=True, **kw)
+    for k in IDENTITY_KEYS:
+      self.assertTrue(np.array_equal(off[k], none[k]), k)
+    for i, (a, b) in enumerate(zip(off['published'], none['published'], strict=True)):
+      for name, x, y in zip(PUBLISHED, a, b, strict=True):
+        self.assertEqual(x, y, (i, name))
+    self.assertTrue(np.all(off['level'] == Level.NORMAL))
+
+  def test_the_switch_on_and_a_dry_road_is_identical_as_well(self):
+    kw = {'personality': 'aggressive', **FOLLOW, 'dur': 15.0}
+    dry = sim(weather=True, road_switch=True, road=((-99.0, DRY),), record=True, **kw)
+    without = sim(weather=True, road_switch=False, record=True, **kw)
+    for k in IDENTITY_KEYS + ('level', 'gap_locked', 'accel_limit', 'boost_fade'):
+      self.assertTrue(np.array_equal(dry[k], without[k]), k)
+    for i, (a, b) in enumerate(zip(dry['published'], without['published'], strict=True)):
+      for name, x, y in zip(PUBLISHED, a, b, strict=True):
+        self.assertEqual(x, y, (i, name))
+    self.assertTrue(np.all(dry['road_state'] == ROAD_STATE_FRESH))
+
+
+class TestRoadLevelsLaunch(unittest.TestCase):
+  """A launch with nobody ahead, the level starting at t = 0 from a dry road."""
+
+  def case(self, level: int) -> tuple:
+    """(the run with the level, the run without the feature's road part: no message, the switch off)."""
+    kw = {'personality': 'standard', **LAUNCH}
+    on = sim(weather=True, road_switch=True, road=((-99.0, DRY), (0.0, level)), **kw)
+    off = sim(weather=True, **kw)
+    return on, off
+
+  def test_identical_until_the_answer(self):
+    for level in (WET, HEAVY, ICY):
+      on, off = self.case(level)
+      m = on['t'] < -1e-9
+      for k in IDENTITY_KEYS:
+        self.assertTrue(np.array_equal(on[k][m], off[k][m]), (level, k))
+
+  def test_each_level_holds_its_limit(self):
+    for level, ours, limit in ((WET, Level.WET, 1.2), (HEAVY, Level.HEAVY_WATER, 1.0), (ICY, Level.ICY, 0.8)):
+      on, off = self.case(level)
+      self.assertGreater(float(off['cmd'].max()), 1.2)   # the scenario wants more than any of the limits
+      m = after(on, 0.0)
+      self.assertTrue(np.all(on['level'][m] == ours), level)
+      self.assertTrue(np.all(on['cmd'] <= on['accel_limit'] + 1e-6), level)
+      settled = after(on, (2.0 - limit) / W.RAMP + 0.05)
+      self.assertTrue(np.all(on['accel_limit'][settled] == np.float32(limit)), level)
+      self.assertLessEqual(float(on['cmd'][settled].max()), limit + 1e-6, level)
+      self.assertTrue(on['limiting'][settled].any(), level)
+      pulling = after(on, 4.0) & (on['t'] < 10.0)   # well before the set speed comes near
+      self.assertTrue(np.allclose(on['cmd'][pulling], limit, atol=1e-6), level)   # at the limit: it does pull, and no more
+
+  def test_the_request_never_steps_and_is_never_asked_to_slow(self):
+    for level in (WET, HEAVY, ICY):
+      on, off = self.case(level)
+      m = after(on, 0.0)
+      d = np.diff(on['cmd'][m])
+      # while the limit is what holds the request, it comes down no faster than the ramp
+      held = (on['limiting'][m][:-1] == 1.0) & (on['limiting'][m][1:] == 1.0)
+      self.assertTrue(held.any())
+      self.assertGreaterEqual(float(d[held].min()), -W.RAMP * DT_MDL - 1e-6, level)
+      # and nowhere does it move faster than the planner's own request does without the feature (nearing the set speed)
+      self.assertGreaterEqual(float(d.min()), min(-W.RAMP * DT_MDL, float(np.diff(off['cmd']).min())) - 1e-6, level)
+      self.assertLessEqual(float(d.max()), float(np.diff(off['cmd']).max()) + 1e-6, level)
+      self.assertGreaterEqual(float(on['cmd'].min()), min(0.0, float(off['cmd'].min())) - 1e-6, level)
+      self.assertGreater(at(on, 20.0, 'v'), at(on, 0.0, 'v') + 14.0, level)
+      self.assertFalse(on['fcw'].any())
+
+  def test_a_stricter_level_is_slower(self):
+    v = [at(self.case(level)[0], 10.0, 'v') for level in (WET, HEAVY, ICY)]
+    self.assertGreater(v[0], v[1] + 0.5)
+    self.assertGreater(v[1], v[2] + 0.5)
+    self.assertLess(v[0], at(self.case(WET)[1], 10.0, 'v') - 1.0)
+
+  def test_the_boost_fades_at_the_loud_levels_only(self):
+    self.assertTrue(np.all(self.case(WET)[0]['boost_fade'] == 1.0))
+    for level in (HEAVY, ICY):
+      on, _ = self.case(level)
+      self.assertEqual(at(on, 0.6, 'boost_fade'), 0.0, level)
+      self.assertEqual(at(on, -0.1, 'boost_fade'), 1.0, level)
+
+
+class TestRoadLevelsBehindALead(unittest.TestCase):
+  """Behind a steady lead at the saved gap, the level starting at t = 0."""
+
+  def case(self, level: int, personality: str = 'aggressive', v0_mph: float = 67.0) -> tuple:
+    """(the run with the level, the run without the feature's road part: no message, the switch off)."""
+    kw = {'personality': personality, 'v0_mph': v0_mph, **FOLLOW}
+    on = sim(weather=True, road_switch=True, road=((-99.0, DRY), (0.0, level)), **kw)
+    off = sim(weather=True, **kw)
+    return on, off
+
+  def test_wet_leaves_the_gap_and_everything_else_alone(self):
+    # nothing here asks for more than 1.2 m/s2, so the quiet level changes nothing at all: the solver gets the saved gap
+    for personality in ('aggressive', 'standard'):
+      on, off = self.case(WET, personality)
+      for k in IDENTITY_KEYS:
+        self.assertTrue(np.array_equal(on[k], off[k]), (personality, k))
+      self.assertTrue(np.all(on['gap_locked'] == 0.0))
+      self.assertTrue(np.all(on['level'][after(on, 0.0)] == Level.WET))
+      self.assertAlmostEqual(at(on, 59.9, 'd'), on['t_follow'] * 67.0 * MPH + 6.0, delta=1.0)
+
+  def test_heavy_water_and_icy_open_the_gap_to_relaxed(self):
+    for level, ours, speeds in ((HEAVY, Level.HEAVY_WATER, (34.0, 67.0)), (ICY, Level.ICY, (67.0,))):
+      for v0_mph in speeds:
+        on, off = self.case(level, 'aggressive', v0_mph)
+        m = after(on, 0.0)
+        self.assertTrue(np.all(on['gap_locked'][m] == 1.0), level)
+        self.assertTrue(np.all(on['level'][m] == ours), level)
+        v0 = v0_mph * MPH
+        self.assertAlmostEqual(at(on, 59.9, 'd'), long_mpc.get_T_FOLLOW(W.RELAXED) * v0 + 6.0, delta=1.5, msg=(level, v0_mph))
+        self.assertGreater(at(on, 59.9, 'd') - at(off, 59.9, 'd'), 3.0)
+
+  def test_the_step_to_relaxed_stays_inside_the_slip_levels_bound(self):
+    # the lock is the same act at both loud levels (the limit plays no part behind a steady lead): heavy water in full,
+    # icy at the speed and setting where the step is largest
+    for level, speeds, settings in ((HEAVY, (34.0, 67.0), ('aggressive', 'standard')), (ICY, (67.0,), ('aggressive',))):
+      for v0_mph in speeds:
+        for personality in settings:
+          on, _ = self.case(level, personality, v0_mph)
+          m = after(on, 0.0)
+          self.assertGreaterEqual(float(on['cmd'][m].min()), -GAP_STEP_DECEL, (level, v0_mph, personality))
+          self.assertGreaterEqual(float((np.diff(on['cmd'][m]) / DT_MDL).min()), -0.5, (level, v0_mph, personality))
+          self.assertLessEqual((v0_mph * MPH - float(on['v'][m].min())) / MPH, 3.0, (level, v0_mph, personality))
+          self.assertFalse(on['fcw'].any())
+
+  def test_nothing_differs_before_the_answer(self):
+    for level in (HEAVY, ICY):
+      on, off = self.case(level)
+      m = on['t'] < -1e-9
+      for k in IDENTITY_KEYS:
+        self.assertTrue(np.array_equal(on[k][m], off[k][m]), (level, k))
+
+
+class TestRoadHoldAndRelease(unittest.TestCase):
+  """The messages stop 3 s in. The last one counts for 5 s more, then the level is held (8 s here), then released."""
+
+  def setUp(self):
+    self.on = sim(road_hold_s=SHORT_ROAD_HOLD_S, weather=True, road_switch=True, road=((-99.0, DRY), (0.0, ICY)), road_stops=3.0,
+                  personality='standard', **{**LAUNCH, 'room_mph': 60.0})
+    self.frozen_from = 3.0 + RI.MESSAGE_FRESH_S + DT_MDL
+    self.end = self.frozen_from + SHORT_ROAD_HOLD_S
+
+  def test_fresh_then_frozen_then_normal(self):
+    self.assertEqual((at(self.on, 2.0, 'level'), at(self.on, 2.0, 'road_state')), (Level.ICY, ROAD_STATE_FRESH))
+    self.assertEqual((at(self.on, 7.9, 'level'), at(self.on, 7.9, 'road_state')), (Level.ICY, ROAD_STATE_FRESH))
+    self.assertEqual((at(self.on, self.frozen_from + 0.1, 'level'), at(self.on, self.frozen_from + 0.1, 'road_state')),
+                     (Level.ICY, ROAD_STATE_FROZEN))
+    self.assertEqual((at(self.on, self.end - 0.1, 'level'), at(self.on, self.end - 0.1, 'gap_locked')), (Level.ICY, 1.0))
+    self.assertEqual((at(self.on, self.end + 0.1, 'level'), at(self.on, self.end + 0.1, 'gap_locked')), (Level.NORMAL, 0.0))
+    self.assertEqual(at(self.on, self.end + 0.1, 'road_state'), float(RI.NO_MESSAGE))
+
+  def test_the_hold_counts_down_in_the_log(self):
+    self.assertAlmostEqual(at(self.on, self.frozen_from + 2.0, 'road_hold'), SHORT_ROAD_HOLD_S - 2.0, delta=0.11)
+    self.assertEqual(at(self.on, 2.0, 'road_hold'), 0.0)
+    self.assertEqual(at(self.on, self.end + 1.0, 'road_hold'), 0.0)
+
+  def test_held_at_the_limit_the_whole_time(self):
+    m = after(self.on, 2.5) & (self.on['t'] < self.end - 0.05)
+    self.assertTrue(np.all(self.on['accel_limit'][m] == np.float32(0.8)))
+    self.assertLessEqual(float(self.on['cmd'][m].max()), 0.8 + 1e-6)
+
+  def test_the_limit_and_the_request_go_back_up_at_the_ramp(self):
+    m = after(self.on, self.end - 1.0)
+    d = np.diff(self.on['accel_limit'][m])
+    self.assertLessEqual(float(d.max()), W.RAMP * DT_MDL + 1e-6)
+    self.assertGreaterEqual(float(d.min()), 0.0)
+    self.assertEqual(at(self.on, self.end + 2.6, 'accel_limit'), 2.0)
+    m = after(self.on, self.end - 1.0) & (self.on['t'] <= self.end + 2.6)
+    self.assertLessEqual(float(np.diff(self.on['cmd'][m]).max()), W.RAMP * DT_MDL + 1e-6)
+    self.assertGreater(at(self.on, self.end + 2.4, 'cmd'), 0.9)   # and it does come back
+
+  def test_the_boost_comes_back_over_two_seconds(self):
+    self.assertEqual(at(self.on, self.end - 0.1, 'boost_fade'), 0.0)
+    self.assertEqual(at(self.on, self.end + 2.2, 'boost_fade'), 1.0)
+
+
+class TestRoadAnnouncedInThePlan(unittest.TestCase):
+  def frames(self, level: int, name: str, **kw):
+    r = sim(record=True, weather=True, road=((-99.0, DRY), (0.0, level)), personality='aggressive', **{**FOLLOW, 'dur': 12.0}, **kw)
+    return r, [i for i, frame in enumerate(r['published']) if name in frame[0]]
+
+  def test_heavy_water_and_icy_reach_the_published_plan_for_five_seconds(self):
+    for level, name in ((HEAVY, "weatherCautionHeavyWater"), (ICY, "weatherCautionIcy")):
+      r, hits = self.frames(level, name, road_switch=True)
+      self.assertEqual(len(hits), W.ANNOUNCE_FRAMES, name)
+      self.assertEqual(hits, list(range(hits[0], hits[0] + W.ANNOUNCE_FRAMES)))
+      self.assertAlmostEqual(float(r['t'][hits[0]]), 0.0, places=6)
+
+  def test_wet_announces_nothing(self):
+    r, _ = self.frames(WET, "weatherCaution", road_switch=True)
+    self.assertEqual([i for i, frame in enumerate(r['published']) if "weatherCaution" in frame[0]], [])
+    self.assertEqual(at(r, 5.0, 'level'), Level.WET)
+
+  def test_nothing_with_the_switch_off(self):
+    for level in (HEAVY, ICY):
+      r, _ = self.frames(level, "weatherCaution", road_switch=False)
+      self.assertEqual([i for i, frame in enumerate(r['published']) if "weatherCaution" in frame[0]], [])
+
+
+class TestRoadEndsAPassSoftly(unittest.TestCase):
+  PASS = {'on': True, 'sig_off': 99.0, 'lc_started': 1e9, 'dur': 8.0}   # a left signal held behind the lead
+
+  def test_heavy_water_ends_a_pass_in_progress_softly_and_wet_does_not(self):
+    plain = sim(weather=True, road_switch=True, road=((-99.0, DRY),), **self.PASS)
+    self.assertEqual(at(plain, 2.5, 'state'), State.FOLLOW)
+    heavy = sim(weather=True, road_switch=True, road=((-99.0, DRY), (2.0, HEAVY)), **self.PASS)
+    ends = [e for e in heavy['ends'] if e[2] == 'weatherCaution']
+    self.assertEqual(len(ends), 1, heavy['ends'])
+    self.assertEqual(at(heavy, 2.0, 'state'), State.ENDING)
+    m = after(heavy, 1.5) & (heavy['t'] <= 6.0)
+    self.assertGreaterEqual(float(np.diff(heavy['cmd'][m]).min()), -0.06)
+    wet = sim(weather=True, road_switch=True, road=((-99.0, DRY), (2.0, WET)), **self.PASS)
+    self.assertEqual([e for e in wet['ends'] if e[2] == 'weatherCaution'], [])
+    for k in IDENTITY_KEYS + ('a_pass', 'state'):
+      self.assertTrue(np.array_equal(wet[k], plain[k]), k)   # a pass asks for 0.5 m/s2 at the most: the wet limit never binds
+    self.assertEqual(at(wet, 5.0, 'level'), Level.WET)
 
 
 class TestAnnouncedInThePlan(unittest.TestCase):

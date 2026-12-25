@@ -395,8 +395,9 @@ sections:
       up speed more gently, about 17 seconds to 30 mph instead of 7. Acceleration Boost and Passing Acceleration are off.
       A new light starts the 10 minutes again. The screen says "Slippery Roads" and shows an icon while it lasts. It never
       brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides
-      it. Wheel spin while pulling away does not start it. A change applies within about 3 s, also while driving.
-      Default off.
+      it. Wheel spin while pulling away does not start it. By itself it goes by that light only; what the device looks
+      up about the road counts only with Act on Road Weather, the next switch, on as well. A change applies within about
+      3 s, also while driving. Default off.
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param
@@ -404,6 +405,38 @@ sections:
       equals: false
     - type: capability
       field: toyota_tss2
+      equals: true
+  - key: WeatherCautionRoad
+    # HL-FEAT(weather-caution): read every 3 s by the planner together with WeatherCaution, no driving-state gating. Its
+    # conditions are WeatherCaution's own three plus both other switches on. The numbers in the text (11, 13 and 17
+    # seconds, 10 minutes, two answers) are weather_caution.py LIMIT_WET, LIMIT_HEAVY and LIMIT_ICY and road_input.py
+    # HOLD_S and EASE_ANSWERS; weather_caution/tests/test_weather_settings.py pins them
+    widget: toggle
+    title: Act on Road Weather
+    description: With Weather Caution and Road Weather both on, the road state the device looks up also makes the car
+      drive more carefully. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and
+      shows a raindrop; nothing else changes. In heavy rain, with a lot of water on the road, and on an icy road (slush,
+      snow, ice or a high chance of ice) it also follows at the Relaxed distance with the distance button locked, turns
+      Acceleration Boost and Passing Acceleration off, and says "Heavy Rain" or "Icy Roads" once; about 13 and 17 seconds
+      to 30 mph. A damp road does nothing. It gets stricter on the first answer that says so, and milder only after two
+      answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never
+      starts a level and never makes one stricter; one already in force is held for up to 10 minutes with its icon
+      dimmed, then the car drives as normal. It never brakes by itself, though opening the gap can ease the speed by a
+      mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly as with Weather Caution alone.
+      A change applies within about 3 s, also while driving. Default off.
+    enablement:
+    - $ref: '#/macros/longitudinal'
+    - type: param
+      key: ToyotaEnforceStockLongitudinal
+      equals: false
+    - type: capability
+      field: toyota_tss2
+      equals: true
+    - type: param
+      key: WeatherCaution
+      equals: true
+    - type: param
+      key: RoadWeather
       equals: true
   - key: ToyotaAngleSteering
     # HL-FEAT(angle-steer): latched at car start by the car port (CarParamsSP flags + panda safety param), and only when

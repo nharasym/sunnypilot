@@ -1932,7 +1932,7 @@
               "key": "RoadWeather",
               "widget": "toggle",
               "title": "Road Weather",
-              "description": "While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it yet. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default off."
+              "description": "While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it unless Act on Road Weather (Vehicle page) is on. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default off."
             }
           ]
         }
@@ -2925,7 +2925,7 @@
           "key": "WeatherCaution",
           "widget": "toggle",
           "title": "Weather Caution",
-          "description": "After the car's slip indicator light comes on at 25 mph or more, the car drives cautiously for 10 minutes. It follows at the Relaxed distance, with the distance button locked and the dash bars on Relaxed. It picks up speed more gently, about 17 seconds to 30 mph instead of 7. Acceleration Boost and Passing Acceleration are off. A new light starts the 10 minutes again. The screen says \"Slippery Roads\" and shows an icon while it lasts. It never brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Wheel spin while pulling away does not start it. A change applies within about 3 s, also while driving. Default off.",
+          "description": "After the car's slip indicator light comes on at 25 mph or more, the car drives cautiously for 10 minutes. It follows at the Relaxed distance, with the distance button locked and the dash bars on Relaxed. It picks up speed more gently, about 17 seconds to 30 mph instead of 7. Acceleration Boost and Passing Acceleration are off. A new light starts the 10 minutes again. The screen says \"Slippery Roads\" and shows an icon while it lasts. It never brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Wheel spin while pulling away does not start it. By itself it goes by that light only; what the device looks up about the road counts only with Act on Road Weather, the next switch, on as well. A change applies within about 3 s, also while driving. Default off.",
           "enablement": [
             {
               "type": "capability",
@@ -2940,6 +2940,39 @@
             {
               "type": "capability",
               "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "WeatherCautionRoad",
+          "widget": "toggle",
+          "title": "Act on Road Weather",
+          "description": "With Weather Caution and Road Weather both on, the road state the device looks up also makes the car drive more carefully. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and shows a raindrop; nothing else changes. In heavy rain, with a lot of water on the road, and on an icy road (slush, snow, ice or a high chance of ice) it also follows at the Relaxed distance with the distance button locked, turns Acceleration Boost and Passing Acceleration off, and says \"Heavy Rain\" or \"Icy Roads\" once; about 13 and 17 seconds to 30 mph. A damp road does nothing. It gets stricter on the first answer that says so, and milder only after two answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never starts a level and never makes one stricter; one already in force is held for up to 10 minutes with its icon dimmed, then the car drives as normal. It never brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly as with Weather Caution alone. A change applies within about 3 s, also while driving. Default off.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "WeatherCaution",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "RoadWeather",
               "equals": true
             }
           ]

@@ -157,14 +157,67 @@ class TestVerdict(unittest.TestCase):
   def test_dry_is_normal(self):
     self.assertEqual(R.verdict(period(condition=R.DRY)), (R.LEVEL_NORMAL, R.REASON_DRY))
 
-  def test_moist_and_wet_are_wet(self):
-    self.assertEqual(R.verdict(period(condition=R.MOIST)), (R.LEVEL_WET, R.REASON_MOIST))
-    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.49, risk_hydroplane=19.0)), (R.LEVEL_WET, R.REASON_WET))
+  def test_the_rules_have_version_2_and_these_lines(self):
+    self.assertEqual(R.RULES_VERSION, 2)
+    self.assertEqual((R.WATER_FILM_MM, R.WATER_FILM_OUT_MM), (0.7, 0.5))
+    self.assertEqual((R.HYDROPLANE_PCT, R.HYDROPLANE_OUT_PCT), (20.0, 16.0))
+    self.assertEqual(R.ICE_CHANCE_PCT, 50.0)
+    self.assertLess(R.WATER_FILM_OUT_MM, R.WATER_FILM_MM)
+    self.assertLess(R.HYDROPLANE_OUT_PCT, R.HYDROPLANE_PCT)
+
+  def test_a_damp_road_is_normal(self):
+    self.assertEqual(R.verdict(period(condition=R.MOIST)), (R.LEVEL_NORMAL, R.REASON_MOIST))
+    self.assertEqual(R.verdict(period(condition=R.MOIST, water_film_mm=0.04, risk_hydroplane=7.0)), (R.LEVEL_NORMAL, R.REASON_MOIST))
+    self.assertEqual(R.verdict(period(condition=R.MOIST, water_film_mm=5.0)), (R.LEVEL_NORMAL, R.REASON_MOIST))   # the film counts on a wet road only
+    for previous in (R.LEVEL_NONE, R.LEVEL_NORMAL, R.LEVEL_WET, R.LEVEL_HEAVY_WATER, R.LEVEL_ICY):
+      self.assertEqual(R.verdict(period(condition=R.MOIST), previous), (R.LEVEL_NORMAL, R.REASON_MOIST))
+
+  def test_a_wet_road_is_wet(self):
+    self.assertEqual(R.verdict(period(condition=R.WET)), (R.LEVEL_WET, R.REASON_WET))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.69, risk_hydroplane=19.9)), (R.LEVEL_WET, R.REASON_WET))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.5, risk_hydroplane=16.0)), (R.LEVEL_WET, R.REASON_WET))
 
   def test_deep_water_or_a_hydroplane_risk_is_the_stricter_tier(self):
     self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=R.WATER_FILM_MM)), (R.LEVEL_HEAVY_WATER, R.REASON_WATER_FILM))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=2.0, risk_hydroplane=60.0)), (R.LEVEL_HEAVY_WATER, R.REASON_WATER_FILM))
+    self.assertEqual(R.verdict(period(condition=R.WET, risk_hydroplane=R.HYDROPLANE_PCT)), (R.LEVEL_HEAVY_WATER, R.REASON_HYDROPLANE))
+    # the hydroplane figure counts whatever the stated road state
     self.assertEqual(R.verdict(period(condition=R.MOIST, risk_hydroplane=R.HYDROPLANE_PCT)), (R.LEVEL_HEAVY_WATER, R.REASON_HYDROPLANE))
-    self.assertEqual(R.verdict(period(condition=R.MOIST, water_film_mm=5.0)), (R.LEVEL_WET, R.REASON_MOIST))   # the film counts on a wet road only
+    self.assertEqual(R.verdict(period(condition=R.DRY, risk_hydroplane=R.HYDROPLANE_PCT)), (R.LEVEL_HEAVY_WATER, R.REASON_HYDROPLANE))
+
+  def test_heavy_water_starts_at_the_in_lines_whatever_came_before_but_heavy_water(self):
+    wet_road = period(condition=R.WET, water_film_mm=0.6, risk_hydroplane=18.0)   # between the out lines and the in lines
+    for previous in (R.LEVEL_NONE, R.LEVEL_NORMAL, R.LEVEL_WET, R.LEVEL_ICY, 99):
+      self.assertEqual(R.verdict(wet_road, previous), (R.LEVEL_WET, R.REASON_WET), previous)
+    self.assertEqual(R.verdict(wet_road), (R.LEVEL_WET, R.REASON_WET))
+
+  def test_heavy_water_lasts_down_to_the_out_lines(self):
+    heavy = R.LEVEL_HEAVY_WATER
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.6, risk_hydroplane=10.0), heavy), (heavy, R.REASON_WATER_FILM))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=R.WATER_FILM_OUT_MM), heavy), (heavy, R.REASON_WATER_FILM))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.49, risk_hydroplane=15.9), heavy), (R.LEVEL_WET, R.REASON_WET))
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.1, risk_hydroplane=R.HYDROPLANE_OUT_PCT), heavy),
+                     (heavy, R.REASON_HYDROPLANE))
+    self.assertEqual(R.verdict(period(condition=R.MOIST, risk_hydroplane=17.0), heavy), (heavy, R.REASON_HYDROPLANE))
+    self.assertEqual(R.verdict(period(condition=R.MOIST, risk_hydroplane=15.0), heavy), (R.LEVEL_NORMAL, R.REASON_MOIST))
+    self.assertEqual(R.verdict(period(condition=R.DRY), heavy), (R.LEVEL_NORMAL, R.REASON_DRY))
+
+  def test_a_road_near_the_line_does_not_go_back_and_forth(self):
+    # the film wanders between 0.55 and 0.75 mm: one change up, none back
+    level, changes = R.LEVEL_NONE, 0
+    for film in (0.55, 0.62, 0.68, 0.72, 0.66, 0.58, 0.75, 0.55, 0.69, 0.71, 0.52):
+      new, _ = R.verdict(period(condition=R.WET, water_film_mm=film), level)
+      changes += new != level
+      level = new
+    self.assertEqual((level, changes), (R.LEVEL_HEAVY_WATER, 2))   # none -> wet -> heavy water, and it stays
+    self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.45), level), (R.LEVEL_WET, R.REASON_WET))
+
+  def test_the_out_lines_never_soften_the_icy_rules(self):
+    for previous in (R.LEVEL_NONE, R.LEVEL_HEAVY_WATER):
+      self.assertEqual(R.verdict(period(condition=R.SLUSH, water_film_mm=0.9), previous), (R.LEVEL_ICY, R.REASON_SLUSH))
+      self.assertEqual(R.verdict(period(condition=R.WET, water_film_mm=0.9, chance_ice=50.0), previous), (R.LEVEL_ICY, R.REASON_ICE_CHANCE))
+      self.assertEqual(R.verdict(None, previous), (R.LEVEL_NONE, R.REASON_NONE))
+      self.assertEqual(R.verdict(period(condition=R.UNKNOWN, water_film_mm=0.9), previous), (R.LEVEL_NONE, R.REASON_NONE))
 
   def test_slush_snow_and_ice_are_icy(self):
     self.assertEqual(R.verdict(period(condition=R.SLUSH)), (R.LEVEL_ICY, R.REASON_SLUSH))

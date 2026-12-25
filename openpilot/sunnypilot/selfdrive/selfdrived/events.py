@@ -516,6 +516,9 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventNameSP.weatherCautionSlip: {
     ET.PERMANENT: weather_caution_alert("Slippery Roads"),
   },
+  EventNameSP.weatherCautionHeavyWater: {
+    ET.PERMANENT: weather_caution_alert("Heavy Rain"),
+  },
 
   # HL-FEAT(weather-caution): the distance button was pressed while the gap is locked (selfdrived raises it for that frame).
   # Silent, in place of "Following Distance: <name>": the saved setting did not change.

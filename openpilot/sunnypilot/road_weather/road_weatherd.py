@@ -4,12 +4,13 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-HL-FEAT(road-weather): the road weather lookup process. Logged only: nothing in the car acts on the road state.
+HL-FEAT(road-weather): the road weather lookup process. It looks up and publishes; nothing in here acts on the car.
 
 Runs while driving with the RoadWeather switch on. Once a second it reads the car's position and outside temperature,
 decides with rules.py whether a lookup is due, and publishes `roadWeatherSP`: the road state of the answer in use, the
-would-be caution verdict, and the month's allowance of accesses (selfdrived and the driving screen read that last part
-for the start-of-drive notice and the status drum, notice.py).
+caution verdict, and the month's allowance of accesses (selfdrived and the driving screen read that last part for the
+start-of-drive notice and the status drum, notice.py). The planner reads the verdict and acts on it only with its own
+setting on (sunnypilot/selfdrive/controls/lib/weather_caution/road_input.py).
 
 `main()` is thin; RoadWeatherDaemon gets its collaborators (files, the lookup, the thread runner, clocks, the tunnel
 check) injected, so the loop runs under the gate with fakes (tests/test_daemon.py).
@@ -234,6 +235,7 @@ class RoadWeatherDaemon:
     self.last_result = rules.RESULT_NONE
     self.fail_streak = 0
     self.cold = False
+    self.level = rules.LEVEL_NONE                     # the verdict of the pass before (the heavy-water lines' memory)
     self.denied = self.refused_now = self.probe_spent = self.probing = self.probing_figure = False
     self.abandoned: list[Job] = []                    # lookups given up on whose threads have not ended yet
     self.keep_failed = False
@@ -450,7 +452,8 @@ class RoadWeatherDaemon:
       elif not self._ask(now, position):
         block = rules.BLOCK_COUNT_FILE
 
-    level, reason = rules.verdict(period)
+    level, reason = rules.verdict(period, self.level)   # the pass before decides which of the two heavy-water lines applies
+    self.level = level
     p = period if period is not None else rules.Period(t=rules.NAN)
     return {
       "block": block, "lastResult": self.last_result, "usable": period is not None,

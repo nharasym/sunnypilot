@@ -157,7 +157,8 @@ class TestVehicleYamlItems(unittest.TestCase):
   def test_both_items_once_at_the_end_of_the_toyota_section(self):
     for key in (KEY, FEEL):
       self.assertEqual(1, self.text.count(f"- key: {key}\n"), key)
-    self.assertEqual(["WeatherCaution", KEY, FEEL], [k for k, _ in self.items][-3:])
+    # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL], [k for k, _ in self.items][-4:])
 
   def test_toggles_that_need_a_car_restart(self):
     for key, title in ((KEY, "Angle Steering"), (FEEL, "Torque-Like Feel")):
@@ -190,7 +191,8 @@ class TestCompiledSettingsJson(unittest.TestCase):
   def test_one_holder_each_at_the_end_of_the_toyota_list(self):
     for key in (KEY, FEEL):
       self.assertEqual(1, len([item for item in _json_items(self.schema) if item["key"] == key]), key)
-    self.assertEqual(["WeatherCaution", KEY, FEEL], self.keys[-3:])
+    # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL], self.keys[-4:])
 
   def test_compiled_items_fields_and_key_order(self):
     for key in (KEY, FEEL):

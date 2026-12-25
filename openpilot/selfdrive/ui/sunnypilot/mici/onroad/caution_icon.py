@@ -7,21 +7,24 @@ See the LICENSE.md file in the root directory for more details.
 HL-FEAT(weather-caution): the caution icon left of the gap bars on the comma four's driving screen.
 
   nothing        no caution level, or a longitudinalPlanSP older than half a second (gap_lock.caution_level)
-  raindrop       wet roads
+  raindrop       wet roads (the quiet level: no alert, the gap bars stay on the saved setting)
+  drop on water  heavy rain: a smaller raindrop over a wave line
   snowflake      icy roads
   skidding car   slippery roads: the 10 minutes after the car's slip light
-It stays for as long as the level does, after the 5 s alert is gone, next to the gap bars the level holds on Relaxed. It
-fades with those bars, so an alert and the right blind-spot glyph hide both, and it never shows without them.
-Pure (no raylib), so the gate tests it directly; long_indicator.py draws what the three shape functions return. The shapes
+It stays for as long as the level does, after the 5 s alert is gone, next to the gap bars the loud levels hold on Relaxed.
+It fades with those bars, so an alert and the right blind-spot glyph hide both, and it never shows without them. While a
+road weather level is held without a fresh answer behind it (gap_lock.caution_frozen) it is drawn at FROZEN_DIM strength.
+Pure (no raylib), so the gate tests it directly; long_indicator.py draws what the four shape functions return. The shapes
 are drawn in code: there is no image file.
 """
 import math
 
-DROP, FLAKE, SKID = "drop", "flake", "skid"
-KINDS = {1: DROP, 2: FLAKE, 3: SKID}   # longitudinalPlanSP.weatherCaution.level (raw) -> the icon
-COLORS = {DROP: (79, 163, 255), FLAKE: (255, 255, 255), SKID: (255, 184, 28)}
+DROP, FLAKE, SKID, HEAVY = "drop", "flake", "skid", "heavy"
+KINDS = {1: DROP, 2: FLAKE, 3: SKID, 4: HEAVY}   # longitudinalPlanSP.weatherCaution.level (raw) -> the icon
+COLORS = {DROP: (79, 163, 255), FLAKE: (255, 255, 255), SKID: (255, 184, 28), HEAVY: (79, 163, 255)}
 ALPHA = 0.9      # the lit gap bars' own
-STROKE = 2.0     # line width of the snowflake and the tyre marks
+FROZEN_DIM = 0.5  # the icon's strength while its level is held without a fresh answer
+STROKE = 2.0     # line width of the snowflake, the tyre marks and the wave
 
 # geometry on the 536 x 240 view, from the gap bars' column (long_indicator.py): the icon's centre is DX left of the
 # column's centre on the middle bar's row (Y, before that file's shift down); R is half the icon's size
@@ -47,6 +50,14 @@ def drop(cx: float, cy: float, r: float) -> dict:
     a = -math.pi / 2 + t + (2 * math.pi - 2 * t) * k / n   # from the right touching point, clockwise on the screen
     outline.append((cx + rho * math.cos(a), oy + rho * math.sin(a)))
   return {"centre": (cx, oy), "radius": rho, "outline": outline}
+
+
+def heavy(cx: float, cy: float, r: float) -> dict:
+  """Heavy rain: a smaller raindrop over the water on the road. 'drop' is drop()'s own shape in the upper part of the
+  box (from the top edge down to 0.4 r below the centre); 'wave' is a line through its points, two waves wide, along the
+  bottom from the left edge to the right one."""
+  wave = [(cx + (k / 8 - 1.0) * r, cy + (0.8 - 0.16 * math.sin(2 * math.pi * k / 8)) * r) for k in range(17)]
+  return {"drop": drop(cx, cy - 0.3 * r, 0.7 * r), "wave": wave}
 
 
 def flake(cx: float, cy: float, r: float) -> list[tuple[float, float, float, float]]:
