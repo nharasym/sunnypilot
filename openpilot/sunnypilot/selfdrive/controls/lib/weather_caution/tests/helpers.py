@@ -39,6 +39,16 @@ class FakeParams:
     return self.d[key]
 
 
+class NoRoadKeyParams(FakeParams):
+  """A params library that does not know the road weather switch: reading that one key raises, the others work."""
+
+  def get_bool(self, key, block=False):
+    if key == W.ROAD_PARAM:
+      self.reads += 1
+      raise KeyError(key)
+    return super().get_bool(key, block)
+
+
 class BrokenParams:
   def get_bool(self, key, block=False):
     raise RuntimeError("params unreadable")
