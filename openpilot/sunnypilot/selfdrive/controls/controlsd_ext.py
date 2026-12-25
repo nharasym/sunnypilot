@@ -54,6 +54,11 @@ class ControlsExt(ModelStateBase):
     self.pm_services_ext = ['carControlSP']
 
   def initialize_lateral_control(self, lac, CI, dt):
+    # HL-FEAT(angle-steer): only a torque-steered car can get the torque v0 controller. The swap used to look at the tune
+    # alone, so a car steered by angle that still carried a torque tune would have lost its angle controller here. The
+    # Angle Steering latch drops the torque tune as well (opendbc sunnypilot/car/interfaces.py); this test does not rely on it
+    if self.CP.steerControlType != structs.CarParams.SteerControlType.torque:
+      return lac
     if self.CP.lateralTuning.which() == 'torque' and self.params.get("TorqueControlTune") == 0.0:
       return LatControlTorqueV0(self.CP, self.CP_SP, CI, dt)
     return lac

@@ -2943,6 +2943,45 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaAngleSteering",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Angle Steering",
+          "description": "Steer by wheel-angle commands instead of steering force. Test feature. Applies at the next start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
+          "key": "ToyotaAngleSteeringTorqueFeel",
+          "widget": "toggle",
+          "needs_onroad_cycle": true,
+          "title": "Torque-Like Feel",
+          "description": "With Angle Steering: the assist stays on under your hand, like today. Off: it fades at a firm push. Applies at the next start.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaAngleSteering",
+              "equals": true
+            }
+          ]
         }
       ]
     }

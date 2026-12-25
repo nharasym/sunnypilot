@@ -94,6 +94,8 @@ DEFAULTS = {
   "ToyotaLowSetSpeedFloor": 5,
   "ToyotaLowSetSpeedDash": False,
   "ToyotaGasReleaseNoBrake": False,  # HL-FIX(handback-permit): one key, in the list before the guarded one
+  "ToyotaAngleSteering": False,  # HL-FEAT(angle-steer): two keys, in the list before the guarded one
+  "ToyotaAngleSteeringTorqueFeel": False,
   KEY: TORQUE_CAP_BASE,
 }
 
@@ -175,6 +177,9 @@ class TestInitializeParams(unittest.TestCase):
     self.r90_keys = ["ToyotaLowSetSpeed", "ToyotaLowSetSpeedFloor", "ToyotaLowSetSpeedDash"]
     # HL-FIX(handback-permit): r108's one key follows r90's; the guarded key stays last
     self.r108_keys = ["ToyotaGasReleaseNoBrake"]
+    # HL-FEAT(angle-steer): the Angle Steering switch and its sub-setting follow r108's; the guarded key stays last. The
+    # same old-panda guard hands them over as off (selfdrive/car/tests/test_angle_steer_guard.py); both are off here
+    self.angle_keys = ["ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel"]
 
   def test_matching_version_passes_the_value(self):
     for value in (1550, 2100, 3800):
@@ -204,8 +209,9 @@ class TestInitializeParams(unittest.TestCase):
     stored = {"ToyotaEnhancedBsm": True, "ToyotaStandstillBrakeHold": True, "HyundaiLongitudinalTuning": 2, KEY: 2100}
     with_panda, _ = initialize(FakeParams(PandaFwVersion=MATCHING, GitCommit=COMMIT, **stored))
     old_panda, _ = initialize(FakeParams(PandaFwVersion="DEV-deadbeef-DEBUG", GitCommit=COMMIT, **stored))
-    others = [*self.r85_keys, *self.r90_keys, *self.r108_keys]
-    self.assertEqual([*others, KEY], list(with_panda))  # r85's keys in r85's order, r90's three, r108's one, the guarded one last
+    others = [*self.r85_keys, *self.r90_keys, *self.r108_keys, *self.angle_keys]
+    # r85's keys in r85's order, r90's three, r108's one, Angle Steering's two, the guarded one last
+    self.assertEqual([*others, KEY], list(with_panda))
     self.assertEqual([*others, KEY], list(old_panda))
     for key in others:
       self.assertEqual(with_panda[key], old_panda[key], key)

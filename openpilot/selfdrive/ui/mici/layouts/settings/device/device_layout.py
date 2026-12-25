@@ -164,6 +164,11 @@ class DeviceLayoutMici(NavScroller):
       params.remove("LiveTorqueParameters")
       params.remove("LiveParametersV2")
       params.remove("LiveDelay")
+      # HL-FEAT(angle-steer): and each steering mode's own copy of the learned values (sunnypilot/selfdrive/car/
+      # steer_mode_learned.py), or a later start in the other mode would bring back what this reset cleared
+      for mode in ("Torque", "Angle"):
+        for key in ("LiveTorqueParameters", "LiveDelay", "CarParamsPrevRoute"):
+          params.remove(f"SteerMode{mode}{key}")
       params.put_bool("OnroadCycleRequested", True, block=True)
 
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),

@@ -75,6 +75,15 @@ BLOCKED_PARAMS = {
   # HL-FEAT(home-tunnel): the manager's status and its clock flag are device-only; the HomeTunnel switch stays writable
   "HomeTunnelState",
   "HomeTunnelClockGuess",
+  # HL-FEAT(angle-steer): each steering mode's copy of the learned values and the marker of whose the live ones are are
+  # device-only (sunnypilot/selfdrive/car/steer_mode_learned.py); the two switches stay writable from the web
+  "SteerModeLearned",
+  "SteerModeTorqueLiveTorqueParameters",
+  "SteerModeTorqueLiveDelay",
+  "SteerModeTorqueCarParamsPrevRoute",
+  "SteerModeAngleLiveTorqueParameters",
+  "SteerModeAngleLiveDelay",
+  "SteerModeAngleCarParamsPrevRoute",
 }
 
 

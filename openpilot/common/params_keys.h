@@ -307,6 +307,24 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // asks to stop or to slow firmly (opendbc/sunnypilot/car/toyota/handback.py). Latched at car start (CarParamsSP flags);
     // default OFF
     {"ToyotaGasReleaseNoBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(angle-steer): "Angle Steering". The torque-steered Highlander TSS2 is steered by wheel-angle commands (0x191)
+    // instead of steering torque (0x2E4), and its sub-setting "Torque-Like Feel": the assist stays on under the driver's hand
+    // instead of fading at a firm push (opendbc/sunnypilot/car/toyota/angle_steer.py). Both are latched at car start
+    // (CarParamsSP flags + panda safety param), and only when the panda runs this build. No BACKUP: a test feature that
+    // changes what the comma transmits, so a sunnylink restore must never switch it on; default OFF
+    {"ToyotaAngleSteering", {PERSISTENT, BOOL, "0"}},
+    {"ToyotaAngleSteeringTorqueFeel", {PERSISTENT, BOOL, "0"}},
+    // HL-FEAT(angle-steer): what the car learns differs by steering mode, so each mode keeps its own copy of
+    // LiveTorqueParameters, LiveDelay and the CarParamsPrevRoute that validates them, and card swaps them at a car start in
+    // the other mode (sunnypilot/selfdrive/car/steer_mode_learned.py). SteerModeLearned names the mode the live keys belong
+    // to ("torque" when missing, "moving" while a swap is under way); the six copies are device-only and not logged
+    {"SteerModeLearned", {PERSISTENT, STRING}},
+    {"SteerModeTorqueLiveTorqueParameters", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SteerModeTorqueLiveDelay", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SteerModeTorqueCarParamsPrevRoute", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SteerModeAngleLiveTorqueParameters", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SteerModeAngleLiveDelay", {PERSISTENT | DONT_LOG, BYTES}},
+    {"SteerModeAngleCarParamsPrevRoute", {PERSISTENT | DONT_LOG, BYTES}},
     // HL-FEAT(torque-cap): the steering torque limit, 1500-3800 in steps of 50 (1500 = today). Latched at car start into all
     // three caps (CarParamsSP.safetyParam bits 7-12). No BACKUP, so a sunnylink restore never brings back a raised value
     {"ToyotaSteerTorqueMax", {PERSISTENT, INT, "1500"}},

@@ -405,3 +405,32 @@ sections:
     - type: capability
       field: toyota_tss2
       equals: true
+  - key: ToyotaAngleSteering
+    # HL-FEAT(angle-steer): latched at car start by the car port (CarParamsSP flags + panda safety param), and only when
+    # the panda runs this build, so it is only editable with the car off. It acts on the Highlander TSS2 only. The text is
+    # sunnypilot/angle_steer/setting.py DESCRIPTION; angle_steer/tests/test_angle_steer_settings.py pins the two equal
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Angle Steering
+    description: Steer by wheel-angle commands instead of steering force. Test feature. Applies at the next start.
+    enablement:
+    - $ref: '#/macros/offroad'
+    - type: capability
+      field: toyota_tss2
+      equals: true
+  - key: ToyotaAngleSteeringTorqueFeel
+    # HL-FEAT(angle-steer): the sub-setting, latched with the switch at car start and only on top of it, so it is only
+    # editable with the car off and while Angle Steering is on. The text is setting.py DESCRIPTION_TORQUE_FEEL
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Torque-Like Feel
+    description: 'With Angle Steering: the assist stays on under your hand, like today. Off: it fades at a firm push.
+      Applies at the next start.'
+    enablement:
+    - $ref: '#/macros/offroad'
+    - type: capability
+      field: toyota_tss2
+      equals: true
+    - type: param
+      key: ToyotaAngleSteering
+      equals: true
