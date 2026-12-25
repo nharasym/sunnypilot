@@ -15,7 +15,7 @@ from openpilot.sunnypilot.road_weather import rules as R
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import road_input as RI
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import weather_caution as W
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level, Reason
-from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import BrokenParams, Rig
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import BrokenParams, NoRoadKeyParams, Rig
 
 Schema = custom.LongitudinalPlanSP.WeatherCaution
 FIELDS = ("level", "reason", "gapLocked", "accelLimit", "limiting", "timeLeft", "slipCount", "boostFade", "switchOn", "fault",
@@ -248,6 +248,18 @@ class TestFillRoad(unittest.TestCase):
     d = filled(self.rig.wc)
     self.assertEqual((d['level'], d['reason'], d['fault'], d['roadLevel'], d['roadState'], d['roadHoldLeft'], d['roadSwitchOn']),
                      ('normal', 'none', False, 'normal', 'fault', 0.0, True))
+
+  def test_a_switch_that_cannot_be_read(self):
+    rig = Rig(params=NoRoadKeyParams(road=True))
+    rig.answer(R.LEVEL_ICY)
+    with patch.object(W, "cloudlog"):
+      rig.step()
+    d = filled(rig.wc)
+    self.assertEqual((d['level'], d['fault'], d['switchOn'], d['roadLevel'], d['roadState'], d['roadSwitchOn']),
+                     ('normal', False, True, 'normal', 'fault', False))
+    rig.slip()
+    d = filled(rig.wc)
+    self.assertEqual((d['level'], d['reason'], d['gapLocked'], d['fault'], d['roadState']), ('slip', 'slip', True, False, 'fault'))
 
   def test_a_fault_in_the_limit_clears_the_road_fields_on_that_frame(self):
     self.rig.answer(R.LEVEL_ICY)

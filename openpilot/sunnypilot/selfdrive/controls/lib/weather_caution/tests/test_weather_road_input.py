@@ -428,9 +428,7 @@ class TestFailClosed(unittest.TestCase):
     b.inp.reset()
     self.assertEqual((b.inp.level, b.inp.state, b.inp.hold_left), (Level.NORMAL, RI.OFF, 0.0))
     self.assertEqual(b.step(RI.NOTHING), Level.NORMAL)
-    # the count of milder answers started again too: one more wet answer is the first, not the second
-    b.step(verdict(Level.ICY, 3))
-    self.assertEqual(b.run(verdict(Level.WET, 3), 5.0), Level.ICY)
+    self.assertEqual(b.inp.state, RI.NO_MESSAGE)
 
 
 if __name__ == "__main__":

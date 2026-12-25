@@ -22,7 +22,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import road_inp
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import weather_caution as W
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level, Reason
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import (
-  AGGRESSIVE, DT_NS, DT_S, MPH, RELAXED, STANDARD, BrokenParams, FakeParams, Rig, car_params,
+  AGGRESSIVE, DT_NS, DT_S, MPH, RELAXED, STANDARD, BrokenParams, FakeParams, NoRoadKeyParams, Rig, car_params,
 )
 
 SECOND = 1_000_000_000
@@ -1517,9 +1517,65 @@ class TestRoadAnnounce(unittest.TestCase):
     self.away(60.0)
     self.rig.answer(R.LEVEL_HEAVY_WATER)
     self.assertEqual(events_in(self.rig, 400), [])
-    # and icy after that is: it is stricter than what was last in force
+    # and icy after that is not said again either: it was in force less than fifteen minutes ago
+    self.rig.answer(R.LEVEL_ICY)
+    seen = [self.rig.step() for _ in range(400)]
+    self.assertEqual(seen[0]['level'], Level.ICY)
+    self.assertEqual([r['events'] for r in seen if r['events']], [])
+
+  def ease_to(self, theirs: int) -> None:
+    """Two answers in a row saying `theirs`: the level eases to it."""
+    self.rig.answer(theirs)
+    self.rig.step()
+    self.rig.answer(theirs)
+    self.rig.step()
+
+  def test_icy_that_eases_to_heavy_rain_and_comes_back_says_icy_once(self):
+    # the verdict wanders across the ice line every few minutes: one "Icy Roads", not one per crossing
+    self.rig.answer(R.LEVEL_ICY)
+    self.assertEqual(events_in(self.rig, 200), [ICY_EVENT] * W.ANNOUNCE_FRAMES)
+    for _ in range(3):
+      self.ease_to(R.LEVEL_HEAVY_WATER)
+      out = self.rig.seconds(240.0)
+      self.assertEqual((out['level'], out['locked']), (Level.HEAVY_WATER, True))
+      self.rig.answer(R.LEVEL_ICY)
+      seen = [self.rig.step() for _ in range(400)]
+      self.assertEqual(seen[0]['level'], Level.ICY)
+      self.assertEqual([r['events'] for r in seen if r['events']], [])
+
+  def test_icy_back_after_fifteen_minutes_of_heavy_rain_is_announced(self):
+    self.rig.answer(R.LEVEL_ICY)
+    self.rig.seconds(10.0)
+    self.ease_to(R.LEVEL_HEAVY_WATER)
+    self.assertEqual(self.rig.seconds(900.0)['level'], Level.HEAVY_WATER)
     self.rig.answer(R.LEVEL_ICY)
     self.assertEqual(events_in(self.rig, 400), [ICY_EVENT] * W.ANNOUNCE_FRAMES)
+
+  def test_heavy_rain_under_an_icy_spell_is_not_said_when_the_ice_goes(self):
+    # icy covers heavy rain: easing to it is silent, and so is heavy rain coming back after a dry gap
+    self.rig.answer(R.LEVEL_ICY)
+    self.rig.seconds(10.0)
+    self.ease_to(R.LEVEL_HEAVY_WATER)
+    self.assertEqual(events_in(self.rig, 200), [])
+    self.away(60.0)
+    self.rig.answer(R.LEVEL_HEAVY_WATER)
+    self.assertEqual(events_in(self.rig, 400), [])
+
+  def test_a_road_level_the_car_fell_back_to_after_a_slip_counts_as_said(self):
+    # the slip came first and was announced; heavy rain started under it and takes over without a word. Leaving and
+    # coming back within fifteen minutes it stays silent: the icon and the locked bars are there all the same
+    self.rig.answer(R.LEVEL_NORMAL)
+    self.rig.step()
+    self.rig.slip()
+    self.rig.answer(R.LEVEL_HEAVY_WATER)
+    self.assertEqual(len(events_in(self.rig, 200)), W.ANNOUNCE_FRAMES)       # "Slippery Roads"
+    out = self.rig.seconds(600.0)
+    self.assertEqual((out['level'], out['reason']), (Level.HEAVY_WATER, Reason.ROAD_WEATHER))
+    self.away(60.0)
+    self.rig.answer(R.LEVEL_HEAVY_WATER)
+    seen = [self.rig.step() for _ in range(400)]
+    self.assertEqual((seen[0]['level'], seen[0]['locked']), (Level.HEAVY_WATER, True))
+    self.assertEqual([r['events'] for r in seen if r['events']], [])
 
   def test_through_the_wet_level_and_back(self):
     self.rig.answer(R.LEVEL_HEAVY_WATER)
@@ -1683,6 +1739,37 @@ class TestRoadFault(unittest.TestCase):
     self.assertEqual((out['level'], out['road']), (Level.NORMAL, Level.NORMAL))
     self.assertFalse(self.rig.wc.faulted)
     self.assertIs(self.rig.wc._road_faulted, True)
+
+  def test_a_switch_that_cannot_be_read_ends_the_road_part_and_nothing_else(self):
+    # a params library that does not know the key: the slip level must not go down with it
+    rig = Rig(params=NoRoadKeyParams(road=True))
+    rig.request = 2.0
+    rig.answer(R.LEVEL_ICY)
+    with patch.object(W, "cloudlog") as cloudlog:
+      for _ in range(2 * W.PARAMS_EVERY_FRAMES + 5):
+        out = rig.step()
+        self.assertEqual((out['level'], out['road'], out['locked'], out['a']), (Level.NORMAL, Level.NORMAL, False, 2.0))
+      self.assertEqual(cloudlog.exception.call_count, 1)
+      out = rig.slip()
+    self.assertEqual((out['level'], out['reason'], out['locked']), (Level.SLIP, Reason.SLIP, True))
+    self.assertEqual(rig.seconds(5.0)['a'], 0.8)
+    self.assertFalse(rig.wc.faulted)
+    self.assertIs(rig.wc._road_faulted, True)
+    self.assertFalse(rig.wc._road_on)
+
+  def test_a_read_that_keeps_failing_is_reported_once(self):
+    rig = Rig(params=NoRoadKeyParams(road=True))
+    with patch.object(W, "cloudlog") as cloudlog:
+      rig.run(5 * W.PARAMS_EVERY_FRAMES)
+      self.assertEqual(rig.params.reads, 15)     # the switch, the forced value and the failing read, five times
+      self.assertEqual(cloudlog.exception.call_count, 1)
+    self.assertFalse(rig.wc.faulted)
+
+  def test_the_forced_value_still_works_when_the_switch_cannot_be_read(self):
+    rig = Rig(params=NoRoadKeyParams(forced=Level.ICY))
+    with patch.object(W, "cloudlog"):
+      out = rig.seconds(5.0)
+    self.assertEqual((out['level'], out['reason'], out['locked']), (Level.ICY, Reason.FORCED, True))
 
   def test_a_fault_latch_holding_garbage_reads_as_faulted(self):
     self.rig.wc._road_faulted = None

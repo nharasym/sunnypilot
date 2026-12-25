@@ -32,8 +32,8 @@ Sources of the level in this version:
               page) sets a level, so the lock, the bars and the limit can be checked on a dry road
   the road    with the second switch (ROAD_PARAM) on as well: the looked-up road state (roadWeatherSP, road_input.py)
               starts wet, heavy water or icy. Up at once, down after two answers, frozen without a verdict. With that
-              switch off the message is never read. An error in this part switches this part off for the rest of the
-              drive and leaves the slip level working
+              switch off the message is never read. An error in this part, a failed read of its switch included,
+              switches this part off for the rest of the drive and leaves the slip level working
 The level in force is the strictest of the three. With the switch (PARAM) off, on a car without openpilot longitudinal
 control, or after any other internal error, the level is normal, the latch is forgotten and whatever was in force is
 released through the same ramps.
@@ -89,6 +89,7 @@ ANNOUNCE = {Level.HEAVY_WATER: EventNameSP.weatherCautionHeavyWater, Level.ICY: 
             Level.SLIP: EventNameSP.weatherCautionSlip}
 FORCEABLE = (Level.WET, Level.ICY, Level.SLIP, Level.HEAVY_WATER)   # what the developer value can set
 ROAD_LEVELS = (Level.WET, Level.HEAVY_WATER, Level.ICY)             # what the road weather can put in force
+ROAD_LOUD = tuple(level for level in ROAD_LEVELS if level in LOUD)  # ... and of those, the ones that are announced
 
 
 def _ns(seconds: float) -> int:
@@ -207,8 +208,9 @@ class WeatherCaution:
     self._fade = 1.0
 
     self._announced = Level.NORMAL     # the strictest loud level announced since the level was last normal or wet
-    self._told_t: int | None = None    # model time of the last frame with a loud road weather level that counts as announced
-    self._told_level = Level.NORMAL    # that level
+    # per loud road weather level: model time of the last frame on which that level, or a stricter one, was in force
+    # from the road weather and counted as announced
+    self._told: dict[int, int] = {}
     self._announce_level = Level.NORMAL  # the level of the announcement that is running (normal: none is)
     self._announce_frames = 0          # frames its event has been raised on so far
     self._quiet = ANNOUNCE_QUIET_FRAMES  # frames since the slip light was last lit, counted up to the wait
@@ -393,13 +395,20 @@ class WeatherCaution:
         return Level.NORMAL
       return self._road.step(road_input.read(sm, t), t)
     except Exception:
-      self._road_faulted = True
-      try:
-        self._road.reset()
-        cloudlog.exception("weather caution: fault in the road weather part; that part is off until the next drive")
-      except Exception:
-        pass
+      self._road_fault()
       return Level.NORMAL
+
+  def _road_fault(self) -> None:
+    """Latch the road weather part off for the rest of the drive: no level from it. Reports once. Nothing else of the
+    feature is touched. Never raises."""
+    first = self._road_faulted is not True
+    self._road_faulted = True
+    try:
+      self._road.reset()
+      if first:
+        cloudlog.exception("weather caution: fault in the road weather part; that part is off until the next drive")
+    except Exception:
+      pass
 
   def _announce(self, engaged: bool, lamp: bool, t: int) -> None:
     """One announcement per loud level that starts or gets stricter: its event raised for ANNOUNCE_S in one go (the alert
@@ -408,8 +417,10 @@ class WeatherCaution:
     alerts that the same light raises, and a slip that also cancelled cruise is announced at the next engagement.
     One cut short (a disengagement, a new light) after ANNOUNCE_SEEN_S counts as made; cut short earlier it starts
     again in full. A level that eases is not announced. The wet level is never announced and counts as normal here.
-    A loud level from the road weather that is back within REANNOUNCE_S of its last frame is not announced again unless
-    it is stricter than it was then; the slip level and the forced one are not part of that rule."""
+    A loud level from the road weather is not announced again while it, or a stricter road weather level, was in force
+    less than REANNOUNCE_S ago (counted from that level's last frame): icy that eases to heavy water and comes back says
+    "Icy Roads" once. A road weather level the car fell back to when a slip level ended counts as said. The slip level
+    and the forced one are not part of that rule."""
     level = self._level if self._level in ANNOUNCE else Level.NORMAL
     self._quiet = 0 if lamp else min(self._quiet + 1, ANNOUNCE_QUIET_FRAMES)
     if stricter(self._announced, level):
@@ -432,20 +443,31 @@ class WeatherCaution:
         self._announced = level
         self._announce_level, self._announce_frames = Level.NORMAL, 0
     if self._reason == Reason.ROAD_WEATHER and level != Level.NORMAL and not stricter(level, self._announced):
-      self._told_t, self._told_level = t, level
+      for covered in ROAD_LOUD:      # the level in force covers every milder loud one too
+        if not stricter(covered, level):
+          self._told[covered] = t
 
   def _told_lately(self, level: int, t: int) -> bool:
-    """This loud road weather level was in force, announced, less than REANNOUNCE_S ago and is no stricter now."""
-    if self._reason != Reason.ROAD_WEATHER or self._told_t is None:
+    """This road weather level, or a stricter one, was in force and counted as announced less than REANNOUNCE_S ago."""
+    if self._reason != Reason.ROAD_WEATHER:
       return False
-    return 0.0 <= since(t, self._told_t) < REANNOUNCE_S and not stricter(level, self._told_level)
+    return 0.0 <= since(t, self._told.get(level)) < REANNOUNCE_S
 
   def _read_settings(self) -> None:
     if self.params is None:
       self.params = Params()
     self._setting_on = bool(self.params.get_bool(PARAM))
     self._forced = forced_level(self.params.get(FORCE_PARAM)) if self._setting_on else Level.NORMAL
-    self._road_on = bool(self.params.get_bool(ROAD_PARAM)) if self._setting_on else False
+    self._road_on = self._read_road_switch() if self._setting_on else False
+
+  def _read_road_switch(self) -> bool:
+    """The second switch. A read that fails (a params library that does not know the key) is a fault of the road weather
+    part alone, and the switch counts as off: the slip level must not go down with it."""
+    try:
+      return bool(self.params.get_bool(ROAD_PARAM))
+    except Exception:
+      self._road_fault()
+      return False
 
   def _normal(self) -> None:
     """Switch off or not this car's feature: no level, the latch forgotten, the boost on its way back."""
@@ -457,7 +479,7 @@ class WeatherCaution:
     self._fade = next_fade(self._fade, False, self._dt)
     self._announced = self._announce_level = Level.NORMAL
     self._announce_frames, self._quiet = 0, ANNOUNCE_QUIET_FRAMES
-    self._told_t, self._told_level = None, Level.NORMAL
+    self._told = {}
     self._road.reset()
 
   def _release(self) -> None:
