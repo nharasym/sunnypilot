@@ -4,8 +4,9 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-HL-FEAT(weather-caution): "the gap is locked", for the readers outside the planner. While a caution level is in force
-the planner follows at Relaxed whatever the saved setting is and says so in longitudinalPlanSP.weatherCaution.gapLocked.
+HL-FEAT(weather-caution): "the gap is locked", for the readers outside the planner. While a loud caution level is in force
+(heavy rain, icy, slip; not the wet level) the planner follows at Relaxed whatever the saved setting is and says so in
+longitudinalPlanSP.weatherCaution.gapLocked.
 Three places go by that flag, through the functions here, so the driver sees one consistent state:
   controlsd    the dash bars: Relaxed's bars while locked (the Toyota car controller presses the car's distance button
                until the dash agrees)
@@ -21,7 +22,9 @@ RELAXED = 2     # log.LongitudinalPersonality.relaxed (pinned by test_weather_ga
 SETTINGS = 3    # aggressive, standard, relaxed
 
 # longitudinalPlanSP.weatherCaution.level (raw) -> the words on the screen
-LABELS = {1: "Wet Roads", 2: "Icy Roads", 3: "Slippery Roads"}
+LABELS = {1: "Wet Roads", 2: "Icy Roads", 3: "Slippery Roads", 4: "Heavy Rain"}
+REASON_ROAD_WEATHER = 8   # weatherCaution.reason (raw): the level comes from the looked-up road state
+ROAD_FROZEN = 4           # weatherCaution.roadState (raw): no verdict right now, the level is held (both pinned by test_weather_gap_lock)
 
 
 def gap_locked(sm) -> bool:
@@ -46,7 +49,8 @@ def gap_press(sm, personality: int) -> tuple[int, bool]:
 
 
 def caution_level(sm) -> int:
-  """The level in force (0 none, 1 wet, 2 icy, 3 slip); 0 when the message is not alive or cannot be read. Never raises."""
+  """The level in force (0 none, 1 wet, 2 icy, 3 slip, 4 heavy rain); 0 when the message is not alive or cannot be read.
+  Never raises."""
   try:
     return int(sm[SERVICE].weatherCaution.level.raw) if sm.alive[SERVICE] else 0
   except Exception:
@@ -56,3 +60,13 @@ def caution_level(sm) -> int:
 def caution_label(sm) -> str:
   """The words for the level in force ("Slippery Roads"), or "" when there is none or it cannot be read."""
   return LABELS.get(caution_level(sm), "")
+
+
+def caution_frozen(sm) -> bool:
+  """The level in force comes from the road weather and there is no verdict behind it right now (no signal, no answer):
+  the screen shows its icon at half strength. False when the message is not alive or cannot be read. Never raises."""
+  try:
+    wc = sm[SERVICE].weatherCaution
+    return bool(sm.alive[SERVICE]) and int(wc.reason.raw) == REASON_ROAD_WEATHER and int(wc.roadState.raw) == ROAD_FROZEN
+  except Exception:
+    return False

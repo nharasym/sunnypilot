@@ -29,6 +29,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, KalmanParams, Track
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.pass_accel.tests.helpers import FakeParams
+from openpilot.sunnypilot.road_weather import rules as road_rules
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.tests.sim_helpers import FakeParams as StopAssistParams
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import FakeParams as WeatherParams
 
@@ -199,6 +200,10 @@ class Scenario:
   weather_hooks: bool = True    # False: the planner's weather_caution is a do-nothing object (the planner before that feature)
   slip: tuple | None = None     # (t_from, t_to): carStateSP.slipLamp is not 0 (the light is lit)
   forced: int | None = None     # the developer value WeatherCautionForceLevel
+  road_switch: bool = False     # the WeatherCautionRoad switch ("Act on Road Weather")
+  road: tuple = ()              # the lookup program's answers, ((t_from, road weather rules LEVEL_*), ...): from t_from on
+                                # roadWeatherSP carries that verdict, each entry another answer. (): the planner never gets one
+  road_stops: float = 1e9       # from here no new roadWeatherSP arrives: the last one only gets older
   model_a: float | None = None  # the model's own request as a constant, instead of the logged medians after a signal
 
 
@@ -214,10 +219,26 @@ def _build_planner(sc: Scenario, v0: float):
   else:
     planner.pass_accel = NoPass()
   if sc.weather_hooks:  # HL-FEAT(weather-caution): never the real params
-    planner.weather_caution.params = WeatherParams(on=sc.weather, forced=sc.forced)
+    planner.weather_caution.params = WeatherParams(on=sc.weather, forced=sc.forced, road=sc.road_switch)
   else:
     planner.weather_caution = NoCaution()
   return planner
+
+
+def _road_weather(sm, sc: Scenario, t: float) -> None:
+  """HL-FEAT(weather-caution): put the newest roadWeatherSP into sm: a real message, the verdict of the last answer at or
+  before t (none yet: a message with no usable answer), stamped now, or at sc.road_stops once the messages have stopped."""
+  sent = min(t, sc.road_stops)
+  msg = messaging.new_message('roadWeatherSP').roadWeatherSP
+  taken = [(i, entry) for i, entry in enumerate(sc.road) if entry[0] <= sent + 1e-9]
+  msg.rulesVersion = road_rules.RULES_VERSION
+  if taken:
+    i, (t_from, level) = taken[-1]
+    msg.usable, msg.shadowLevel, msg.ageS, msg.answers = True, level, float(sent - t_from), i + 1
+  sm['roadWeatherSP'] = msg
+  sm.logMonoTime['roadWeatherSP'] = int(round((T_BASE_S + sent) * 1e9))
+  sm.recv_frame['roadWeatherSP'] = 1
+  sm.updated['roadWeatherSP'] = sm.alive['roadWeatherSP'] = sm.valid['roadWeatherSP'] = sm.freq_ok['roadWeatherSP'] = True
 
 
 def _lead_fields(track: Track) -> dict:
@@ -332,6 +353,8 @@ def _run(sc: Scenario) -> dict:
     for s in SERVICES:
       if s not in sm:
         sm[s] = getattr(messaging.new_message(s), s)
+    if sc.road:  # HL-FEAT(weather-caution): the newest roadWeatherSP, as the lookup program fills it
+      _road_weather(sm, sc, t)
 
     planner.update(sm)
     planner.publish(sm, pm)
@@ -355,7 +378,8 @@ def _run(sc: Scenario) -> dict:
                  pa['aPass'], float(pa['leadLift']), float(pa['modelLift']), float(planner.a_cruise), float(planner.fcw),
                  pa['solverRequest'], pa['modelRequestBoost'], float(planner.output_should_stop), pa['startBlock'],
                  pa['timeGap'], pa['planMinAccel'], float(pa['shadow']),
-                 _LEVEL[wc['level']], float(wc['gapLocked']), wc['accelLimit'], float(wc['limiting']), wc['boostFade'], wc['timeLeft']))
+                 _LEVEL[wc['level']], float(wc['gapLocked']), wc['accelLimit'], float(wc['limiting']), wc['boostFade'], wc['timeLeft'],
+                 _LEVEL[wc['roadLevel']], _ROAD_STATE[wc['roadState']], wc['roadHoldLeft']))
 
     cmd_q.append(cmd)
     a_act = cmd_q[0]
@@ -377,11 +401,13 @@ def _run(sc: Scenario) -> dict:
 
 
 _STATE = {'off': 0, 'follow': 1, 'clear': 2, 'ending': 3, 'fault': 4}
-_LEVEL = {'normal': 0, 'wet': 1, 'icy': 2, 'slip': 3}
-NO_WEATHER = {'level': 'normal', 'gapLocked': False, 'accelLimit': 2.0, 'limiting': False, 'boostFade': 1.0, 'timeLeft': 0.0}
+_LEVEL = {'normal': 0, 'wet': 1, 'icy': 2, 'slip': 3, 'heavyWater': 4}
+_ROAD_STATE = {'off': 0, 'noMessage': 1, 'noVerdict': 2, 'fresh': 3, 'frozen': 4, 'fault': 5}
+NO_WEATHER = {'level': 'normal', 'gapLocked': False, 'accelLimit': 2.0, 'limiting': False, 'boostFade': 1.0, 'timeLeft': 0.0,
+              'roadLevel': 'normal', 'roadState': 'off', 'roadHoldLeft': 0.0}
 COLUMNS = ('t', 'x', 'v', 'cmd', 'a', 'd', 'v_lead', 'state', 'a_pass', 'lead_lift', 'model_lift', 'a_cruise', 'fcw',
            'solver', 'model', 'should_stop', 'start_block', 'time_gap', 'plan_min', 'shadow',
-           'level', 'gap_locked', 'accel_limit', 'limiting', 'boost_fade', 'slip_left')
+           'level', 'gap_locked', 'accel_limit', 'limiting', 'boost_fade', 'slip_left', 'road_level', 'road_state', 'road_hold')
 # one frame of run()['published']: the solver's x0 and a_prev are its state carried into the next cycle, as bytes
 PUBLISHED = ('longitudinalPlanSP without passAccel', 'longitudinalPlanSP valid', 'longitudinalPlan', 'longitudinalPlan valid',
              'plan source', 'solver x0', 'solver a_prev')

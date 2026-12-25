@@ -161,12 +161,30 @@ class TestThePackageWritesNothing(unittest.TestCase):
     # the dash-bar, button and screen readers import gap_lock.py from this package: nothing of the planner may come along
     self.assertEqual(_read(os.path.join(PACKAGE_DIR, "__init__.py")).strip(), "")
 
-  def test_the_engine_reads_two_settings_and_nothing_else(self):
+  def test_the_engine_reads_three_settings_and_nothing_else(self):
     src = _read(os.path.join(PACKAGE_DIR, "weather_caution.py"))
     tree = ast.parse(src)
     reads = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and n.func.attr in ("get", "get_bool") and ast.unparse(n.func.value) == "self.params"]
-    self.assertEqual(sorted(reads), ["self.params.get(FORCE_PARAM)", "self.params.get_bool(PARAM)"])
+    self.assertEqual(sorted(reads), ["self.params.get(FORCE_PARAM)", "self.params.get_bool(PARAM)", "self.params.get_bool(ROAD_PARAM)"])
+
+  def test_the_other_modules_of_the_package_read_no_setting(self):
+    for name, src in _package_sources():
+      if name != "weather_caution.py":
+        self.assertNotIn("Params", src, name)
+        self.assertNotIn("params", src, name)
+
+  def test_the_road_message_is_read_in_one_place_behind_its_switch(self):
+    src = _read(os.path.join(PACKAGE_DIR, "weather_caution.py"))
+    self.assertEqual(src.count("road_input.read("), 1)
+    fn = _method(ast.parse(src), "WeatherCaution", "_road_level")
+    body = ast.unparse(fn)
+    # the switch is tested before the message is read, and the read sits inside this method's own try
+    self.assertLess(body.index("if not self._road_on:"), body.index("road_input.read(sm, t)"))
+    tries = [n for n in fn.body if isinstance(n, ast.Try)]
+    self.assertEqual(len(tries), 1)
+    self.assertIn("road_input.read(sm, t)", ast.unparse(tries[0].body))
+    self.assertEqual([ast.unparse(h.type) for h in tries[0].handlers], ["Exception"])
 
 
 if __name__ == "__main__":

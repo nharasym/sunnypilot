@@ -1,10 +1,11 @@
-"""HL-FEAT(weather-caution): the caution icon beside the gap bars. The view logic and the three shapes (caution_icon.py, pure)
+"""HL-FEAT(weather-caution): the caution icon beside the gap bars. The view logic and the four shapes (caution_icon.py, pure)
 and source contracts on its drawing (long_indicator.py imports raylib_nb, which the gate shim and the Mac cannot load).
 No params, no sockets."""
 import ast
 import math
 import os
 import unittest
+from itertools import pairwise
 
 from openpilot.cereal import custom
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import caution_icon as ci
@@ -35,21 +36,25 @@ def _inside(test, pts, slack=0.0):
 class TestKind(unittest.TestCase):
   def test_one_icon_per_level(self):
     self.assertIsNone(ci.icon_kind(0))
-    self.assertEqual([ci.icon_kind(n) for n in (1, 2, 3)], [ci.DROP, ci.FLAKE, ci.SKID])
+    self.assertEqual([ci.icon_kind(n) for n in (1, 2, 3, 4)], [ci.DROP, ci.FLAKE, ci.SKID, ci.HEAVY])
+    self.assertEqual(len(set(ci.KINDS.values())), 4)
 
   def test_an_unknown_level_shows_nothing(self):
-    for level in (-1, 4, 7, 255):
+    for level in (-1, 5, 7, 255):
       self.assertIsNone(ci.icon_kind(level))
 
   def test_the_levels_are_the_schemas_and_the_alert_words(self):
     names = dict(custom.LongitudinalPlanSP.WeatherCaution.Level.schema.enumerants)
-    self.assertEqual({names[n]: ci.KINDS[names[n]] for n in ("wet", "icy", "slip")}, {1: ci.DROP, 2: ci.FLAKE, 3: ci.SKID})
+    self.assertEqual({names[n]: ci.KINDS[names[n]] for n in ("wet", "icy", "slip", "heavyWater")},
+                     {1: ci.DROP, 2: ci.FLAKE, 3: ci.SKID, 4: ci.HEAVY})
     self.assertEqual(names["normal"], 0)
     self.assertEqual(set(ci.KINDS), set(G.LABELS))
+    self.assertEqual(set(ci.KINDS), set(names.values()) - {0})   # every level but normal has an icon
 
   def test_colours(self):
-    self.assertEqual(set(ci.COLORS), {ci.DROP, ci.FLAKE, ci.SKID})
+    self.assertEqual(set(ci.COLORS), {ci.DROP, ci.FLAKE, ci.SKID, ci.HEAVY})
     self.assertEqual(len(set(ci.COLORS.values())), 3)
+    self.assertEqual(ci.COLORS[ci.HEAVY], ci.COLORS[ci.DROP])   # both are water; the shape tells them apart
     for rgb in ci.COLORS.values():
       self.assertEqual(len(rgb), 3)
       self.assertTrue(all(0 <= c <= 255 for c in rgb))
@@ -113,6 +118,47 @@ class TestDrop(unittest.TestCase):
     # the tip, the first round point and the round part's centre make a right angle at the round point
     (tx, ty), (px, py), (ox, oy) = self.pts[0], self.pts[1], self.shape["centre"]
     self.assertAlmostEqual((tx - px) * (ox - px) + (ty - py) * (oy - py), 0.0, places=6)
+
+
+class TestHeavy(unittest.TestCase):
+  def setUp(self):
+    self.shape = ci.heavy(CX, CY, ci.R)
+    self.drop, self.wave = self.shape["drop"], self.shape["wave"]
+
+  def test_a_smaller_drop_in_the_upper_part(self):
+    pts = self.drop["outline"]
+    self.assertEqual(pts[0], (CX, CY - ci.R))                           # its tip on the box's top edge
+    self.assertAlmostEqual(max(y for _, y in pts), CY + 0.4 * ci.R, places=6)
+    self.assertAlmostEqual(self.drop["radius"], 0.7 * ci.drop(CX, CY, ci.R)["radius"], places=6)
+    self.assertEqual(self.drop["centre"][0], CX)
+    _inside(self, pts, 1e-6)
+
+  def test_the_drop_is_the_raindrops_own_shape(self):
+    self.assertEqual(self.drop, ci.drop(CX, CY - 0.3 * ci.R, 0.7 * ci.R))
+
+  def test_a_wave_line_two_waves_wide_along_the_bottom(self):
+    self.assertEqual(len(self.wave), 17)
+    xs, ys = [x for x, _ in self.wave], [y for _, y in self.wave]
+    self.assertEqual(xs, sorted(xs))
+    self.assertAlmostEqual(xs[0], CX - ci.R, places=6)
+    self.assertAlmostEqual(xs[-1], CX + ci.R, places=6)
+    mid = CY + 0.8 * ci.R
+    crossings = sum(1 for a, b in pairwise(ys) if (a - mid) * (b - mid) < 0 or a == mid)
+    self.assertGreaterEqual(crossings, 3)                                # up, down, up, down
+    self.assertAlmostEqual(max(ys) - min(ys), 0.32 * ci.R, places=6)
+    _inside(self, self.wave, 1e-6)
+
+  def test_the_wave_is_clear_of_the_drop(self):
+    self.assertGreater(min(y for _, y in self.wave) - max(y for _, y in self.drop["outline"]), ci.STROKE)
+
+  def test_it_does_not_look_like_the_plain_raindrop(self):
+    self.assertNotEqual(self.drop, ci.drop(CX, CY, ci.R))
+
+
+class TestDim(unittest.TestCase):
+  def test_half_strength(self):
+    self.assertEqual(ci.FROZEN_DIM, 0.5)
+    self.assertGreater(ci.ALPHA * ci.FROZEN_DIM, 0.3)   # still plainly there
 
 
 class TestFlake(unittest.TestCase):
@@ -210,7 +256,7 @@ class TestLevelReader(unittest.TestCase):
     return out
 
   def test_the_level_of_a_live_message(self):
-    self.assertEqual([G.caution_level(self._sm(level=n)) for n in ("normal", "wet", "icy", "slip")], [0, 1, 2, 3])
+    self.assertEqual([G.caution_level(self._sm(level=n)) for n in ("normal", "wet", "icy", "slip", "heavyWater")], [0, 1, 2, 3, 4])
 
   def test_an_old_or_unreadable_message_is_no_level(self):
     self.assertEqual(G.caution_level(self._sm(alive=False, level="slip")), 0)
@@ -250,6 +296,24 @@ class TestDrawing(unittest.TestCase):
     self.assertIn("kind = ci.icon_kind(caution_level(ui_state.sm))", draw)
     self.assertEqual(draw.count("caution_level("), 1)
     self.assertNotIn("weatherCaution", self.src)   # no second reading of the message here
+
+  def test_every_kind_has_a_branch_and_the_heavy_rain_one_draws_both_parts(self):
+    draw = ast.unparse(self.methods["_draw_caution"])
+    for kind in ("ci.DROP", "ci.HEAVY", "ci.FLAKE"):
+      self.assertEqual(draw.count(f"self._caution_kind == {kind}"), 1, kind)
+    wave = "shape = ci.heavy(cx, cy, ci.R)\n        self._fill_drop(shape['drop'], color)\n" + \
+           "        for (x1, y1), (x2, y2) in pairwise(shape['wave']):"
+    self.assertIn(wave, draw)
+    self.assertIn("self._fill_drop(ci.drop(cx, cy, ci.R), color)", draw)
+    self.assertEqual(self.src.count("def _fill_drop("), 1)
+
+  def test_dimmed_while_the_level_is_held_through_the_one_reader(self):
+    draw = ast.unparse(self.methods["_draw_caution"])
+    self.assertIn("if caution_frozen(ui_state.sm):\n        alpha *= ci.FROZEN_DIM", draw)
+    self.assertEqual(self.src.count("caution_frozen("), 1)
+    self.assertLess(draw.index("alpha = self._caution_fade.update("), draw.index("alpha *= ci.FROZEN_DIM"))
+    self.assertLess(draw.index("alpha *= ci.FROZEN_DIM"), draw.index("alpha < 0.01"))
+    self.assertIn("gap_lock import caution_frozen, caution_level  # HL-FEAT(weather-caution)", self.src)
 
   def test_fades_in_and_out_and_keeps_the_last_icon_while_fading(self):
     draw = ast.unparse(self.methods["_draw_caution"])

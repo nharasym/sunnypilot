@@ -6,7 +6,8 @@ HL-FEAT(weather-caution): "the gap is locked" outside the planner (weather_cauti
   the readers   controlsd's dash bars, selfdrived's distance button and the screen's gap bars use those functions, and
                 the saved setting is written in one place only: the button's not-locked branch (source-text checks:
                 selfdrived cannot be imported on a plain checkout)
-  the alerts    the three "... Roads / Driving Cautiously" announcements and "Following Distance Locked"
+  the alerts    the "... / Driving Cautiously" announcements and "Following Distance Locked"
+  frozen        caution_frozen: the level comes from the road weather and is held without a verdict
 unittest.TestCase with setUp only (runs under the on-device shim too); nothing here touches Params.
 """
 import ast
@@ -34,8 +35,10 @@ except (ImportError, OSError):  # OSError: ctypes dlopen of libparams_c fails on
 import openpilot
 from openpilot.cereal import custom, log
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.sunnypilot.road_weather import rules as R
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import gap_lock as G
-from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution import road_input as RI
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import Level, Reason
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.tests.helpers import Rig
 from openpilot.sunnypilot.selfdrive.selfdrived import events as ev_sp
 
@@ -71,7 +74,8 @@ class TestRule(unittest.TestCase):
     self.assertEqual(G.RELAXED, int(log.LongitudinalPersonality.relaxed))
     self.assertEqual(G.SETTINGS, len(log.LongitudinalPersonality.schema.enumerants))
     self.assertEqual(G.SERVICE, SERVICE)
-    self.assertEqual(set(G.LABELS), {Level.WET, Level.ICY, Level.SLIP})
+    self.assertEqual(set(G.LABELS), {Level.WET, Level.ICY, Level.SLIP, Level.HEAVY_WATER})
+    self.assertEqual((G.REASON_ROAD_WEATHER, G.ROAD_FROZEN), (Reason.ROAD_WEATHER, RI.FROZEN))
 
   def test_a_message_counts_as_live_for_half_a_second(self):
     # the message hub calls a service alive while its last message is younger than 10 periods
@@ -111,13 +115,29 @@ class TestRule(unittest.TestCase):
       self.assertEqual(G.gap_press(sm, setting), (setting, True))
 
   def test_labels(self):
-    for level, text in (("wet", "Wet Roads"), ("icy", "Icy Roads"), ("slip", "Slippery Roads"), ("normal", "")):
+    for level, text in (("wet", "Wet Roads"), ("icy", "Icy Roads"), ("slip", "Slippery Roads"), ("heavyWater", "Heavy Rain"),
+                        ("normal", "")):
       self.assertEqual(G.caution_label(FakeSM(level=level)), text)
     self.assertEqual(G.caution_label(FakeSM(alive=False, level="slip")), "")
 
   def test_the_module_imports_nothing(self):
     tree = ast.parse(_read(GAP_LOCK))
     self.assertEqual([n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))], [])
+
+  def test_frozen_needs_the_road_weather_as_the_reason_and_the_held_state(self):
+    self.assertTrue(G.caution_frozen(FakeSM(level="icy", reason="roadWeather", roadState="frozen")))
+    self.assertFalse(G.caution_frozen(FakeSM(level="icy", reason="roadWeather", roadState="fresh")))
+    self.assertFalse(G.caution_frozen(FakeSM(level="slip", reason="slip", roadState="frozen")))     # the slip level is the car's own
+    self.assertFalse(G.caution_frozen(FakeSM(level="icy", reason="forced", roadState="frozen")))
+    self.assertFalse(G.caution_frozen(FakeSM(alive=False, level="icy", reason="roadWeather", roadState="frozen")))
+    for state in ("off", "noMessage", "noVerdict", "fault"):
+      self.assertFalse(G.caution_frozen(FakeSM(level="icy", reason="roadWeather", roadState=state)), state)
+
+  def test_frozen_on_anything_unreadable_is_false(self):
+    no_alive = FakeSM(reason="roadWeather", roadState="frozen")
+    no_alive.alive = {}
+    for sm in (None, {}, object(), no_alive, NS(alive={SERVICE: True})):
+      self.assertFalse(G.caution_frozen(sm))
 
 
 class TestOnTheEnginesOwnMessage(unittest.TestCase):
@@ -145,11 +165,45 @@ class TestOnTheEnginesOwnMessage(unittest.TestCase):
     self.assertEqual(G.gap_press(sm, AGGRESSIVE), (RELAXED, False))
 
   def test_forced_levels_carry_their_own_words(self):
-    for forced, text in ((Level.WET, "Wet Roads"), (Level.ICY, "Icy Roads"), (Level.SLIP, "Slippery Roads")):
+    for forced, text, locked in ((Level.WET, "Wet Roads", False), (Level.HEAVY_WATER, "Heavy Rain", True),
+                                 (Level.ICY, "Icy Roads", True), (Level.SLIP, "Slippery Roads", True)):
       rig = Rig(forced=forced)
       rig.step()
       sm = self._sm(rig)
-      self.assertEqual((G.gap_locked(sm), G.caution_label(sm)), (True, text))
+      self.assertEqual((G.gap_locked(sm), G.caution_label(sm), G.caution_level(sm)), (locked, text, forced))
+      self.assertFalse(G.caution_frozen(sm))
+
+  def test_at_the_wet_level_the_button_works_as_always(self):
+    rig = Rig(road=True)
+    rig.answer(R.LEVEL_WET)
+    rig.step()
+    sm = self._sm(rig)
+    self.assertEqual((G.gap_locked(sm), G.caution_level(sm)), (False, Level.WET))
+    self.assertEqual([G.gap_press(sm, p) for p in (RELAXED, STANDARD, AGGRESSIVE)],
+                     [(STANDARD, False), (AGGRESSIVE, False), (RELAXED, False)])
+    for setting in (AGGRESSIVE, STANDARD, RELAXED):
+      self.assertEqual(G.shown_gap(sm, setting), setting)
+
+  def test_heavy_rain_and_an_icy_road_lock_it(self):
+    for theirs, text in ((R.LEVEL_HEAVY_WATER, "Heavy Rain"), (R.LEVEL_ICY, "Icy Roads")):
+      rig = Rig(road=True)
+      rig.answer(theirs)
+      rig.step()
+      sm = self._sm(rig)
+      self.assertEqual((G.gap_locked(sm), G.shown_gap(sm, AGGRESSIVE), G.caution_label(sm)), (True, RELAXED, text))
+      self.assertEqual(G.gap_press(sm, AGGRESSIVE), (AGGRESSIVE, True))
+      self.assertFalse(G.caution_frozen(sm))
+
+  def test_a_held_road_level_reads_frozen_and_stays_locked(self):
+    rig = Rig(road=True)
+    rig.answer(R.LEVEL_ICY)
+    rig.step()
+    rig.silence()
+    rig.seconds(30.0)
+    sm = self._sm(rig)
+    self.assertEqual((G.gap_locked(sm), G.caution_label(sm), G.caution_frozen(sm)), (True, "Icy Roads", True))
+    rig.slip()                                    # a slip on top of it: the level shown is the car's own, at full strength
+    self.assertFalse(G.caution_frozen(self._sm(rig)))
 
   def test_switch_off_never_locks(self):
     rig = Rig(on=False)
@@ -217,9 +271,9 @@ class TestAlerts(unittest.TestCase):
     self.assertEqual(list(entry), [ET.PERMANENT])   # shown whatever the engagement state, and it blocks nothing
     return entry[ET.PERMANENT]
 
-  def test_the_three_announcements(self):
+  def test_the_four_announcements(self):
     for name, title in ((EventNameSP.weatherCautionWet, "Wet Roads"), (EventNameSP.weatherCautionIcy, "Icy Roads"),
-                        (EventNameSP.weatherCautionSlip, "Slippery Roads")):
+                        (EventNameSP.weatherCautionSlip, "Slippery Roads"), (EventNameSP.weatherCautionHeavyWater, "Heavy Rain")):
       a = self._alert(name)
       self.assertEqual((a.alert_text_1, a.alert_text_2), (title, "Driving Cautiously"))
       self.assertEqual((a.alert_status, a.alert_size), (ev_sp.AlertStatus.userPrompt, ev_sp.AlertSize.mid))
@@ -238,8 +292,31 @@ class TestAlerts(unittest.TestCase):
     self.assertEqual((a.alert_text_1, a.alert_text_2), ("Following Distance Locked", "Slippery Roads"))
     self.assertEqual(a.audible_alert, ev_sp.AudibleAlert.none)
     self.assertEqual(a.duration, int(2.0 / 0.01))
-    a = make(None, None, FakeSM(gapLocked=True, level="wet"), False, 0, "relaxed")
-    self.assertEqual(a.alert_text_2, "Wet Roads")
+    a = make(None, None, FakeSM(gapLocked=True, level="heavyWater"), False, 0, "relaxed")
+    self.assertEqual((a.alert_text_1, a.alert_text_2), ("Following Distance Locked", "Heavy Rain"))
+    a = make(None, None, FakeSM(gapLocked=True, level="icy"), False, 0, "relaxed")
+    self.assertEqual(a.alert_text_2, "Icy Roads")
+
+  def test_the_heavy_rain_alert_through_the_alert_manager_for_its_five_seconds(self):
+    # the planner raises the event on 100 model frames in a row; the alert is up for exactly as long, with one chime
+    import copy
+    from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
+    am = AlertManager()
+    alert = copy.copy(self._alert(EventNameSP.weatherCautionHeavyWater))
+    alert.alert_type, alert.event_type = f"weatherCautionHeavyWater/{ET.PERMANENT}", ET.PERMANENT   # as Events.create_alerts does
+    shown = []
+    frame = 0
+    for step in range(700):               # 100 Hz: the event for 5 s, then 2 s without it
+      if step < 500:
+        am.add_many(frame, [alert])
+      am.process_alerts(frame, set())
+      shown.append((am.current_alert.alert_text_1, am.current_alert.alert_text_2))
+      frame += 1
+    up = [i for i, texts in enumerate(shown) if texts == ("Heavy Rain", "Driving Cautiously")]
+    self.assertEqual(up[0], 0)
+    self.assertTrue(500 <= len(up) <= 500 + int(0.2 / 0.01) + 1, len(up))
+    self.assertEqual(up, list(range(len(up))))
+    self.assertEqual(shown[-1], ("", ""))
 
   def test_the_locked_alert_without_a_readable_level_still_shows(self):
     make = self._alert(EventNameSP.weatherCautionGapLocked)
@@ -250,6 +327,7 @@ class TestAlerts(unittest.TestCase):
     names = dict(EventNameSP.schema.enumerants)
     self.assertEqual([names[n] for n in ("weatherCautionWet", "weatherCautionIcy", "weatherCautionSlip", "weatherCautionGapLocked")],
                      [40, 41, 42, 43])
+    self.assertEqual(names["weatherCautionHeavyWater"], 49)
 
 
 if __name__ == "__main__":

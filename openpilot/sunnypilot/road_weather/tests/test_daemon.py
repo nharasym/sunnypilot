@@ -302,9 +302,39 @@ class TestAnswer(unittest.TestCase):
     out = self.r.tick(10.0, dt=298.0)
     self.assertEqual((out["periodIndex"], out["condition"]), (0, R.DRY))
     out = self.r.tick(10.0, dt=2.0)
-    self.assertEqual((out["periodIndex"], out["condition"], out["shadowLevel"]), (1, R.MOIST, R.LEVEL_WET))
+    self.assertEqual((out["periodIndex"], out["condition"], out["shadowLevel"]), (1, R.MOIST, R.LEVEL_NORMAL))   # damp is normal
     out = self.r.tick(10.0, dt=898.0)
     self.assertEqual((out["periodIndex"], out["condition"]), (1, R.MOIST))
+
+  def take(self, film: float, metres: float = 0.0) -> dict:
+    """The next request is answered with a wet road holding `film` mm of water; the pass that takes the answer in."""
+    self.r.d.last_request_t = None
+    self.r.tick(metres)
+    self.r.runner.finish(ok(R.WET, water_film_mm=film))
+    return self.r.tick(metres)
+
+  def test_the_message_names_the_rules_that_made_the_verdict(self):
+    self.assertEqual(self.r.tick(0.0)["rulesVersion"], 2)
+
+  def test_heavy_water_is_remembered_from_one_answer_to_the_next(self):
+    self.assertEqual(self.take(0.6)["shadowLevel"], R.LEVEL_WET)           # under the in line
+    self.assertEqual(self.take(0.7)["shadowLevel"], R.LEVEL_HEAVY_WATER)
+    self.assertEqual(self.take(0.6)["shadowLevel"], R.LEVEL_HEAVY_WATER)   # the same 0.6 mm: now above the out line
+    out = self.r.tick(0.0, dt=30.0)
+    self.assertEqual((out["shadowLevel"], out["shadowReason"]), (R.LEVEL_HEAVY_WATER, R.REASON_WATER_FILM))
+    self.assertEqual(self.take(0.45)["shadowLevel"], R.LEVEL_WET)
+    self.assertEqual(self.take(0.6)["shadowLevel"], R.LEVEL_WET)           # and back under the in line
+
+  def test_a_pass_without_a_usable_answer_forgets_it(self):
+    self.assertEqual(self.take(0.75)["shadowLevel"], R.LEVEL_HEAVY_WATER)
+    out = self.r.tick(R.USABLE_M + 500.0)                                   # driven out of the answer's range
+    self.assertEqual((out["usable"], out["shadowLevel"]), (False, R.LEVEL_NONE))
+    self.assertEqual(self.take(0.6, R.USABLE_M + 500.0)["shadowLevel"], R.LEVEL_WET)
+
+  def test_a_new_program_starts_from_the_in_lines(self):
+    self.assertEqual(self.take(0.75)["shadowLevel"], R.LEVEL_HEAVY_WATER)
+    self.assertEqual(self.r.d.level, R.LEVEL_HEAVY_WATER)
+    self.assertEqual(Rig().d.level, R.LEVEL_NONE)
 
   def test_a_clock_that_moves_inside_a_pass_does_not_date_the_answer_ahead_of_it(self):
     # found on the device: the answer was dated with a second look at the clock, a moment after the pass's own "now",

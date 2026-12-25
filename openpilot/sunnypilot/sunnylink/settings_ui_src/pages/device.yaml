@@ -142,7 +142,8 @@ sections:
     widget: toggle
     title: Road Weather
     description: While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road
-      where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it yet.
-      The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start
-      of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. A change
-      applies within a few seconds, also while driving. Default off.
+      where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it
+      unless Act on Road Weather (Vehicle page) is on. The car's position is sent to the service. From 12,000 of the
+      month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at
+      14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default
+      off.

@@ -515,12 +515,18 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     boostFade @7 :Float32;        # share of what Acceleration Boost adds that is let through (1 = all)
     switchOn @8 :Bool;            # the WeatherCaution setting, on a car with openpilot longitudinal control
     fault @9 :Bool;               # an exception: off for the life of the planner process
+    # the road weather as a source of the level (weather_caution/road_input.py), with the WeatherCautionRoad setting on
+    roadLevel @10 :Level;         # the level the looked-up road state puts in force (normal: none)
+    roadState @11 :RoadState;     # what the planner makes of roadWeatherSP on this frame
+    roadHoldLeft @12 :Float32;    # s left of the hold while there is no verdict (0 when it is not running)
+    roadSwitchOn @13 :Bool;       # the WeatherCautionRoad setting, with switchOn
 
-    enum Level {
+    enum Level {                  # the numbers are the log's: heavyWater came later and is not the strictest (levels.py ORDER)
       normal @0;
       wet @1;
       icy @2;
       slip @3;
+      heavyWater @4;              # "Heavy Rain" on the screen: a wet road with a lot of water on it
     }
 
     enum Reason {
@@ -532,6 +538,16 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       fog @5;
       slip @6;
       forced @7;                  # the developer value WeatherCautionForceLevel
+      roadWeather @8;             # the looked-up road state (the detail is roadWeatherSP.shadowReason)
+    }
+
+    enum RoadState {
+      off @0;                     # the setting is off (or WeatherCaution is)
+      noMessage @1;               # no roadWeatherSP in the last 5 s, and no level held
+      noVerdict @2;               # a message without a verdict the planner believes, and no level held
+      fresh @3;                   # a believed verdict on this frame
+      frozen @4;                  # no believed verdict: the level in force is held (roadHoldLeft), it cannot rise or fall
+      fault @5;                   # an exception in the road weather part: off for the life of the planner process
     }
   }
 }
@@ -616,6 +632,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     lkasReady @46;
     lkasArmed @47;
     lkasOff @48;
+    weatherCautionHeavyWater @49;  # HL-FEAT(weather-caution): "Heavy Rain", raised like the three at 40 to 42
   }
 }
 
@@ -842,8 +859,9 @@ struct CustomReserved18 @0xc86a3d38d13eb3ef {
 }
 
 # HL-FEAT(road-weather): the road weather lookup (openpilot/sunnypilot/road_weather/), 1 Hz while driving with the
-# RoadWeather switch on. LOGGED ONLY: nothing in the car acts on the road state; selfdrived reads the allowance fields alone,
-# for the start-of-drive notice. No position and no road name are in here. A number that is not known is NaN.
+# RoadWeather switch on. Logged; selfdrived reads the allowance fields for the start-of-drive notice. The planner reads the
+# verdict (usable, shadowLevel, rulesVersion, answers, answerRestored, ageS) and acts on it only with the WeatherCautionRoad
+# setting on (weather_caution/road_input.py). No position and no road name are in here. A number that is not known is NaN.
 struct RoadWeatherSP @0xa4f1eb3323f5f582 {
   # why no request is going out right now, and how the last finished request ended
   block @0 :Block;
@@ -872,7 +890,7 @@ struct RoadWeatherSP @0xa4f1eb3323f5f582 {
   riskBlowingSnow @20 :Float32;
   riskRollover @21 :Float32;
 
-  # the would-be caution verdict (rules.verdict): a first guess to tune from these logs, read by nothing
+  # the caution verdict (rules.verdict): first values to tune from these logs; the planner's road input reads it
   shadowLevel @22 :ShadowLevel;
   shadowReason @23 :ShadowReason;
 

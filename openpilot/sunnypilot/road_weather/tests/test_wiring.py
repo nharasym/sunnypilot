@@ -19,6 +19,7 @@ CUSTOM_CAPNP = os.path.join(OP, "cereal", "custom.capnp")
 DEVICE_YAML = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui_src", "pages", "device.yaml")
 SETTINGS_JSON = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui.json")
 SETTINGS_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "settings.py")
+PLANNERD = os.path.join(OP, "selfdrive", "controls", "plannerd.py")
 UI_STATE_SP = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "ui_state.py")
 HUD = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "onroad", "hud_renderer.py")
 DRUM = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "onroad", "status_drum.py")
@@ -85,6 +86,54 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertEqual(top_imports(os.path.join(PKG, "road_weatherd.py")),
                      ["collections.abc", "dataclasses", "json", "math", "openpilot.sunnypilot.home_tunnel",
                       "openpilot.sunnypilot.road_weather", "os", "time"])
+
+
+class TestThePlannerReadsIt(unittest.TestCase):
+  """HL-FEAT(weather-caution): the planner subscribes to the message and ignores it in every check, so a missing or late
+  one can never make the plan invalid. Whether it acts on it is the planner's own setting (test_weather_rules)."""
+
+  def setUp(self):
+    self.src = read(PLANNERD)
+    self.tree = ast.parse(self.src)
+
+  def test_subscribed_once(self):
+    subs = [n for n in ast.walk(self.tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "messaging.SubMaster"]
+    self.assertEqual(len(subs), 1)
+    services = [ast.unparse(e) for e in subs[0].args[0].elts]
+    self.assertEqual(services.count("'roadWeatherSP'"), 1)
+    self.assertEqual(self.src.count("roadWeatherSP"), 3)   # the ignore list, its comment, the subscription
+
+  def test_ignored_in_all_three_checks(self):
+    ignore = [n for n in ast.walk(self.tree) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "ignore_services"]
+    self.assertEqual(len(ignore), 1)
+    self.assertIn('"roadWeatherSP"', [ast.unparse(e).replace("'", '"') for e in ignore[0].value.elts])
+    subs = [n for n in ast.walk(self.tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "messaging.SubMaster"][0]
+    keywords = {k.arg: ast.unparse(k.value) for k in subs.keywords}
+    self.assertEqual((keywords["ignore_alive"], keywords["ignore_avg_freq"], keywords["ignore_valid"]),
+                     ("ignore_services", "ignore_services", "ignore_services"))
+    self.assertEqual(keywords["poll"], "'modelV2'")   # the planner still runs on the model's frames alone
+
+  def test_the_touched_lines_are_marked(self):
+    lines = [ln for ln in self.src.splitlines() if "roadWeatherSP" in ln]
+    self.assertEqual(len(lines), 3)
+    self.assertEqual(sum(1 for ln in lines if "HL-FEAT(weather-caution)" in ln), 3)
+
+  def test_the_planner_reads_it_in_one_place(self):
+    lib = os.path.join(OP, "sunnypilot", "selfdrive", "controls", "lib")
+    readers = []
+    for folder, dirs, names in os.walk(os.path.join(OP, "selfdrive", "controls")):
+      dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__")]
+      readers += [os.path.join(folder, n) for n in names if n.endswith(".py") and "roadWeatherSP" in read(os.path.join(folder, n))]
+    for folder, dirs, names in os.walk(lib):
+      dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__")]
+      readers += [os.path.join(folder, n) for n in names if n.endswith(".py") and "roadWeatherSP" in read(os.path.join(folder, n))]
+    self.assertEqual(sorted(os.path.relpath(r, OP) for r in readers),
+                     ["selfdrive/controls/plannerd.py", "sunnypilot/selfdrive/controls/lib/weather_caution/road_input.py",
+                      "sunnypilot/selfdrive/controls/lib/weather_caution/weather_caution.py"])
+
+  def test_the_message_says_which_rules_made_its_verdict(self):
+    self.assertIn('"rulesVersion": rules.RULES_VERSION,', read(os.path.join(PKG, "road_weatherd.py")))
+    self.assertEqual(R.RULES_VERSION, 2)
 
 
 class TestNothingLeaks(unittest.TestCase):
@@ -187,7 +236,7 @@ class TestWiring(unittest.TestCase):
 
   def test_the_setting_is_on_sunnylink_and_not_on_the_device(self):
     self.assertEqual(read(DEVICE_YAML).count("  - key: RoadWeather\n"), 1)
-    self.assertEqual(read(SETTINGS_JSON).count('"RoadWeather"'), 1)
+    self.assertEqual(read(SETTINGS_JSON).count('"RoadWeather"'), 2)   # its own row, and the condition on Act on Road Weather
     self.assertNotIn("RoadWeather", read(SETTINGS_PY))
 
   def test_the_settings_text_states_the_numbers_in_force(self):
@@ -195,7 +244,7 @@ class TestWiring(unittest.TestCase):
     self.assertIn(f"every {R.FAST_S / 60:.0f} to {R.SLOW_S / 60:.0f} minutes", text)
     self.assertIn(f"From {R.NOTICE_AT:,} of the month's {R.ALLOWANCE:,} free accesses", text)
     self.assertIn(f"lookups stop at {R.ALLOWANCE - R.RESERVE:,}", text)
-    self.assertIn("Nothing in the car acts on it yet.", text)
+    self.assertIn("Nothing in the car acts on it unless Act on Road Weather (Vehicle page) is on.", text)
     self.assertIn("The car's position is sent to the service.", text)
     self.assertIn("Default off.", text)
 

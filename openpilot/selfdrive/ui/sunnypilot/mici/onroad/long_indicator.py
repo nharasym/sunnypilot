@@ -17,8 +17,9 @@ r71 (comma #39317 and its follow-ups): upstream now renders the indicator in its
 left, between the DMoji and the wheel, with the panel's rect. This subclass draws against the camera view's
 rect instead (the view passes a getter for its content rect), and only while onroad: offroad there is no
 camera view and the view's content rect is the last drive's.
-HL-FEAT(weather-caution): while a caution level is in force its icon (caution_icon.py: raindrop, snowflake or skidding
-car) sits left of the bars and fades with them.
+HL-FEAT(weather-caution): while a caution level is in force its icon (caution_icon.py: raindrop, drop on water,
+snowflake or skidding car) sits left of the bars and fades with them; at half strength while a road weather level is
+held without a fresh answer behind it.
 """
 from collections.abc import Callable
 from itertools import pairwise
@@ -30,7 +31,7 @@ from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import caution_icon as ci  # HL-FEAT(weather-caution)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import ball_lane_px, blind_spot_showing  # HL-FEAT(bsm-hold)
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_level  # HL-FEAT(weather-caution)
+from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_frozen, caution_level  # HL-FEAT(weather-caution)
 from openpilot.system.ui.lib.application import gui_app
 
 _X_FROM_RIGHT = 46   # upstream centred on rect.x + 46 before r71; mirror it from the right edge
@@ -73,18 +74,20 @@ class LongIndicatorSP(LongIndicator):
     if kind is not None:
       self._caution_kind = kind
     alpha = self._caution_fade.update(kind is not None) * bars_alpha * ci.ALPHA
+    if caution_frozen(ui_state.sm):
+      alpha *= ci.FROZEN_DIM   # the level is held: no fresh road weather answer behind it
     if self._caution_kind is None or alpha < 0.01:
       return
     cx = rect.x + rect.width - ball_lane_px() - _X_FROM_RIGHT - ci.DX
     cy = rect.y + ci.Y + _Y_SHIFT
     color = rl.Color(*ci.COLORS[self._caution_kind], round(255 * alpha))
     if self._caution_kind == ci.DROP:
-      shape = ci.drop(cx, cy, ci.R)
-      centre = rl.Vector2(*shape["centre"])
-      pts = [rl.Vector2(x, y) for x, y in shape["outline"]]
-      for a, b in zip(pts, pts[1:] + pts[:1], strict=True):
-        rl.draw_triangle_fan([centre, a, b], 3, color)   # one of the two windings is drawn, the other is culled
-        rl.draw_triangle_fan([centre, b, a], 3, color)
+      self._fill_drop(ci.drop(cx, cy, ci.R), color)
+    elif self._caution_kind == ci.HEAVY:
+      shape = ci.heavy(cx, cy, ci.R)
+      self._fill_drop(shape["drop"], color)
+      for (x1, y1), (x2, y2) in pairwise(shape["wave"]):
+        rl.draw_line_ex(rl.Vector2(x1, y1), rl.Vector2(x2, y2), ci.STROKE, color)
     elif self._caution_kind == ci.FLAKE:
       for x1, y1, x2, y2 in ci.flake(cx, cy, ci.R):
         rl.draw_line_ex(rl.Vector2(x1, y1), rl.Vector2(x2, y2), ci.STROKE, color)
@@ -98,6 +101,15 @@ class LongIndicatorSP(LongIndicator):
       for mark in shape["marks"]:
         for (x1, y1), (x2, y2) in pairwise(mark):
           rl.draw_line_ex(rl.Vector2(x1, y1), rl.Vector2(x2, y2), ci.STROKE, color)
+
+  @staticmethod
+  def _fill_drop(shape: dict, color: rl.Color) -> None:
+    # HL-FEAT(weather-caution): a fan from the round part's centre fills the raindrop
+    centre = rl.Vector2(*shape["centre"])
+    pts = [rl.Vector2(x, y) for x, y in shape["outline"]]
+    for a, b in zip(pts, pts[1:] + pts[:1], strict=True):
+      rl.draw_triangle_fan([centre, a, b], 3, color)   # one of the two windings is drawn, the other is culled
+      rl.draw_triangle_fan([centre, b, a], 3, color)
 
   def _draw_centered(self, texture: rl.Texture, rect: rl.Rectangle, y: float, alpha: float) -> None:  # type: ignore[override]
     # the base class calls self._draw_centered(texture, rect, y, alpha) for the dial, the car and every bar,
