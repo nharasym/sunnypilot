@@ -974,6 +974,19 @@ class TestAnnounce(unittest.TestCase):
     self.assertEqual(self.raised(200), 0)
     self.assertFalse(self.rig.wc.faulted)
 
+  def test_a_slip_late_in_the_heavy_rain_announcement_is_still_announced(self):
+    # heavy rain has the higher number and is the milder level: what was announced must not count as "slip said"
+    self.rig = Rig(forced=Level.HEAVY_WATER)
+    self.assertEqual(self.raised(W.ANNOUNCE_SEEN_FRAMES), W.ANNOUNCE_SEEN_FRAMES)
+    self.rig.slip()
+    self.assertEqual([e for e in self.events(200) if e], [self.slip_event] * W.ANNOUNCE_FRAMES)
+
+  def test_a_slip_late_in_the_icy_announcement_is_still_announced(self):
+    self.rig = Rig(forced=Level.ICY)
+    self.assertEqual(self.raised(W.ANNOUNCE_SEEN_FRAMES), W.ANNOUNCE_SEEN_FRAMES)
+    self.rig.slip()
+    self.assertEqual([e for e in self.events(200) if e], [self.slip_event] * W.ANNOUNCE_FRAMES)
+
   def test_every_loud_level_has_its_own_event_and_the_wet_level_none(self):
     self.assertEqual(set(W.ANNOUNCE), {Level.HEAVY_WATER, Level.ICY, Level.SLIP})
     self.assertEqual(len(set(W.ANNOUNCE.values())), 3)
@@ -1205,6 +1218,19 @@ class TestRoadSwitch(unittest.TestCase):
     rig.params.d[W.ROAD_PARAM] = True
     out = rig.run(W.PARAMS_EVERY_FRAMES + 5)
     self.assertEqual((out['level'], out['road_state']), (Level.NORMAL, RI.NO_VERDICT))
+
+  def test_weather_caution_off_and_on_again_nothing_is_remembered(self):
+    rig = Rig(road=True)
+    rig.answer(R.LEVEL_ICY)
+    rig.step()
+    rig.silence()
+    self.assertEqual(rig.run(40)['level'], Level.ICY)   # held
+    rig.params.d[W.PARAM] = False
+    out = rig.run(W.PARAMS_EVERY_FRAMES)
+    self.assertEqual((out['level'], out['road'], out['road_state'], out['hold']), (Level.NORMAL, Level.NORMAL, RI.OFF, 0.0))
+    rig.params.d[W.PARAM] = True
+    out = rig.run(W.PARAMS_EVERY_FRAMES + 5)
+    self.assertEqual((out['level'], out['road'], out['road_state']), (Level.NORMAL, Level.NORMAL, RI.NO_VERDICT))
 
   def test_on_without_any_message_nothing_happens(self):
     rig = Rig(road=True)
@@ -1554,6 +1580,36 @@ class TestRoadAnnounce(unittest.TestCase):
     self.assertEqual(rig.run(W.PARAMS_EVERY_FRAMES)['level'], Level.NORMAL)
     rig.params.d[W.FORCE_PARAM] = Level.HEAVY_WATER
     self.assertEqual(events_in(rig, W.PARAMS_EVERY_FRAMES + 150), [HEAVY_EVENT] * W.ANNOUNCE_FRAMES)
+
+  def test_the_forced_value_soon_after_the_same_road_level_is_announced(self):
+    self.rig.answer(R.LEVEL_HEAVY_WATER)
+    self.assertEqual(events_in(self.rig, 200), [HEAVY_EVENT] * W.ANNOUNCE_FRAMES)
+    self.away(60.0)
+    self.rig.params.d[W.FORCE_PARAM] = Level.HEAVY_WATER
+    seen = events_in(self.rig, W.PARAMS_EVERY_FRAMES + 150)
+    self.assertEqual(seen, [HEAVY_EVENT] * W.ANNOUNCE_FRAMES)
+    self.assertEqual(self.rig.wc.reason, Reason.FORCED)
+
+  def test_a_road_level_soon_after_the_same_forced_level_is_announced(self):
+    rig = Rig(road=True, forced=Level.HEAVY_WATER)
+    rig.answer(R.LEVEL_NORMAL)
+    self.assertEqual(events_in(rig, 150), [HEAVY_EVENT] * W.ANNOUNCE_FRAMES)
+    rig.params.d[W.FORCE_PARAM] = None
+    self.assertEqual(rig.run(W.PARAMS_EVERY_FRAMES)['level'], Level.NORMAL)
+    rig.answer(R.LEVEL_HEAVY_WATER)
+    seen = [rig.step() for _ in range(200)]
+    self.assertEqual(seen[0]['reason'], Reason.ROAD_WEATHER)
+    self.assertEqual([r['events'] for r in seen if r['events']], [HEAVY_EVENT] * W.ANNOUNCE_FRAMES)
+
+  def test_an_icy_road_soon_after_a_slip_level_ended_is_announced(self):
+    self.rig.answer(R.LEVEL_NORMAL)
+    self.rig.step()
+    self.rig.slip()
+    self.assertEqual(len(events_in(self.rig, 200)), W.ANNOUNCE_FRAMES)
+    self.assertEqual(self.rig.seconds(600.0)['level'], Level.NORMAL)
+    self.rig.seconds(60.0)
+    self.rig.answer(R.LEVEL_ICY)
+    self.assertEqual(events_in(self.rig, 200), [ICY_EVENT] * W.ANNOUNCE_FRAMES)
 
   def test_switching_the_road_weather_off_forgets_what_was_announced(self):
     self.rig.answer(R.LEVEL_HEAVY_WATER)

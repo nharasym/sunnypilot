@@ -249,6 +249,24 @@ class TestFillRoad(unittest.TestCase):
     self.assertEqual((d['level'], d['reason'], d['fault'], d['roadLevel'], d['roadState'], d['roadHoldLeft'], d['roadSwitchOn']),
                      ('normal', 'none', False, 'normal', 'fault', 0.0, True))
 
+  def test_a_fault_in_the_limit_clears_the_road_fields_on_that_frame(self):
+    self.rig.answer(R.LEVEL_ICY)
+    self.rig.seconds(3.0)
+    with patch.object(W, "cloudlog"), patch.object(W, "next_limit", side_effect=RuntimeError("boom")):
+      self.rig.wc.limit(2.0, False)      # the fault comes after this frame's update: nothing else runs before fill()
+    d = filled(self.rig.wc)
+    self.assertEqual((d['level'], d['gapLocked'], d['fault'], d['roadLevel'], d['roadState'], d['roadHoldLeft']),
+                     ('normal', False, True, 'normal', 'off', 0.0))
+
+  def test_weather_caution_switched_off_with_a_road_level_in_force(self):
+    self.rig.answer(R.LEVEL_ICY)
+    self.rig.step()
+    self.rig.params.d[W.PARAM] = False
+    self.rig.run(W.PARAMS_EVERY_FRAMES)
+    d = filled(self.rig.wc)
+    self.assertEqual((d['level'], d['switchOn']), ('normal', False))
+    self.assertEqual({k: d[k] for k in ROAD_OFF}, ROAD_OFF)
+
   def test_a_fault_of_the_whole_feature(self):
     self.rig.answer(R.LEVEL_ICY)
     self.rig.step()
