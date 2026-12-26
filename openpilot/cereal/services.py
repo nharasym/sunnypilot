@@ -97,6 +97,7 @@ _services: dict[str, tuple] = {
   "modelDataV2SP": (True, 20., 10, QueueSize.BIG),
   "gpsLocationSP": (True, 20., 20),
   "roadWeatherSP": (True, 1.),  # HL-FEAT(road-weather): drive log only (no decimation = not in the small log)
+  "stopLineSP": (True, 20.),  # HL-FEAT(stop-line): drive log only; 20 a second while looking, 1 a second otherwise (a reader must ignore its rate)
 
   # debug
   "uiDebug": (True, 0., 1),

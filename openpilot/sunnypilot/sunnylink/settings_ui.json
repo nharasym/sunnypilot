@@ -2727,6 +2727,19 @@
           ]
         },
         {
+          "key": "StopLineLog",
+          "widget": "toggle",
+          "title": "Stop Line Finder (Log Only)",
+          "description": "While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the painted stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it and nothing shows on screen. It is there to measure how well the line can be found before anything uses it. A change applies within a few seconds, also while driving. Default off.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
           "key": "ToyotaStandstillBrakeHold",
           "widget": "toggle",
           "needs_onroad_cycle": true,

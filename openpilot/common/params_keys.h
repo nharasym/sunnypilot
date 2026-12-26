@@ -384,6 +384,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HomeTunnelClockGuess", {CLEAR_ON_MANAGER_START | DONT_LOG, BOOL, "0"}},
     // HL-FEAT(road-weather): look up the road state at the car's position while driving (logged only)
     {"RoadWeather", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(stop-line): look for the painted stop line in the forward camera picture and log what is found (stopLineSP).
+    // Nothing acts on it. The program runs only while driving with this on; sunnylink Vehicle page; default OFF
+    {"StopLineLog", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns
     {"AudioUnavailable", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

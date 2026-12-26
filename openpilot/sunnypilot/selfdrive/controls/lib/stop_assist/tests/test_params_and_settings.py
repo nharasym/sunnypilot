@@ -159,9 +159,9 @@ class TestCompiledSettings(unittest.TestCase):
   def test_take_more_stops_sits_between_the_offset_and_brake_hold(self):
     keys = list(self.items)
     i = keys.index("StopAssistLightsMoreStops")
-    # HL-FEAT(stop-sign): its three rows follow, then Brake to Hold
-    assert keys[i - 1:i + 5] == ["StopAssistLightsOffsetFt", "StopAssistLightsMoreStops", "ToyotaStopSignStop", "ToyotaStopSignStopQueue",
-                                 "ToyotaStopSignStopTurn", "ToyotaStandstillBrakeHold"], keys[i - 1:i + 5]
+    # HL-FEAT(stop-sign): its three rows follow, then HL-FEAT(stop-line)'s log-only row, then Brake to Hold
+    assert keys[i - 1:i + 6] == ["StopAssistLightsOffsetFt", "StopAssistLightsMoreStops", "ToyotaStopSignStop", "ToyotaStopSignStopQueue",
+                                 "ToyotaStopSignStopTurn", "StopLineLog", "ToyotaStandstillBrakeHold"], keys[i - 1:i + 6]
 
   def test_take_more_stops_toggle(self):
     item = self.items["StopAssistLightsMoreStops"]

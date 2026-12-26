@@ -159,7 +159,7 @@ class TestMessage(unittest.TestCase):
 
   def test_it_kept_the_reserved_slot_and_the_structs_id(self):
     field = log.Event.schema.fields[N.SERVICE]
-    self.assertEqual(field.proto.discriminantValue, log.Event.schema.fields["customReserved18"].proto.discriminantValue + 1)
+    self.assertEqual(field.proto.discriminantValue, log.Event.schema.fields["stopLineSP"].proto.discriminantValue + 1)   # slot 18 is HL-FEAT(stop-line)
     self.assertEqual(custom.RoadWeatherSP.schema.node.id, 0xa4f1eb3323f5f582)
     self.assertNotIn("customReserved19", log.Event.schema.fields)
 
