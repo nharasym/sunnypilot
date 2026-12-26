@@ -14,6 +14,8 @@ import ast
 import json
 import os
 import shutil
+import time
+import tempfile
 import unittest
 
 from openpilot.sunnypilot.log_archive import archiver as A
@@ -37,7 +39,47 @@ def base(b):
   return [os.path.basename(f) for f in b.files]
 
 
-class TestScan(TA._Base):
+class _ArchiverBase(unittest.TestCase):
+  """test_archiver's fixture, written out here: the release check counts an added module's tests from its own text, so its classes may
+  not stand on a base from another module"""
+  def setUp(self):
+    self.tmp = tempfile.mkdtemp()
+    self.root = self.tmp + "/"
+    self.log_root = os.path.join(self.tmp, "media", "0", "realdata")
+    self.files = A.ArchiveFiles(os.path.join(self.tmp, "hihy", "log_archive"))
+    os.makedirs(self.log_root)
+    self.files.ensure_dir()
+    self.now = time.time()  # noqa: TID251 (mtimes are wall clock)
+    self.mono = 1000.0
+    self.marks = A.DictMarkStore()
+
+  def arch(self, **kw) -> A.Archiver:
+    kw.setdefault("marks", self.marks)
+    kw.setdefault("index_path", self.files.index)
+    return A.Archiver(self.log_root, wall=lambda: self.now, mono=lambda: self.mono, **kw)
+
+  def mk(self, d, names=("rlog.zst", "qlog.zst"), age=60.0, size=100):
+    path = os.path.join(self.log_root, d)
+    os.makedirs(path, exist_ok=True)
+    for n in names:
+      p = os.path.join(path, n)
+      with open(p, "wb") as f:
+        f.write(b"x" * size)
+      os.utime(p, (self.now - age, self.now - age))
+    return path
+
+  def cfg(self):
+    return T.TransportConfig(user="comma-archive", host=TD.HOST, path="/", root=self.root, index=self.files.index,
+                             key=self.files.key, known_hosts=self.files.known_hosts, bind_iface="wlan0")
+
+  def batch_list(self):
+    return os.path.join(self.tmp, "shm", "hihy_log_archive", "batch.txt")
+
+  def names(self, batches):
+    return [b.name for b in batches]
+
+
+class TestScan(_ArchiverBase):
   def test_off_the_video_is_not_sent_and_a_segment_is_finished_with_its_logs(self):
     try:
       path = self.mk(S0, LOGS + HD)
@@ -138,7 +180,7 @@ class TestScan(TA._Base):
       shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-class TestSending(TA._Base):
+class TestSending(_ArchiverBase):
   def test_the_logs_done_leave_the_video_pending_and_the_segment_unfinished(self):
     try:
       path = self.mk(S0, LOGS + HD)
@@ -247,7 +289,7 @@ class TestSending(TA._Base):
     shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-class TestDelete(TA._Base):
+class TestDelete(_ArchiverBase):
   def proof(self, name, files, size=100):
     return {name: {n: frozenset({size}) for n in files}}
 
@@ -318,7 +360,67 @@ class TestDelete(TA._Base):
       shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-class _Daemon(TD._Base):
+class _DaemonBase(unittest.TestCase):
+  """test_daemon's fixture, written out here: the release check counts an added module's tests from its own text, so its classes may
+  not stand on a base from another module"""
+  CHUNK = 1   # one rsync per segment
+
+  def setUp(self):
+    self.addCleanup(setattr, A, "CHUNK_SEGMENTS", TD._CHUNK_DEFAULTS[0])
+    self.addCleanup(setattr, A, "CHUNK_BYTES", TD._CHUNK_DEFAULTS[1])
+    A.CHUNK_SEGMENTS = self.CHUNK
+    A.CHUNK_BYTES = TD._CHUNK_DEFAULTS[1]
+    self.tmp = tempfile.mkdtemp()
+    self.clock = TD.Clock()
+    self.log_root = os.path.join(self.tmp, "media", "0", "realdata")
+    os.makedirs(self.log_root)
+    self.files = A.ArchiveFiles(os.path.join(self.tmp, "hihy", "log_archive"))
+    self.files.ensure_dir()
+    self.params = TD.FakeParams({D.ENABLED_KEY: True, D.QCAMERA_KEY: True, D.DESTINATION_KEY: TD.DEST, "DongleId": "0123456789abcdef",
+                              "GitCommit": "dd139d2198aa"})
+    self.sm = TD.FakeSM(self.clock)
+    self.env = TD.FakeEnv(self.files)
+    self.runner = TD.FakeRunner()
+    self.marks = A.DictMarkStore()
+    A.write_allowed_networks(self.files.networks, ["home"])
+
+  def trusted(self):
+    A.write_known_hosts(self.files.known_hosts, TD.HOST_LINE)
+
+  def with_key(self):
+    with open(self.files.key, "w") as f:
+      f.write("private\n")
+    with open(self.files.pub, "w") as f:
+      f.write(TD.PUB_LINE + "\n")
+
+  def segment(self, name, age=100.0):
+    d = os.path.join(self.log_root, name)
+    os.makedirs(d)
+    t = self.clock.wall() - age
+    for fn, size in (("rlog.zst", 3000), ("qlog.zst", 1000)):
+      p = os.path.join(d, fn)
+      with open(p, "wb") as f:
+        f.write(b"x" * size)
+      os.utime(p, (t, t))
+    return d
+
+  def daemon(self):
+    dm = D.LogArchiveDaemon(self.params, self.sm, self.runner, self.env, files=self.files, log_root=self.log_root,
+                            source_root=self.tmp + "/", batch_list=os.path.join(self.tmp, "shm", "batch.txt"), marks=self.marks,
+                            mono=self.clock.mono, wall=self.clock.wall, sleep=self.clock.sleep)
+    dm.setup()
+    return dm
+
+  def tick(self, dm, n=1):
+    for _ in range(n):
+      self.clock.t += 1.0
+      dm.tick()
+
+  def index_lines(self):
+    return A.ArchiveIndex(self.files.index).lines()
+
+
+class _Daemon(_DaemonBase):
   def hd_segment(self, name, age=100.0, video=HD, video_size=50_000):
     d = self.segment(name, age)
     t = self.clock.wall() - age
