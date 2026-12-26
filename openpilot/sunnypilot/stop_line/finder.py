@@ -8,26 +8,33 @@ One frame, three steps:
    the road. With this frame's pitch, every image row below the horizon is one distance ahead on a flat road.
 2. Profile. For each such row from X_MIN to X_MAX it reads the brightness at N_ACROSS points across the middle of the car's
    path (HALF_WIDTH to each side) and keeps the ACROSS_PCT percentile. A line painted across the whole path lifts that value;
-   a lane line, a turn arrow or one letter of a painted word does not.
+   a lane line, a turn arrow or one letter of a painted word does not. A line that crosses the path at an angle would be
+   spread over several distances, so the same samples are also read along a few SLANTS.
 3. Bands. Along the distance axis it looks for a thin bright band (BAND_M deep) that stands out from the road just before
-   and just after it (GUARD_M on each side). The score is that contrast over a noise estimate.
+   and just after it (GUARD_M on each side), at every distance on the slant that is brightest there. The score is that
+   contrast over a noise estimate.
 
-Every band with a score of SCORE_MIN or more is reported, nearest first, by the distance to its middle. Which band is the
-stop line, and whether anything acts on it, is not decided here: this is a sensor.
+Every band with a score of SCORE_MIN or more is reported, nearest first, by the distance to its middle on the car's own path.
+Which band is the stop line, and whether anything acts on it, is not decided here: this is a sensor.
 
-Evidence (the fork's study of 2026-12-25: 109 logged stop-sign approaches, 526x330 video, open loop, this code replayed
-frame by frame with the pitch estimated as it is here): a band with a score of SCORE_LOCK or more was found at 69 of the 80
-approaches with paint, first at a median 20 m. Against the same line read from 6.5 to 11 m, the distance was within
--0.23..+0.32 m at 9 to 12 m and -0.95..+0.92 m at 15 to 20 m (8 frames in 10). Beyond 20 m the reading leans FAR (median
-+0.4 m at 20 to 25 m, +1.0 m at 25 to 30 m). Known misses: painted words and arrows before the line are reported as bands,
-thin or worn lines score low, and without paint there is nothing to find. Full resolution has not been measured yet.
+Evidence (109 logged stop-sign approaches, 526x330 video, open loop, this code replayed frame by frame with the pitch
+estimated as it is here): a band with a score of SCORE_LOCK or more was found at 73 of the 80 approaches with paint (69
+before version 2, which added the slants and a thinner band), first at a median 20 m, and at 1 of the 27 without. Against the
+same line read from 6.5 to 11 m, the distance was within -0.24..+0.31 m at 9 to 12 m and -1.2..+0.9 m at 15 to 20 m (8 frames
+in 10). Beyond 20 m the reading leans FAR (median +0.4 m at 20 to 25 m, +1.0 m at 25 to 30 m). At full resolution (video of
+the first two drives with it, 2026-12-26): the painted lines at all 7 stop signs that had any, thin slanted crosswalk lines
+at two of them, which version 1 did not find or lost from 12 m in.
+
+What is reported and is not the line to stop at: turn arrows and painted words, the second line of a crosswalk, the lane
+lines of the cross street and, while turning or parking, kerbs and once a parked truck's grille. A line at more than about
+25 degrees, and worn or dim paint, can still be missed.
 """
 from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
 
-VERSION = 1   # in every message; raise it with any change to a number or a rule below
+VERSION = 2   # in every message; raise it with any change to a number or a rule below
 
 # ---- the search area on the road
 X_MIN = 6.3           # m ahead of the camera. Nearer, the windscreen shows the dashboard's reflection and then the bonnet
@@ -37,9 +44,10 @@ N_ACROSS = 21         # brightness samples across the path
 MIN_ACROSS = 11       # a row with fewer samples inside the picture is not used
 ACROSS_PCT = 30.0     # the percentile kept across the path: 70 % of the path must be bright to lift it
 MIN_STEP = 0.05       # m. Image rows nearer together than this are averaged into one cell (full resolution, near field)
+SLANTS = (0.0, -0.3, -0.15, 0.15, 0.3)   # m farther away per m to the left: straight across first, then up to 17 degrees each way
 
 # ---- a band
-BAND_M = 0.45         # m, the depth looked for (a US stop line is 12 to 24 inches)
+BAND_M = 0.30         # m, the depth looked for: a crosswalk line is 6 to 12 inches deep, a US stop line 12 to 24
 GUARD_M = 0.7         # m of road compared on each side, one cell away from the band
 MAX_BAND_CELLS = 9
 MIN_GUARD_CELLS = 2
@@ -130,16 +138,36 @@ def _row_percentile(values: np.ndarray, pct: float, min_count: int) -> np.ndarra
   return np.where(count >= max(min_count, 1), out, np.nan)
 
 
+def _slanted(val: np.ndarray, x: np.ndarray, across: np.ndarray, hom: np.ndarray, first_row: float) -> np.ndarray:
+  """the profile along every slant but the straight one: [len(SLANTS) - 1, rows of val]. val holds the road's brightness at
+  the distances x (one image row each, from first_row up the picture) and the positions `across`. Along a slant the sample
+  y m to the left belongs to the distance x + slant * y; it is read from val between the two rows that distance lies
+  between, so the picture is sampled only once. NaN where a sample is missing."""
+  val = val.astype(np.float32)                       # single precision: four times the samples of the straight profile
+  h = hom.astype(np.float32)
+  want = (x[None, :, None] + np.array(SLANTS[1:])[:, None, None] * across[None, None, :]).astype(np.float32)
+  at = np.float32(first_row) - (h[1, 0] * want + h[1, 2]) / (h[2, 0] * want + h[2, 2])     # rows up from first_row
+  lo = np.clip(at.astype(np.int32), 0, len(x) - 2)
+  frac = at - lo.astype(np.float32)
+  frac[(at < 0.0) | (at > len(x) - 1.0)] = np.nan
+  cell = lo * len(across) + np.arange(len(across), dtype=np.int32)
+  near = val.take(cell)
+  s = np.sort(near + (val.take(cell + len(across)) - near) * frac, axis=2)       # NaN sorts last
+  return np.where(np.isnan(s[:, :, -1]), np.nan, s[:, :, int(ACROSS_PCT / 100.0 * (len(across) - 1))])
+
+
 def profile(y_plane: np.ndarray, hom: np.ndarray, cam: Camera) -> tuple[np.ndarray, np.ndarray]:
-  """(distance m, brightness) of the road cells along the car's path, nearest first. y_plane: the picture's brightness,
-  indexed [row, column]; it may be wider than the picture (a camera buffer's stride)."""
+  """(distance m, brightness) of the road cells along the car's path, nearest first; the brightness has one row for each of
+  SLANTS. y_plane: the picture's brightness, indexed [row, column]; it may be wider than the picture (a camera buffer's
+  stride). Distances are those on the car's own path, also for a slant."""
   rows = np.arange(cam.height - 1, -1, -1.0)
   den = hom[1, 0] - rows * hom[2, 0]
   safe = np.abs(den) > 1e-9
   x = np.where(safe, (rows * hom[2, 2] - hom[1, 2]) / np.where(safe, den, 1.0), -1.0)
-  x = x[(x >= X_MIN) & (x <= X_MAX)]
+  used = (x >= X_MIN) & (x <= X_MAX)
+  x = x[used]
   if len(x) < 2 or np.any(np.diff(x) <= 0):
-    return np.zeros(0), np.zeros(0)
+    return np.zeros(0), np.zeros((len(SLANTS), 0))
   across = np.linspace(-HALF_WIDTH, HALF_WIDTH, N_ACROSS)
   pts = np.stack((np.repeat(x, N_ACROSS), np.tile(across, len(x)), np.ones(len(x) * N_ACROSS)))
   p = hom @ pts
@@ -150,22 +178,28 @@ def profile(y_plane: np.ndarray, hom: np.ndarray, cam: Camera) -> tuple[np.ndarr
   v0 = np.clip(np.floor(v).astype(np.intp), 0, cam.height - 2)
   fu = np.clip(u - u0, 0.0, 1.0)
   fv = np.clip(v - v0, 0.0, 1.0)
-  val = (y_plane[v0, u0] * (1.0 - fu) * (1.0 - fv) + y_plane[v0, u0 + 1] * fu * (1.0 - fv)
-         + y_plane[v0 + 1, u0] * (1.0 - fu) * fv + y_plane[v0 + 1, u0 + 1] * fu * fv)
-  f = _row_percentile(np.where(inside, val, np.nan), ACROSS_PCT, MIN_ACROSS)
+  at = v0 * y_plane.shape[1] + u0
+  below = at + y_plane.shape[1]
+  val = (y_plane.take(at) * (1.0 - fu) * (1.0 - fv) + y_plane.take(at + 1) * fu * (1.0 - fv)
+         + y_plane.take(below) * (1.0 - fu) * fv + y_plane.take(below + 1) * fu * fv)
+  val[~inside] = np.nan
+  f = np.vstack((_row_percentile(val, ACROSS_PCT, MIN_ACROSS), _slanted(val, x, across, hom, rows[used][0])))
   # rows nearer together than MIN_STEP share a cell
   key = np.floor((x - X_MIN) / MIN_STEP)
   starts = np.concatenate(([0], np.flatnonzero(np.diff(key) != 0) + 1))
   size = np.diff(np.concatenate((starts, [len(x)])))
   cell_x = np.add.reduceat(x, starts) / size
-  cell_f = np.add.reduceat(f, starts) / size
-  keep = ~np.isnan(cell_f)
-  return cell_x[keep], cell_f[keep]
+  cell_f = np.add.reduceat(f, starts, axis=1) / size
+  cell_f = np.where(np.isnan(cell_f), cell_f[0], cell_f)      # a slant that could not be read there says what the straight one says
+  keep = ~np.isnan(cell_f[0])
+  return cell_x[keep], cell_f[:, keep]
 
 
 def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   """thin bright bands along the path: rows of (distance m to the band's middle, contrast in grey levels, score, the search
-  step m at that distance), nearest first, at most MAX_BANDS (the best scores when there are more)."""
+  step m at that distance), nearest first, at most MAX_BANDS (the best scores when there are more). f: one profile, or one
+  row for each slant (straight first). Each cell is judged on the slant whose band is brightest there, the road around it
+  read along the same slant."""
   n = len(x)
   if n < 5:
     return _EMPTY
@@ -178,19 +212,25 @@ def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   ok = (a0 >= 2) & (a1 + 2 <= n)
   if not ok.any():
     return _EMPTY
-  csum = np.concatenate(([0.0], np.cumsum(f)))
-  mean = (csum[np.clip(a1, 0, n)] - csum[np.clip(a0, 0, n)]) / t
+  f = np.atleast_2d(f)
+  csum = np.concatenate((np.zeros((len(f), 1)), np.cumsum(f, axis=1)), axis=1)
+  means = (csum[:, np.clip(a1, 0, n)] - csum[:, np.clip(a0, 0, n)]) / t
+  slant = np.argmax(means, axis=0)                   # where two are equal the straight one: it comes first
+  mean = means[slant, i]
+  own = (slant * n)[:, None]                         # where the cell's slant starts in f, read as one row
   k = np.arange(int(g.max()))[None, :]
   far_i = (a1 + 1)[:, None] + k                      # the road just beyond the band, one cell away
   near_i = (a0 - 1 - g)[:, None] + k                 # the road just before it
   in_guard = k < g[:, None]
-  far = np.where(in_guard & (far_i < n), f[np.clip(far_i, 0, n - 1)], np.nan)
-  near = np.where(in_guard & (near_i >= 0), f[np.clip(near_i, 0, n - 1)], np.nan)
+  far = np.where(in_guard & (far_i < n), f.take(own + np.clip(far_i, 0, n - 1)), np.nan)
+  near = np.where(in_guard & (near_i >= 0), f.take(own + np.clip(near_i, 0, n - 1)), np.nan)
   base = np.maximum(_row_median(far), _row_median(near))
-  both = np.concatenate((far, near), axis=1)
-  spread = _row_median(np.abs(both - _row_median(both)[:, None]))   # robust: a second painted line in the guard must not hide this one
   contrast = mean - base
-  score = contrast / (NOISE_FLOOR + NOISE_REL * base + 1.4826 * spread)
+  score = contrast / (NOISE_FLOOR + NOISE_REL * base)
+  c = np.flatnonzero(score >= SCORE_MIN)             # the spread can only lower a score: the other cells are out already
+  both = np.concatenate((far[c], near[c]), axis=1)
+  spread = _row_median(np.abs(both - _row_median(both)[:, None]))   # robust: a second painted line in the guard must not hide this one
+  score[c] = contrast[c] / (NOISE_FLOOR + NOISE_REL * base[c] + 1.4826 * spread)
   idx = np.flatnonzero(ok)
   z = np.where(np.isnan(score[idx]), -np.inf, score[idx])
   pad = np.full(PEAK_HALF, -np.inf)
@@ -199,7 +239,7 @@ def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   for j in np.flatnonzero((z >= SCORE_MIN) & (z >= best)):
     c = int(idx[j])
     lo, hi = max(0, c - int(t[c])), min(n, c + int(t[c]) + 1)
-    w = np.clip(f[lo:hi] - base[c], 0.0, None)
+    w = np.clip(f[slant[c], lo:hi] - base[c], 0.0, None)
     centre = float((x[lo:hi] * w).sum() / w.sum()) if w.sum() > 0 else float(x[c])
     out.append((centre, float(contrast[c]), float(z[j]), float(r[c])))
   if not out:

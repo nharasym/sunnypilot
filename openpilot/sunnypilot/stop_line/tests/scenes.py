@@ -15,6 +15,17 @@ def line(at: float, depth: float = 0.45, left: float = 10.0, right: float = -10.
   return lambda x, y: np.where((x >= at) & (x < at + depth) & (y <= left) & (y >= right), level, np.nan)
 
 
+def slanted(at: float, slope: float, depth: float = 0.25, left: float = 10.0, right: float = -10.0, level: float = PAINT):
+  """a painted bar that crosses the car's path at an angle: its middle is `at` m ahead on the path itself and `slope` m
+  farther for every m to the left."""
+  return lambda x, y: np.where((np.abs(x - at - slope * y) < depth / 2) & (y <= left) & (y >= right), level, np.nan)
+
+
+def slanted_step(at: float, slope: float, level: float):
+  """the edge of another road surface or of a shadow, crossing the path at an angle."""
+  return lambda x, y: np.where(x >= at + slope * y, level, np.nan)
+
+
 def lane_line(y_at: float, width: float = 0.15):
   return lambda x, y: np.where(np.abs(y - y_at) <= width / 2, PAINT, np.nan)
 
@@ -61,19 +72,22 @@ def locked(found: np.ndarray) -> np.ndarray:
   return found[found[:, 2] >= finder.SCORE_LOCK]
 
 
-def reference_bands(x, f):
-  """the band search exactly as it was run in the 2026-12-25 study (one cell at a time, numpy's own median): the oracle
-  for finder.bands(), which does the same in whole-array steps."""
+def reference_bands(x, f, depth=0.30):
+  """the band search as it was run in the 2026-12-25 study (one cell at a time, numpy's own median), there with a depth of
+  0.45 m and one profile: the oracle for finder.bands(), which does the same in whole-array steps. With one profile for
+  each slant, a cell is judged on the one whose band is brightest."""
+  slants = np.atleast_2d(f)
   n = len(x)
   r = np.abs(np.gradient(x))
   rows = []
   for i in range(2, n - 2):
-    t = int(np.clip(round(0.45 / r[i]), 1, 9))
+    t = int(np.clip(round(depth / r[i]), 1, 9))
     g = max(2, int(round(0.7 / r[i])))
     a0 = i - t // 2
     a1 = a0 + t
     if a0 - 1 < 0 or a1 + 1 > n:
       continue
+    f = slants[int(np.argmax([s[a0:a1].mean() for s in slants]))]
     far = f[a1 + 1:min(n, a1 + 1 + g)]
     near = f[max(0, a0 - 1 - g):max(0, a0 - 1)]
     if len(far) < 1 or len(near) < 1:
@@ -81,17 +95,17 @@ def reference_bands(x, f):
     base = max(np.median(far), np.median(near))
     both = np.r_[far, near]
     c = f[a0:a1].mean() - base
-    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base))
+    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base, f))
   if not rows:
     return np.zeros((0, 4))
-  o = np.array(rows)
+  o = np.array([row[:4] for row in rows])
   out = []
   for j in range(len(o)):
     if o[j, 2] < 2.0 or o[j, 2] < o[max(0, j - 3):min(len(o), j + 4), 2].max():
       continue
     i = int(o[j, 0])
-    t = int(np.clip(round(0.45 / r[i]), 1, 9))
+    t = int(np.clip(round(depth / r[i]), 1, 9))
     lo, hi = max(0, i - t), min(n, i + t + 1)
-    w = np.clip(f[lo:hi] - o[j, 3], 0, None)
+    w = np.clip(rows[j][4][lo:hi] - o[j, 3], 0, None)
     out.append(((x[lo:hi] * w).sum() / w.sum() if w.sum() > 0 else x[i], o[j, 1], o[j, 2], r[i]))
   return np.array(out).reshape(-1, 4)

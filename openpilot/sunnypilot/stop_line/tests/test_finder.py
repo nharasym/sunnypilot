@@ -85,6 +85,64 @@ class TestALineIsFound(unittest.TestCase):
     self.assertGreater(far[3], 0.45)           # one image row at 30 m
 
 
+class TestASlantedLineIsFound(unittest.TestCase):
+  """A crosswalk line is thinner than a stop line and often crosses the path at an angle. The distance is that of the point
+  where the line crosses the car's own path."""
+
+  def one(self, paint, at, tolerance, cam=S.COMMA_FOUR, **kw):
+    found = S.locked(S.find(S.render(cam, [paint], noise=2.0, **kw), cam))
+    self.assertEqual(len(found), 1, (at, found))
+    self.assertAlmostEqual(found[0, 0], at, delta=tolerance)
+
+  def test_a_25_cm_line_at_up_to_24_degrees_either_way(self):
+    for slope in (-0.45, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.45):
+      for at in (8.0, 12.0, 16.0):
+        self.one(S.slanted(at, slope), at, 0.08 if at < 15 else 0.12)
+
+  def test_at_the_low_resolution_of_the_logged_video(self):
+    for slope in (-0.3, -0.15, 0.15, 0.3):
+      for at in (8.0, 12.0):
+        self.one(S.slanted(at, slope, depth=0.3), at, 0.12, cam=S.LOW_RES)
+
+  def test_dim_paint_like_the_first_crosswalk_that_was_missed(self):
+    # as measured there: a road of 67 grey levels, paint 27 cm deep that reads 23 above it, 9 degrees, a short bar before its
+    # right half
+    for at in (8.0, 10.0, 12.0):
+      short = S.slanted(at - 0.8, 0.15, depth=0.27, left=0.0, level=97.0)
+      img = S.render(paints=[S.slanted(at, 0.15, depth=0.27, level=97.0), short], road=67.0, noise=2.0)
+      found = S.locked(S.find(img))
+      self.assertEqual(len(found), 1, at)
+      self.assertAlmostEqual(found[0, 0], at, delta=0.1)
+
+  def test_without_the_slants_the_same_lines_are_missed(self):
+    x, f = F.profile(S.render(paints=[S.slanted(10.0, 0.3)], noise=2.0),
+                     F.homography(S.COMMA_FOUR, S.ROLL, S.PITCH, S.YAW, S.HEIGHT), S.COMMA_FOUR)
+    self.assertEqual(len(S.locked(F.bands(x, f[0]))), 0)          # the straight profile alone, as version 1 read it
+    self.assertEqual(len(S.locked(F.bands(x, f))), 1)
+
+  def test_the_two_lines_of_a_crosswalk_are_two_bands_nearest_first(self):
+    for slope in (-0.3, -0.15, 0.15, 0.3):
+      found = S.locked(S.find(S.render(paints=[S.slanted(12.5, slope), S.slanted(9.5, slope)], noise=2.0)))
+      self.assertEqual(len(found), 2, slope)
+      np.testing.assert_allclose(found[:, 0], [9.5, 12.5], atol=0.08)
+
+  def test_a_camera_that_leans_to_the_side(self):
+    for roll in (-0.02, 0.02):
+      img = S.render(paints=[S.slanted(11.0, 0.3)], roll=roll, noise=2.0)
+      found = S.locked(S.find(img, roll=roll))
+      self.assertEqual(len(found), 1)
+      self.assertAlmostEqual(found[0, 0], 11.0, delta=0.08)
+
+  def test_a_straight_line_reads_as_it_does_without_the_slants(self):
+    for at in (7.0, 9.0, 12.0, 15.0, 20.0, 30.0):
+      x, f = F.profile(S.render(paints=[S.line(at)], noise=2.0),
+                       F.homography(S.COMMA_FOUR, S.ROLL, S.PITCH, S.YAW, S.HEIGHT), S.COMMA_FOUR)
+      alone, all_slants = S.locked(F.bands(x, f[0])), S.locked(F.bands(x, f))
+      self.assertEqual((len(alone), len(all_slants)), (1, 1), at)
+      self.assertAlmostEqual(alone[0, 0], all_slants[0, 0], delta=0.03)
+      self.assertGreaterEqual(all_slants[0, 2], 0.95 * alone[0, 2])
+
+
 class TestWhatIsNotALine(unittest.TestCase):
   def nothing(self, paints, **kw):
     found = S.find(S.render(paints=paints, noise=kw.pop("noise", 2.0), **kw))
@@ -100,6 +158,24 @@ class TestWhatIsNotALine(unittest.TestCase):
   def test_a_change_of_road_surface(self):
     self.nothing([S.step_at(12.0, 95.0)])
     self.nothing([S.step_at(12.0, 35.0)])
+
+  def test_the_slanted_edge_of_another_surface_or_of_a_shadow(self):
+    for slope in (-0.45, -0.3, -0.15, 0.15, 0.3, 0.45):
+      self.nothing([S.slanted_step(12.0, slope, 95.0)])
+      self.nothing([S.slanted_step(12.0, slope, 35.0)])
+
+  def test_a_line_that_runs_along_the_road_more_than_across_it(self):
+    for slope in (-6.0, -2.0, -1.0, 1.0, 2.0, 6.0):           # 45 degrees and more: a lane line in a bend, a merging lane's edge
+      self.nothing([S.slanted(12.0, slope, depth=0.15 * float(np.hypot(1.0, slope)))])
+
+  def test_a_slanted_stroke_across_half_the_path(self):       # an arrow's or a letter's
+    for slope in (-0.3, -0.15, 0.15, 0.3):
+      self.nothing([S.slanted(12.0, slope, depth=0.4, left=0.2)])
+      self.nothing([S.slanted(12.0, slope, depth=0.4, right=-0.2)])
+
+  def test_a_slanted_block_of_paint_much_deeper_than_a_line(self):
+    for slope in (-0.3, 0.3):
+      self.assertEqual(len(S.locked(S.find(S.render(paints=[S.slanted(13.0, slope, depth=4.0)], noise=2.0)))), 0)
 
   def test_a_noisy_empty_road(self):
     for seed in range(5):
@@ -138,9 +214,9 @@ class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
   profile with cells of 3 cm or more (profile() makes none smaller) the two must report the same bands; the one
   difference is that finder.bands() reports cells that tie exactly as one band."""
 
-  def compare(self, x, f):
+  def compare(self, x, f, depth=F.BAND_M):
     new = F.bands(x, f)
-    old = S.reference_bands(x, f)
+    old = S.reference_bands(x, f, depth)
     self.assertEqual(len(new), len(old))
     if len(old):
       np.testing.assert_allclose(new, old, rtol=1e-9, atol=1e-9)
@@ -151,6 +227,30 @@ class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
         img = S.render(cam, paints, noise=3.0)
         x, f = F.profile(img, F.homography(cam, S.ROLL, S.PITCH, S.YAW, S.HEIGHT), cam)
         self.assertGreater(len(x), 50)
+        self.compare(x, f)
+        self.compare(x, f[0])
+
+  def test_straight_across_and_45_cm_deep_it_is_version_1(self):
+    depth = F.BAND_M
+    try:
+      F.BAND_M = 0.45
+      for cam in (S.COMMA_FOUR, S.LOW_RES):
+        for paints in ([S.line(9.0)], [S.line(10.0), S.line(10.9), S.line(14.0)], [S.slanted(11.0, 0.15)], []):
+          x, f = F.profile(S.render(cam, paints, noise=3.0), F.homography(cam, S.ROLL, S.PITCH, S.YAW, S.HEIGHT), cam)
+          self.compare(x, f[0], 0.45)
+    finally:
+      F.BAND_M = depth
+
+  def test_on_random_profiles_of_several_slants(self):
+    rng = np.random.default_rng(11)
+    for _ in range(40):
+      n = int(rng.integers(30, 220))
+      x = 6.3 + np.cumsum(rng.uniform(0.035, 0.5, n))
+      f = 60.0 + rng.normal(0.0, 4.0, (len(F.SLANTS), n))
+      for _ in range(3):
+        k = int(rng.integers(0, n))
+        f[int(rng.integers(0, len(f))), k:k + int(rng.integers(1, 8))] += rng.uniform(10.0, 90.0)
+      if len(S.reference_bands(x, f)) <= F.MAX_BANDS:
         self.compare(x, f)
 
   def test_on_random_profiles(self):
@@ -208,6 +308,40 @@ class TestTheProfile(unittest.TestCase):
     self.assertTrue(np.all(np.diff(x) > 0))
     np.testing.assert_allclose(f, S.ROAD, atol=0.51)
 
+  def test_a_slant_is_the_road_read_along_that_slant(self):
+    """profile() samples the picture once and shifts the samples; here every point of a slant is looked up on its own."""
+    rng = np.random.default_rng(2)
+    spots = [S.slanted(float(at), float(slope), depth=0.4, level=float(level))
+             for at, slope, level in zip(rng.uniform(7, 25, 12), rng.uniform(-0.6, 0.6, 12), rng.uniform(80, 200, 12), strict=True)]
+    for roll in (0.0, 0.001):                                   # the calibration's own roll stays under a milliradian
+      img = S.render(paints=spots, roll=roll)
+      hom = F.homography(S.COMMA_FOUR, roll, S.PITCH, S.YAW, S.HEIGHT)
+      x, f = F.profile(img, hom, S.COMMA_FOUR)
+      self.assertEqual(f.shape, (len(F.SLANTS), len(x)))
+      across = np.linspace(-F.HALF_WIDTH, F.HALF_WIDTH, F.N_ACROSS)
+      single = np.flatnonzero((x > 9.5) & (x < 25.0))           # cells of one image row
+      for slant, got in zip(F.SLANTS, f, strict=True):
+        want = []
+        for at in x[single]:
+          p = hom @ np.stack((at + slant * across, across, np.ones(len(across))))
+          u, v = p[0] / p[2], p[1] / p[2]
+          c, r = np.floor(u).astype(int), np.floor(v).astype(int)
+          fu, fv = u - c, v - r
+          values = (img[r, c] * (1 - fu) * (1 - fv) + img[r, c + 1] * fu * (1 - fv) + img[r + 1, c] * (1 - fu) * fv
+                    + img[r + 1, c + 1] * fu * fv)
+          want.append(np.sort(values)[6])                       # 30 % of 21 samples lie below the seventh
+        self.assertLess(float(np.abs(got[single] - want).mean()), 0.7, slant)
+        self.assertGreater(float(np.corrcoef(got[single], want)[0, 1]), 0.995, slant)
+
+  def test_where_a_slant_leaves_the_road_that_is_read_it_says_what_the_straight_one_says(self):
+    img = S.render(paints=[S.lane_line(0.6)], noise=3.0)
+    x, f = F.profile(img, self.hom(), S.COMMA_FOUR)
+    self.assertFalse(np.any(np.isnan(f)))
+    for slant, got in zip(F.SLANTS[1:], f[1:], strict=True):
+      near = x < F.X_MIN + abs(slant) * F.HALF_WIDTH - 0.06
+      self.assertGreater(int(near.sum()), 1)
+      np.testing.assert_array_equal(got[near], f[0][near])
+
   def test_rows_closer_together_than_5_cm_share_a_cell_at_full_resolution_only(self):
     full, _ = F.profile(S.render(), self.hom(), S.COMMA_FOUR)
     low, _ = F.profile(S.render(S.LOW_RES), self.hom(S.LOW_RES), S.LOW_RES)
@@ -219,7 +353,7 @@ class TestTheProfile(unittest.TestCase):
 
   def test_a_camera_that_sees_no_road_gives_an_empty_profile(self):
     x, f = F.profile(S.render(), F.homography(S.COMMA_FOUR, 0.0, -0.5, 0.0, S.HEIGHT), S.COMMA_FOUR)   # looking at the sky
-    self.assertEqual((len(x), len(f)), (0, 0))
+    self.assertEqual((len(x), f.shape), (0, (len(F.SLANTS), 0)))
     self.assertEqual(F.bands(x, f).shape, (0, 4))
 
   def test_a_path_that_leaves_the_picture_is_not_read(self):
@@ -335,13 +469,14 @@ class TestThePitchOfAFrame(unittest.TestCase):
 
 
 class TestTheNumbers(unittest.TestCase):
-  """Every number the 2026-12-25 study was run with. A change here is a change of the sensor: raise VERSION with it."""
+  """Every number the evidence in finder.py was measured with. A change here is a change of the sensor: raise VERSION with it."""
 
   def test_pinned(self):
-    self.assertEqual(F.VERSION, 1)
+    self.assertEqual(F.VERSION, 2)
     self.assertEqual((F.X_MIN, F.X_MAX, F.HALF_WIDTH, F.N_ACROSS, F.MIN_ACROSS, F.ACROSS_PCT, F.MIN_STEP),
                      (6.3, 45.0, 1.0, 21, 11, 30.0, 0.05))
-    self.assertEqual((F.BAND_M, F.GUARD_M, F.MAX_BAND_CELLS, F.MIN_GUARD_CELLS, F.MAX_GUARD_CELLS), (0.45, 0.7, 9, 2, 24))
+    self.assertEqual(F.SLANTS, (0.0, -0.3, -0.15, 0.15, 0.3))           # straight first: bands() counts on it
+    self.assertEqual((F.BAND_M, F.GUARD_M, F.MAX_BAND_CELLS, F.MIN_GUARD_CELLS, F.MAX_GUARD_CELLS), (0.30, 0.7, 9, 2, 24))
     self.assertEqual((F.NOISE_FLOOR, F.NOISE_REL, F.PEAK_HALF, F.SCORE_MIN, F.SCORE_LOCK, F.MAX_BANDS), (2.0, 0.06, 3, 2.0, 3.0, 8))
     self.assertEqual((F.NOSE_DIVE, F.ACCEL_TAU_S, F.POSE_FRAMES, F.POSE_GAP_S, F.POSE_V_LOW, F.POSE_V_HIGH, F.DIVE_MAX),
                      (0.0058, 0.25, 3, 0.16, 2.5, 4.5, 0.03))
