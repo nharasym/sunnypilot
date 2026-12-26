@@ -47,6 +47,9 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
   os.execvp(pargs[0], pargs)
 
 
+STOP_WAIT_S = 5.0   # HL-FIX(manager-stall): what a non-blocking stop gives a process before SIGKILL, the blocking join's 5 s
+
+
 def join_process(process: Process, timeout: float) -> None:
   # Process().join(timeout) will hang due to a python 3 bug: https://bugs.python.org/issue28382
   # We have to poll the exitcode instead
@@ -62,6 +65,8 @@ class ManagerProcess(ABC):
   enabled = True
   name = ""
   shutting_down = False
+  stop_t = 0.0        # HL-FIX(manager-stall): monotonic time of the stop signal
+  kill_sent = False   # HL-FIX(manager-stall): a non-blocking stop has sent SIGKILL and waits to collect the exit code
 
   @abstractmethod
   def start(self) -> None:
@@ -78,9 +83,21 @@ class ManagerProcess(ABC):
           sig = signal.SIGINT
         self.signal(sig)
         self.shutting_down = True
+        self.stop_t, self.kill_sent = time.monotonic(), False  # HL-FIX(manager-stall)
 
         if not block:
           return None
+
+      # HL-FIX(manager-stall): a non-blocking stop never waits. The manager makes one on every pass of its loop, and the
+      # join below held the whole loop (and managerState with it) for up to 5 s for each process that did not leave on
+      # the first signal. The process still gets its 5 s, counted from that signal, then SIGKILL, once; the exit code
+      # is collected by a later call.
+      if not block:
+        if retry and not self.kill_sent and time.monotonic() - self.stop_t >= STOP_WAIT_S:
+          cloudlog.info(f"killing {self.name} with SIGKILL")
+          self.signal(signal.SIGKILL)
+          self.kill_sent = True
+        return None
 
       join_process(self.proc, 5)
 
@@ -239,6 +256,12 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
     if home_tunnel_rules.respawn_parked(p.name, started, dead, time.monotonic() - _respawned_at.get(p.name, -1e9)):
       _respawned_at[p.name] = time.monotonic()
       p.stop(block=False)
+    # HL-FIX(manager-stall): start() waits for a process that is still leaving (its blocking stop). The loop does not:
+    # the process is started on a later pass, once the old one has gone
+    if p.shutting_down:
+      p.stop(block=False)
+      if p.shutting_down:
+        continue
     p.start()
 
   return running
