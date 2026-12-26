@@ -1855,7 +1855,7 @@
               "key": "LogArchiveEnabled",
               "widget": "toggle",
               "title": "Archive Logs to My Server",
-              "description": "When the car is parked with the engine on (or the device sits on power with no car) and is on one of the Wi-Fi networks allowed on the device, the device copies finished driving logs to the server set on the device, oldest first, and marks them so nothing is sent twice. The screen shows a banner when a transfer starts, its progress and its end. Driving stops a transfer at once. Never over cellular. Default off."
+              "description": "When the car is parked with the engine on (or the device sits on power with no car) and is on one of the Wi-Fi networks allowed on the device, the device copies finished driving logs to the server set on the device, oldest first, and marks them so nothing is sent twice. The screen shows a banner when a transfer starts, its progress and its end. Driving stops a transfer at once. Never over cellular by itself. The device's log archive page has a button, send over cellular, for one run through the home tunnel (logs only, never HD video). Default off."
             },
             {
               "key": "LogArchiveIncludeQcamera",
