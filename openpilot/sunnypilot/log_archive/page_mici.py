@@ -212,7 +212,7 @@ class _CellButton(BigButton):
     req = state.get("request") if isinstance(state, dict) else None
     if self._waiting_since is None:
       if isinstance(req, dict) and req.get("name") == rules.REQUEST_SYNC_CELL and req.get("seq") == self._answered_seq:
-        text = str(req.get("text") or "")
+        text = status_text.cell_button_text(state, _wall())
         if text and text != self.value:
           self.set_value(text)
       return

@@ -836,7 +836,9 @@ class LogArchiveDaemon:
         self._inputs()   # the pending count from the pruned queue: the done / stopped write must not show the pre-session count
       except Exception:
         self._log_limited("inputs")
-      if self.mem.ended_cell and self.mem.phase in (Phase.STOPPED, Phase.ERROR):   # HL-FEAT(log-archive-cell)
+      if self.mem.ended_cell and self.mem.phase == Phase.DONE:   # HL-FEAT(log-archive-cell)
+        self._answer_press(True, status_text.CELL_SENT)
+      elif self.mem.ended_cell and self.mem.phase in (Phase.STOPPED, Phase.ERROR):
         self._answer_press(False, status_text.cell_failed_text(self.mem.reason, self.mem.detail))
       self.log.event("log_archive_session_end", phase=self.mem.phase, reason=self.mem.reason, segments=s.done, bytes=s.done_bytes)
       self._maybe_write_state(force=True)

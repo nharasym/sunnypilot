@@ -169,6 +169,7 @@ def reason_text(reason, detail=None) -> str:
 
 
 CELL_SENDING = "sending over cellular"
+CELL_SENT = "sent over cellular"
 CELL_NO_SERVER = "can't reach server"
 
 
@@ -177,6 +178,18 @@ def cell_failed_text(code, detail=None) -> str:
   if code == Code.UNREACHABLE:
     return CELL_NO_SERVER
   return _STOPS[code][0] if code in _STOPS else reason_text(code, detail)
+
+
+def cell_button_text(state, now: float) -> str:
+  """the "send over cellular" button after its press was answered: 'sending 3 of 14' while that run transfers, else the answer"""
+  if state.get("phase") == Phase.TRANSFERRING and state.get("cell") is True:
+    if is_stale(state, now):
+      return NOT_RUNNING
+    transfer = state.get("transfer")
+    total = _int(transfer, "total")
+    if total:
+      return f"sending {min(max(1, _int(transfer, 'n')), total)} of {total}"
+  return str((state.get("request") or {}).get("text") or "")
 
 
 def code_text(code, detail=None) -> str:

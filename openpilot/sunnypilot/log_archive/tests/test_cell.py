@@ -286,7 +286,7 @@ class TestPress(_Cell):
       dm = self.daemon()
       self.tick(dm, 3)
       req = self.press(dm)
-      self.assertEqual((req["name"], req["ok"], req["text"]), ("sync_cell", True, "sending over cellular"))
+      self.assertEqual((req["name"], req["ok"], req["text"]), ("sync_cell", True, "sent over cellular"))   # the whole run fits in this tick
       # the same tick's rules pass checked the server through the tunnel and ran the session
       self.assertEqual(self.runner.calls, ["probe", "transfer", "probe"])
       self.assertEqual(self.bound_to(), ["wg0", "wg0", "wg0"])
@@ -424,7 +424,7 @@ class TestPress(_Cell):
       self.tick(dm, 10)
       self.assertIn("transfer", self.runner.calls)
       again = self.params.d[D.STATE_KEY]["request"]
-      self.assertEqual((again["seq"], again["ok"], again["text"]), (req["seq"], True, "sending over cellular"))
+      self.assertEqual((again["seq"], again["ok"], again["text"]), (req["seq"], True, "sent over cellular"))
     finally:
       self.done()
 
@@ -449,6 +449,27 @@ class TestPress(_Cell):
         self.done()
       self.setUp()
     self.done()
+
+  def test_the_button_counts_while_it_sends_and_ends_on_sent(self):
+    try:
+      self.ready()
+      for name in (TD.SEG1, TD.SEG2):
+        self.segment(name)
+      self.on_cell()
+      dm = self.daemon()
+      self.press(dm)
+      shown = []
+      for s in self.params.states:
+        if s.get("request"):
+          text = ST.cell_button_text(s, s["ts"])
+          if not shown or shown[-1] != text:
+            shown.append(text)
+      self.assertEqual(shown, ["sending over cellular", "sending 1 of 2", "sending 2 of 2", "sent over cellular"])
+      sending = next(s for s in self.params.states if s["phase"] == "transferring")
+      self.assertEqual(ST.cell_button_text({**sending, "cell": False}, sending["ts"]), "sending over cellular")   # a Wi-Fi run is not its count
+      self.assertEqual(ST.cell_button_text(sending, sending["ts"] + 3600), ST.NOT_RUNNING)
+    finally:
+      self.done()
 
   def test_a_newer_request_is_never_overwritten(self):
     try:
