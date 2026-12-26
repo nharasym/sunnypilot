@@ -69,35 +69,44 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/stop_lined.py"])
     self.assertEqual(python_files_mentioning("stop_line.finder"), [])
 
-  def test_the_manager_imports_the_program_before_it_forks_so_its_top_is_light(self):
+  def test_the_programs_top_loads_nothing_heavy(self):
+    # numpy, the camera stream and the messaging are loaded inside the functions that need them, after the priority is lowered
     self.assertEqual(top_imports(os.path.join(PKG, "stop_lined.py")), ["dataclasses", "time"])
 
-  def test_it_runs_at_normal_priority_niced_on_the_small_cores(self):
+  def test_it_runs_at_normal_priority_niced_on_the_small_cores_before_anything_heavy_is_loaded(self):
     body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
-    self.assertIn("os.nice(NICE)", body)
-    self.assertIn("os.sched_setaffinity(0, CORES)", body)
+    self.assertTrue(body.split("\n", 1)[1].lstrip().startswith("be_polite()"), body[:80])
+    polite = function_source(os.path.join(PKG, "stop_lined.py"), "be_polite")
+    self.assertIn("(nice or os.nice)(NICE)", polite)
+    self.assertIn("(set_affinity or os.sched_setaffinity)(0, CORES)", polite)
     self.assertNotIn("config_realtime_process", read(os.path.join(PKG, "stop_lined.py")))
     self.assertEqual((D.NICE, D.CORES), (10, (0, 1, 2, 3)))
 
   def test_it_only_listens_and_sends_its_own_message(self):
-    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
-    self.assertEqual(body.count("messaging.PubMaster([SERVICE])"), 1)
-    self.assertEqual(body.count("PubMaster"), 1)
-    self.assertEqual(body.count("pm.send(SERVICE, msg)"), 1)
-    src = read(os.path.join(PKG, "stop_lined.py")) + read(os.path.join(PKG, "finder.py"))
+    src = read(os.path.join(PKG, "stop_lined.py"))
+    self.assertEqual(src.count("messaging.PubMaster([SERVICE])"), 1)
+    self.assertEqual(src.count("PubMaster"), 1)
+    self.assertEqual(src.count("pm.send(SERVICE, msg)"), 1)
+    self.assertEqual(src.count(".send("), 1)
     for word in ("Params(", ".put(", "put_bool", "sendcan", "open(", "subprocess", "socket", "requests"):
-      self.assertNotIn(word, src, word)
+      self.assertNotIn(word, src + read(os.path.join(PKG, "finder.py")), word)
 
-  def test_the_camera_client_is_made_once_and_takes_only_the_newest_frame(self):
-    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
-    self.assertEqual(body.count('VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD, True)'), 1)
+  def test_the_camera_client_is_made_once_takes_only_the_newest_frame_never_waits_and_cannot_write(self):
+    body = function_source(os.path.join(PKG, "stop_lined.py"), "frame_source")
+    self.assertEqual(body.count("VisionIpcClient(server, VisionStreamType.VISION_STREAM_NARROW_ROAD, True)"), 1)
     self.assertIn("if client is None:", body)
-    self.assertIn("client.recv(FRAME_WAIT_MS)", body)
+    self.assertEqual(body.count("client.recv(0)"), 1)
+    self.assertEqual(body.count(".recv("), 1)
+    self.assertIn("y.setflags(write=False)", body)
+    self.assertEqual(D.CAMERA_SERVER, "camerad")
 
   def test_it_uses_the_stop_sign_features_own_test_for_a_planned_stop(self):
     body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
     self.assertIn("from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import sign_planned_stop", body)
-    self.assertIn("read_inputs(sm, time.monotonic(), camera_for, sign_planned_stop)", body)
+    self.assertIn("make_step(sm, pm, shadow, camera_lookup(), sign_planned_stop)", body)
+    self.assertIn('messaging.SubMaster(list(SUBSCRIPTIONS), poll="cameraOdometry")', body)
+    self.assertEqual(D.SUBSCRIPTIONS, ("cameraOdometry", "extrinsicsCalibration", "carState", "carStateSP", "modelV2",
+                                       "narrowRoadCameraState", "deviceState"))
 
 
 class TestTheSwitch(unittest.TestCase):
@@ -174,7 +183,7 @@ class TestTheMessage(unittest.TestCase):
                            ("pitch", "6"), ("pitchSource", "7"), ("height", "8"), ("bands", "9"), ("execTimeMs", "10"),
                            ("skipped", "11"), ("faults", "12")])
     band = re.findall(r"^    (\w+) @(\d+) :", struct.split("struct Band {", 1)[1].split("}", 1)[0], re.M)
-    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("depth", "3")])
+    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3")])
     for word in ("lat", "lon", "Data", "Text", "road"):
       self.assertFalse(any(word in name for name, _ in top + band), word)
 

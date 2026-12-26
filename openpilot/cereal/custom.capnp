@@ -868,20 +868,20 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
   trigger @2 :UInt8;          # why it is looking: 1 = the car's camera reports a stop sign, 2 = openpilot's plan shows a stop, 3 = both
   frameId @3 :UInt32;         # the camera frame that was read (the number in narrowRoadCameraState and modelV2)
   timestampEof @4 :UInt64;    # that frame's end-of-frame time, ns since boot
-  frameLag @5 :Int8;          # that frame's number minus the frame of the motion estimate used for the pitch (0 = the same frame)
+  frameLag @5 :Int8;          # that frame's number minus the frame of the motion estimate of this pass (0 = the same frame)
   pitch @6 :Float32;          # rad, the camera pitch used: the calibration plus this frame's nose dive
-  pitchSource @7 :PitchSource;
+  pitchSource @7 :PitchSource;  # what decided the nose dive part
   height @8 :Float32;         # m, the camera height used
   bands @9 :List(Band);       # bright bands across the car's path, nearest first, at most 8
-  execTimeMs @10 :Float32;    # time spent on this frame
-  skipped @11 :UInt16;        # camera frames passed over since the last frame that was read, to stay inside the time budget
+  execTimeMs @10 :Float32;    # time spent fetching and searching this frame (reading the inputs and sending are not in it)
+  skipped @11 :UInt16;        # frames of the driving model passed over since the last reading in this run of looking
   faults @12 :UInt32;         # passes that ended in an error since the program started
 
   struct Band {
-    distance @0 :Float32;     # m ahead of the camera
+    distance @0 :Float32;     # m ahead of the camera, to the middle of the band
     contrast @1 :Float32;     # grey levels (0..255) above the road just before and after it
     score @2 :Float32;        # the contrast over the noise estimate; the study counted 3 or more as found
-    depth @3 :Float32;        # m of road in one step of the search at this distance: the reading cannot be finer than this
+    step @3 :Float32;         # m of road in one step of the search at this distance: the reading cannot be finer than this
   }
 
   enum State {
@@ -889,12 +889,12 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
     looking @1;               # a frame was read; bands holds what was found, which may be nothing
     standing @2;              # a reason to look, but the car is not moving
     noCalibration @3;         # the camera calibration is not ready or not a number
-    noCamera @4;              # the camera type is not known or its picture stream is not there
-    noFrame @5;               # no camera frame arrived in time
+    noCamera @4;              # the camera type is not known, its picture stream is not there, or the picture has another size
+    noFrame @5;               # nothing to read: no new frame from the driving model, or no camera frame for three passes
   }
 
   enum PitchSource {
-    calibration @0;
+    calibration @0;           # no reading (the once-a-second messages)
     motion @1;                # the driving model's motion estimate for the frame
     braking @2;               # the car's deceleration times the measured nose dive
   }

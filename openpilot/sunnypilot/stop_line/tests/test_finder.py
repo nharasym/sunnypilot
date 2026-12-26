@@ -135,7 +135,8 @@ class TestThePitchMatters(unittest.TestCase):
 
 class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
   """finder.bands() works on whole arrays; the study ran the same rule one cell at a time (scenes.reference_bands). On any
-  profile the two must report the same bands."""
+  profile with cells of 3 cm or more (profile() makes none smaller) the two must report the same bands; the one
+  difference is that finder.bands() reports cells that tie exactly as one band."""
 
   def compare(self, x, f):
     new = F.bands(x, f)
@@ -169,6 +170,14 @@ class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
           np.testing.assert_allclose(found, ref, rtol=1e-9, atol=1e-9)
       else:
         self.assertEqual(len(found), F.MAX_BANDS)
+
+  def test_two_cells_that_score_exactly_alike_are_one_band(self):
+    x = np.linspace(6.3, 45.0, 400)
+    f = np.full(400, 60.0)
+    f[100:110] = 150.0                               # a flat-topped block: its cells tie
+    self.assertGreater(len(S.reference_bands(x, f)), 1)   # the study's loop reported each tying cell
+    found = F.bands(x, f)
+    self.assertEqual(len(found), len(np.unique(np.round(found[:, 0], 6))))
 
   def test_too_short_a_profile_has_no_bands(self):
     for n in range(0, 5):
@@ -273,6 +282,19 @@ class TestThePitchOfAFrame(unittest.TestCase):
     pitch, _ = d.update(0.0, 0.004, 10.0, 0.0, 0.05)
     self.assertAlmostEqual(pitch, 0.004, places=6)             # not averaged with the 0.02 from before the gap
 
+  def test_an_average_never_spans_a_pause(self):
+    for pause in (0.17, 0.9, 5.0, 0.0, -1.0, float("nan")):
+      d = F.DivePitch()
+      for _ in range(3):
+        d.update(0.0, 0.02, 10.0, 0.0, 0.05)
+      pitch, _ = d.update(0.0, 0.0, 10.0, 0.0, pause)
+      self.assertEqual(pitch, 0.0, pause)                       # the 20 mrad from before the pause is gone
+    d = F.DivePitch()
+    for _ in range(3):
+      d.update(0.0, 0.02, 10.0, 0.0, 0.05)
+    pitch, _ = d.update(0.0, 0.0, 10.0, 0.0, 0.15)              # three frames at 20 a second: still one run
+    self.assertAlmostEqual(pitch, 0.04 / 3, places=9)
+
   def test_the_motion_estimate_is_averaged_over_three_frames(self):
     d = F.DivePitch()
     out = [d.update(0.0, p, 10.0, 0.0, 0.05)[0] for p in (0.003, 0.006, 0.009, 0.012)]
@@ -321,8 +343,8 @@ class TestTheNumbers(unittest.TestCase):
                      (6.3, 45.0, 1.0, 21, 11, 30.0, 0.05))
     self.assertEqual((F.BAND_M, F.GUARD_M, F.MAX_BAND_CELLS, F.MIN_GUARD_CELLS, F.MAX_GUARD_CELLS), (0.45, 0.7, 9, 2, 24))
     self.assertEqual((F.NOISE_FLOOR, F.NOISE_REL, F.PEAK_HALF, F.SCORE_MIN, F.SCORE_LOCK, F.MAX_BANDS), (2.0, 0.06, 3, 2.0, 3.0, 8))
-    self.assertEqual((F.NOSE_DIVE, F.ACCEL_TAU_S, F.POSE_FRAMES, F.POSE_V_LOW, F.POSE_V_HIGH, F.DIVE_MAX),
-                     (0.0058, 0.25, 3, 2.5, 4.5, 0.03))
+    self.assertEqual((F.NOSE_DIVE, F.ACCEL_TAU_S, F.POSE_FRAMES, F.POSE_GAP_S, F.POSE_V_LOW, F.POSE_V_HIGH, F.DIVE_MAX),
+                     (0.0058, 0.25, 3, 0.16, 2.5, 4.5, 0.03))
     self.assertEqual((F.PITCH_CALIB, F.PITCH_POSE, F.PITCH_ACCEL), (0, 1, 2))
 
   def test_the_finder_needs_numpy_and_nothing_of_the_car(self):

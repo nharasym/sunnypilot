@@ -12,8 +12,8 @@ One frame, three steps:
 3. Bands. Along the distance axis it looks for a thin bright band (BAND_M deep) that stands out from the road just before
    and just after it (GUARD_M on each side). The score is that contrast over a noise estimate.
 
-Every band with a score of SCORE_MIN or more is reported, nearest first. Which band is the stop line, and whether anything
-acts on it, is not decided here: this is a sensor.
+Every band with a score of SCORE_MIN or more is reported, nearest first, by the distance to its middle. Which band is the
+stop line, and whether anything acts on it, is not decided here: this is a sensor.
 
 Evidence (the fork's study of 2026-12-25: 109 logged stop-sign approaches, 526x330 video, open loop, this code replayed
 frame by frame with the pitch estimated as it is here): a band with a score of SCORE_LOCK or more was found at 69 of the 80
@@ -43,7 +43,7 @@ BAND_M = 0.45         # m, the depth looked for (a US stop line is 12 to 24 inch
 GUARD_M = 0.7         # m of road compared on each side, one cell away from the band
 MAX_BAND_CELLS = 9
 MIN_GUARD_CELLS = 2
-MAX_GUARD_CELLS = 24
+MAX_GUARD_CELLS = 24  # only reached by cells under 3 cm, which profile() never makes (its smallest is about 4 cm)
 NOISE_FLOOR = 2.0     # grey levels (0..255)
 NOISE_REL = 0.06      # of the road's own brightness
 PEAK_HALF = 3         # a band is the best score within this many cells to each side
@@ -55,6 +55,7 @@ MAX_BANDS = 8
 NOSE_DIVE = 0.0058    # rad of nose dive per m/s2 of braking (0.33 deg; measured on the logged approaches, 5 to 30 m/s)
 ACCEL_TAU_S = 0.25    # smoothing of the car's acceleration for the dive estimate
 POSE_FRAMES = 3       # the motion estimate's pitch is averaged over this many frames
+POSE_GAP_S = 0.16     # a longer pause between two frames' estimates starts the average again (three frames at 20 a second)
 POSE_V_LOW = 2.5      # m/s: below, the motion estimate is too noisy and the acceleration decides
 POSE_V_HIGH = 4.5     # m/s: above, the motion estimate decides
 DIVE_MAX = 0.03       # rad: no dive estimate beyond 1.7 deg either way is believed
@@ -163,8 +164,8 @@ def profile(y_plane: np.ndarray, hom: np.ndarray, cam: Camera) -> tuple[np.ndarr
 
 
 def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
-  """thin bright bands along the path: rows of (distance m, contrast in grey levels, score, cell depth m), nearest first,
-  at most MAX_BANDS (the best scores when there are more)."""
+  """thin bright bands along the path: rows of (distance m to the band's middle, contrast in grey levels, score, the search
+  step m at that distance), nearest first, at most MAX_BANDS (the best scores when there are more)."""
   n = len(x)
   if n < 5:
     return _EMPTY
@@ -204,6 +205,7 @@ def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   if not out:
     return _EMPTY
   found = np.array(out)
+  found = found[np.concatenate(([True], np.abs(np.diff(found[:, 0])) > 1e-9))]   # two cells that score exactly alike are one band
   if len(found) > MAX_BANDS:
     found = found[np.argsort(-found[:, 2], kind="stable")[:MAX_BANDS]]
   return found[np.argsort(found[:, 0], kind="stable")]
@@ -233,7 +235,9 @@ class DivePitch:
 
   def update(self, calib_pitch: float, pose_pitch: float | None, v_ego: float, a_ego: float, dt: float) -> tuple[float, int]:
     """(pitch rad, source). pose_pitch: this frame's pitch of travel against the calibration, or None when there is none.
-    A value that is not a finite number counts as missing; without any usable input the calibration is returned."""
+    dt: s since the last call (call it for every frame of the driving model while looking, also one that is not read).
+    A value that is not a finite number counts as missing. The source is PITCH_POSE or PITCH_ACCEL; with nothing to go
+    by the dive is zero and the source says PITCH_ACCEL (a car that neither brakes nor accelerates)."""
     if not np.isfinite(calib_pitch):
       raise ValueError("no calibration")
     a = float(a_ego) if np.isfinite(a_ego) else 0.0
@@ -243,6 +247,8 @@ class DivePitch:
     else:
       self._accel += (a - self._accel) * min(1.0, dt / ACCEL_TAU_S)
     by_accel = NOSE_DIVE * float(np.clip(-self._accel, -1.0, 4.0))
+    if not (0.0 < dt <= POSE_GAP_S):
+      self._pose.clear()                    # the first frame, or a pause: an average must not span it
     if pose_pitch is None or not np.isfinite(pose_pitch) or abs(pose_pitch) > DIVE_MAX:
       self._pose.clear()
       weight = 0.0
