@@ -48,6 +48,10 @@ def nativelauncher(pargs: list[str], cwd: str, name: str) -> None:
 
 
 STOP_WAIT_S = 5.0   # HL-FIX(manager-stall): what a non-blocking stop gives a process before SIGKILL, the blocking join's 5 s
+# HL-FIX(manager-stall): these connect to camerad once, when they start. One that reached a camerad on its way out would get no
+# frame until its own next start, so they wait until the old one has gone (the held loop used to see to that)
+CAMERAS = ("camerad", "webcamerad")
+CAMERA_CLIENTS = ("encoderd", "stream_encoderd", "modeld", "modeld_tinygrad", "dmonitoringmodeld", "stop_lined")
 
 
 def join_process(process: Process, timeout: float) -> None:
@@ -82,8 +86,8 @@ class ManagerProcess(ABC):
         if sig is None:
           sig = signal.SIGINT
         self.signal(sig)
+        self.stop_t, self.kill_sent = time.monotonic(), False  # HL-FIX(manager-stall): before shutting_down, which makes it count
         self.shutting_down = True
-        self.stop_t, self.kill_sent = time.monotonic(), False  # HL-FIX(manager-stall)
 
         if not block:
           return None
@@ -250,6 +254,7 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
     else:
       p.stop(block=False)
 
+  camera_leaving = any(p.shutting_down for p in running if p.name in CAMERAS)  # HL-FIX(manager-stall)
   for p in running:
     # HL-FEAT(home-tunnel): a process that runs while parked and died there is cleared, so start() starts it again
     dead = p.proc is not None and p.proc.exitcode is not None
@@ -262,6 +267,8 @@ def ensure_running(procs: ValuesView[ManagerProcess], started: bool, params: Par
       p.stop(block=False)
       if p.shutting_down:
         continue
+    if camera_leaving and p.name in CAMERA_CLIENTS and p.proc is None:  # HL-FIX(manager-stall)
+      continue
     p.start()
 
   return running
