@@ -15,12 +15,15 @@ import unittest
 from unittest import mock
 
 from opendbc.car.structs import CarParams
+from opendbc.car.toyota.tests.test_toyota_lkas_button import DRIVE_0F, DRIVE_1E2, DRIVE_1E3, LkasButtonHarness
 from opendbc.safety.tests.common import CANPackerSafety
 from opendbc.safety.tests.libsafety import libsafety_py
 
 import openpilot.sunnypilot.mads.mads as mads_module
+from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.mads.mads import LATERAL_MISMATCH_MAX_COUNT, PANDA_SETTLE_S
+from openpilot.sunnypilot.mads.tests.lkas_button_camera import Camera, LoggedCamera
 from openpilot.sunnypilot.mads.tests.lkas_button_rig import T_MODEL, T_PANDA, Rig, SafetyModel, State
 
 EPS_SCALE = 73     # the Toyota torque mode's safety param (test_toyota.py)
@@ -51,9 +54,8 @@ class Pair:
       self._rx("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 0 for w in ("FR", "FL", "RR", "RL")})  # the bus's next message
     self.next_camera = self.rig.t + CAMERA_PERIOD
 
-  def step(self, press=False):
+  def _car_mode(self, t):
     r = self.rig
-    t = r.t + DT_CTRL
     if not self.car_mode and t >= r.t_panda:
       self.safety.set_current_safety_param_sp(0)
       self.safety.set_safety_hooks(CarParams.SafetyModel.toyota, EPS_SCALE)
@@ -63,12 +65,21 @@ class Pair:
       self.safety.set_heartbeat_engaged_mads(False)
       self.car_mode = True
       r.panda_mode = SafetyModel.toyota
+
+  def step(self, press=False):
+    r = self.rig
+    t = r.t + DT_CTRL
+    self._car_mode(t)
     if press:
       self.status = 0 if self.status else 1
       self._camera_frame(pulse=1 if self.status else 0)
       r.press_next = True
     elif t >= self.next_camera:
       self._camera_frame(pulse=0)
+    self._run()
+
+  def _run(self):
+    r = self.rig
     r.step()
     if self.car_mode:
       if r.sm.frame % 10 == 0:
@@ -105,6 +116,37 @@ class Pair:
 
   def worst_mismatch(self) -> int:
     return self.worst
+
+
+class RoadPair(Pair):
+  """The pair in Drive with the car's camera and the real carstate (lkas_button_camera.py): every camera frame goes to
+  the panda's rx hook as it is, and through carstate to the comma. Nothing here tells either side that a press was made."""
+  def __init__(self, camera=None, v_ego=10.7, **rig):
+    super().__init__(gear="drive", **rig)
+    self.rig.v_ego = v_ego
+    self.camera = camera or Camera()
+    self.car = LkasButtonHarness()
+    self.counted: list[float] = []        # when carstate counted a press
+    self.panda_counted: list[float] = []  # when the panda did
+
+  def step(self, press=False):
+    r = self.rig
+    t = r.t + DT_CTRL
+    self._car_mode(t)
+    data = self.camera.press(t) if press else self.camera.tick(t)
+    if data is not None and self.car_mode:
+      self.safety.safety_rx_hook(libsafety_py.make_CANPacket(0x412, 2, bytes.fromhex(data)))
+      if self.safety.get_mads_button_press() == 1:
+        self.panda_counted.append(round(t, 2))
+      self._rx("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 0 for w in ("FR", "FL", "RR", "RL")})  # the bus's next message
+    if self.car.cycle(data):
+      r.press_next = True
+      self.counted.append(round(t, 2))
+    self._run()
+
+  def cruise(self):
+    self.rig.state_machine.state = log.SelfdriveState.OpenpilotState.enabled
+    return self
 
 
 class TestCommaAndPandaAgree(unittest.TestCase):
@@ -220,6 +262,100 @@ class TestCommaAndPandaAgree(unittest.TestCase):
       p.to(T_MODEL + 3.0)
       self.assertTrue(p.mismatch_alarm())
       self.assertGreaterEqual(LATERAL_MISMATCH_MAX_COUNT, 100)
+
+
+class TestTheCameraOnTheRoad(unittest.TestCase):
+  """The presses of 2026-12-25 (cruise engaged, the camera gives up and stays in its fault look): the comma and the
+  panda count the same frames, and one press is one toggle on both."""
+  def _same(self, p, on, msg=""):
+    self.assertEqual(on, p.comma_on, f"comma {msg}")
+    self.assertEqual(on, p.panda_allows, f"panda {msg}")
+    self.assertFalse(p.mismatch_alarm(), msg)
+    self.assertEqual(p.counted, p.panda_counted, msg)
+    self.assertLess(p.worst_mismatch(), 30, msg)
+
+  def test_on_off_on_with_cruise_engaged(self):
+    p = RoadPair().to(30.0).cruise()
+    p.press(0.5)
+    self._same(p, True, "on")
+    p.go(12.0)                                 # the camera goes active, gives up, stays in its fault look
+    self._same(p, True, "the camera's own moves")
+    self.assertEqual(1, len(p.counted))
+    p.press()                                  # was: counted by neither, nothing happened
+    self.assertFalse(p.comma_on)
+    p.go(WITHDRAWN_BY)
+    self._same(p, False, "off")
+    p.go(5.0)
+    p.press(0.5)
+    self._same(p, True, "on again")
+    p.go(12.0)
+    self._same(p, True, "the camera gave up again")
+    self.assertEqual(3, len(p.counted))
+
+  def test_two_presses_a_second_apart(self):
+    for gap in (0.2, 0.5, 1.0, 1.3, 2.7):
+      for check_phase in (0.0, 0.33, 0.66):
+        p = RoadPair(check_phase=check_phase).to(30.0).cruise()
+        p.press(12.0)
+        self._same(p, True, (gap, check_phase))
+        n = len(p.allowed)
+        p.press(gap)                           # off
+        p.press(WITHDRAWN_BY)                  # and on again
+        self._same(p, True, (gap, check_phase))
+        if gap < 2.0:
+          self.assertTrue(all(p.allowed[n:]), (gap, check_phase))  # the panda never took its permission away
+        p.press(gap)
+        p.press(gap)
+        p.press(WITHDRAWN_BY)
+        self._same(p, False, (gap, check_phase))
+
+  def test_an_off_press_at_every_moment_after_the_on_press(self):
+    # in standby, in the camera's active state, in its beeps, in its fault look
+    for tenths in range(1, 100, 6):
+      p = RoadPair().to(30.0).cruise()
+      p.press(tenths / 10)
+      self._same(p, True, tenths)
+      p.press(WITHDRAWN_BY)
+      self._same(p, False, tenths)
+      self.assertEqual(2, len(p.counted), tenths)
+
+  def _play(self, frames, on):
+    p = RoadPair(camera=Camera(gives_up=False)).to(30.0).cruise()
+    if on:
+      p.press(0.5)
+      p.press(WITHDRAWN_BY)                    # the camera off again, and both sides off
+      p.press(0.5)                             # on, with the camera's pulse
+      self._same(p, True)
+    p.go(8.0)
+    start = len(p.counted)
+    p.camera = LoggedCamera(frames, p.rig.t + 1.0)
+    t0 = p.rig.t + 1.0 - frames[0][0]
+    states = []
+    while not p.camera.done:
+      n = len(p.counted)
+      p.step()
+      if len(p.counted) > n:
+        states.append((round(p.rig.t - t0, 2), p.comma_on))
+    p.go(WITHDRAWN_BY)
+    self.assertEqual(p.counted[start:], p.panda_counted[start:])
+    return p, states
+
+  def test_dec_25_route_1e2(self):
+    p, states = self._play(DRIVE_1E2, on=False)
+    self.assertEqual([(198.64, True), (207.73, False), (209.03, True), (227.36, False), (228.21, True)], states)
+    self._same(p, True)
+
+  def test_dec_25_route_1e3_the_blip(self):
+    # the comma on and the camera in its fault look, as at 418 s; the blip at 424.95 to 425.55 changes nothing on
+    # either side (was: the comma off by itself, the panda's permission gone 3 s later)
+    p, states = self._play([(417.4, "68040c0f102c0010", False), (417.9, "28140d03102c0010", False)] + DRIVE_1E3, on=True)
+    self.assertEqual([(419.07, False), (419.84, True), (429.94, False), (432.26, True)], states)
+    self._same(p, True)
+
+  def test_july_route_0f_eleven_presses_in_twelve_seconds(self):
+    p, states = self._play(DRIVE_0F, on=False)
+    self.assertEqual([t for t, _, pressed in DRIVE_0F if pressed], [t for t, _ in states])
+    self._same(p, True)
 
 
 if __name__ == "__main__":
