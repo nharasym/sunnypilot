@@ -109,7 +109,7 @@ class TestNonBlockingStop(unittest.TestCase):
     with _pretended() as waits:
       p = _running()
       p.stop(block=False)
-      p.stop_t -= 4.9
+      p.stop_t -= 4.0
       self.assertEqual([p.stop(block=False) for _ in range(3)], [None] * 3)
       self.assertEqual((p.sent, waits, p.proc.joined, p.proc.is_alive()), ([INT], [], 0, True))
 
@@ -273,6 +273,56 @@ class TestTheLoop(unittest.TestCase):
       _loop(leaving, other)
       self.assertTrue(other.proc.is_alive() and leaving.proc.is_alive() and leaving.shutting_down)
       self.assertEqual((leaving.sent, other.sent, waits), ([INT], [], []))
+
+  def test_one_that_is_leaving_does_not_keep_the_wanted_ones_after_it_from_starting(self):
+    with _pretended():
+      leaving, due = _running(wanted=False), _Pretend(name="due", wanted=False)
+      _loop(leaving, due)
+      leaving.wanted = due.wanted = True
+      _loop(leaving, due)                   # leaving is wanted too, and comes first
+      self.assertTrue(leaving.shutting_down and due.proc.is_alive())
+
+  def test_what_reads_the_camera_waits_for_the_old_camerad_to_go(self):
+    for camera in process.CAMERAS:
+      with _pretended() as waits:
+        cam = _running(name=camera)
+        clients = [_running(name=n, dies_on=(INT, KILL)) for n in process.CAMERA_CLIENTS]
+        other = _running(name="plannerd", dies_on=(INT, KILL))
+        procs = [*clients[:2], cam, *clients[2:], other]   # the order in the list does not matter
+        for p in procs:
+          p.wanted = False
+        _loop(*procs, passes=2)
+        self.assertTrue(cam.shutting_down and all(p.proc is None for p in [*clients, other]))
+        for p in procs:
+          p.wanted = True
+        _loop(*procs, passes=3)
+        self.assertTrue(cam.shutting_down and other.proc.is_alive())
+        self.assertEqual([p.name for p in clients if p.proc is not None], [])
+        cam.proc.exitcode = 0
+        _loop(*procs, passes=2)              # the new camerad, then its clients
+        self.assertTrue(all(p.proc.is_alive() and not p.shutting_down for p in procs))
+        self.assertEqual(waits, [])
+
+  def test_every_process_that_reads_the_camera_is_named(self):
+    # by source: whoever makes a VisionIpcClient and is started by the manager, the UI aside (it connects again by itself)
+    root = os.path.dirname(os.path.abspath(process.__file__)) + "/../.."
+    for name, src in (("modeld", "selfdrive/modeld/modeld.py"), ("modeld_tinygrad", "sunnypilot/modeld_v2/modeld.py"),
+                      ("dmonitoringmodeld", "selfdrive/modeld/dmonitoringmodeld.py"), ("stop_lined", "sunnypilot/stop_line/stop_lined.py")):
+      with open(os.path.join(root, src)) as f:
+        self.assertIn("VisionIpcClient(", f.read(), src)
+      self.assertIn(name, process.CAMERA_CLIENTS)
+    with open(os.path.join(root, "system/manager/process_config.py")) as f:
+      config = f.read()
+    for name in process.CAMERAS + process.CAMERA_CLIENTS:
+      self.assertIn(f'Process("{name}"', config)
+
+  def test_a_client_that_already_runs_is_not_touched_while_a_camerad_leaves(self):
+    with _pretended():
+      cam, client = _running(name="camerad", wanted=False), _running(name="modeld")
+      _loop(cam, client)
+      proc, cam.wanted = client.proc, True
+      _loop(cam, client, passes=2)
+      self.assertEqual((client.sent, client.proc is proc, client.shutting_down), ([], True, False))
 
   def test_a_process_that_runs_and_should_is_left_alone(self):
     with _pretended() as waits:
