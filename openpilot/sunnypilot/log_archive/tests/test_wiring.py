@@ -35,7 +35,8 @@ HOME_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "
 ROAD_VIEW = os.path.join(OP, "selfdrive", "ui", "mici", "onroad", "augmented_road_view.py")
 
 MARKER = "HL-FEAT(log-archive)"
-SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera", "LogArchiveIncludeVideo", "LogArchiveDeleteAfterUpload")   # IncludeVideo: HL-FEAT(log-archive-video)
+# IncludeVideo: HL-FEAT(log-archive-video)
+SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera", "LogArchiveIncludeVideo", "LogArchiveDeleteAfterUpload")
 BLOCKED = ("LogArchiveDestination", "LogArchivePublicKey", "LogArchiveStats", "LogArchiveState", "LogArchiveRequest")
 # plan 2.2 with DECISIONS (2026-12-12): the low-res clip is included by default
 PARAM_LINES = {

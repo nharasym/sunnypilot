@@ -165,7 +165,7 @@ class TestSending(TA._Base):
     try:
       self.mk(S0, LOGS + HD)
       a = self.arch()
-      logs, video = a.pending(False, None, True, include_video=True)
+      _, video = a.pending(False, None, True, include_video=True)
       A.transfer_chunk(a, [video], self.cfg(), TA.FakeRunner([TA._ok()]), META, batch_list=self.batch_list())
       self.assertNotIn(S0, a._done)
       self.assertEqual(kinds(a.pending(False, None, True, include_video=True)), [(S0, "logs")])
@@ -351,6 +351,12 @@ class _Daemon(TD._Base):
     self.with_key()
     self.params.d.update(params)
 
+  def done(self):
+    """the end of every test here (in its finally): the release gate runs no cleanups, so the temp dir goes and the chunk caps
+    the daemon tests' setUp changed are put back by hand"""
+    shutil.rmtree(self.tmp, ignore_errors=True)
+    A.CHUNK_SEGMENTS, A.CHUNK_BYTES = TD._CHUNK_DEFAULTS
+
 
 class TestSession(_Daemon):
   def test_logs_first_then_video_and_a_segment_goes_once_its_video_is_up(self):
@@ -372,7 +378,7 @@ class TestSession(_Daemon):
       self.assertEqual(stats["deleted_after_archive"], 2)
       self.assertEqual(self.params.d[D.STATE_KEY]["last"]["segments"], 4)        # the session's items: two logs, two videos
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_off_nothing_of_the_video_is_sent_and_delete_takes_it_as_before(self):
     try:
@@ -386,7 +392,7 @@ class TestSession(_Daemon):
       self.assertNotIn("video_segments", self.params.d[D.STATS_KEY])
       self.assertEqual(dm.mem.phase, R.Phase.DONE)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_on_without_delete_the_video_is_sent_and_everything_stays(self):
     try:
@@ -401,7 +407,7 @@ class TestSession(_Daemon):
       self.tick(dm, 30)                                                          # nothing is sent twice
       self.assertEqual(len(sent), 2)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_logs_that_finish_while_video_goes_up_are_sent_before_more_video(self):
     try:
@@ -425,7 +431,186 @@ class TestSession(_Daemon):
       self.assertEqual(sent[-1], [f"{new}/fcamera.hevc", f"{new}/ecamera.hevc"])
       self.assertEqual(len(sent), 6)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
+
+  def test_a_segment_that_finishes_while_video_goes_up_is_seen_before_the_next_video(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      self.hd_segment(TD.SEG1)
+      self.hd_segment(TD.SEG2)
+      late = "000001a7--ed20da60da--5"
+      lock = os.path.join(self.hd_segment(late), "rlog.lock")                    # still being written when the session starts
+      with open(lock, "w"):
+        pass
+
+      def the_writer_lets_go(n):
+        if n == 3:                                                               # while the first video is going up
+          os.unlink(lock)
+
+      sent, _ = self.recording_runner(the_writer_lets_go)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      # no new directory and no time passed: only a fresh look at the disk finds it, and it goes ahead of the video still queued
+      self.assertEqual([x[0] for x in sent], [f"{TD.SEG1}/rlog.zst", f"{TD.SEG2}/rlog.zst", f"{TD.SEG1}/fcamera.hevc",
+                                              f"{late}/rlog.zst", f"{TD.SEG2}/fcamera.hevc"])
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 1)     # its own video joins the next session, and is said to wait
+      self.tick(dm, 20)
+      self.assertEqual([x[0] for x in sent[5:]], [f"{late}/fcamera.hevc"])
+    finally:
+      self.done()
+
+  def test_a_log_that_was_not_marked_is_sent_again_before_the_video(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      d = self.hd_segment(TD.SEG1)
+
+      def the_qlog_grows(n):
+        if n == 1:                                                               # written to while rsync was reading it
+          t = self.clock.wall() - 100.0
+          with open(os.path.join(d, "qlog.zst"), "ab") as f:
+            f.write(b"more")
+          os.utime(os.path.join(d, "qlog.zst"), (t, t))
+
+      sent, _ = self.recording_runner(the_qlog_grows)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      self.assertEqual(sent, [[f"{TD.SEG1}/rlog.zst", f"{TD.SEG1}/qlog.zst"], [f"{TD.SEG1}/qlog.zst"],
+                              [f"{TD.SEG1}/fcamera.hevc", f"{TD.SEG1}/ecamera.hevc"]])
+      self.assertEqual(self.marks.marked, {os.path.join(d, n) for n in LOGS + HD})
+    finally:
+      self.done()
+
+  def test_logs_rsync_called_vanished_are_tried_once_more_before_the_video(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      self.hd_segment(TD.SEG1)
+      sent, _ = self.recording_runner()
+      one = self.runner.transfers[0]
+
+      def vanished(should_stop):
+        one(should_stop)
+        return T.RunResult(24, 'file has vanished: "/x/rlog.zst"\nrsync warning: some files vanished before they could be transferred (code 24)',
+                           False, 0.2)
+
+      self.runner.transfers[0] = vanished
+      dm = self.daemon()
+      self.tick(dm, 10)
+      self.assertEqual([s_[0] for s_ in sent], [f"{TD.SEG1}/rlog.zst", f"{TD.SEG1}/rlog.zst", f"{TD.SEG1}/fcamera.hevc"])
+    finally:
+      self.done()
+
+  def test_logs_that_keep_failing_do_not_hold_the_video_back_for_ever(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      d = self.hd_segment(TD.SEG1)
+
+      def the_qlog_grows_every_time(n):
+        if n <= 2:
+          t = self.clock.wall() - 100.0
+          with open(os.path.join(d, "qlog.zst"), "ab") as f:
+            f.write(b"more")
+          os.utime(os.path.join(d, "qlog.zst"), (t, t))
+
+      sent, _ = self.recording_runner(the_qlog_grows_every_time)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      # twice in this session (LOG_TRIES), then the video; the qlog goes again in the next session
+      self.assertEqual([len(x) for x in sent[:3]], [2, 1, 2])
+      self.assertEqual(sent[2], [f"{TD.SEG1}/fcamera.hevc", f"{TD.SEG1}/ecamera.hevc"])
+      self.assertEqual(D.LOG_TRIES, 2)
+      self.assertFalse(self.marks.is_marked(os.path.join(d, "qlog.zst")))
+      self.tick(dm, 20)
+      self.assertEqual(sent[3], [f"{TD.SEG1}/qlog.zst"])
+      self.assertTrue(self.marks.is_marked(os.path.join(d, "qlog.zst")))
+    finally:
+      self.done()
+
+  def test_the_switch_going_off_mid_session_stops_the_video_that_was_queued(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      for name in (TD.SEG1, TD.SEG2, "000001a7--ed20da60da--5"):
+        self.hd_segment(name)
+
+      def switched_off(n):
+        if n == 4:                                                               # while the first video is going up
+          self.params.d[D.VIDEO_KEY] = False
+
+      sent, _ = self.recording_runner(switched_off)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      self.assertEqual(len(sent), 4)                                             # three logs, the one video already under way, no more
+      self.assertEqual(dm.mem.phase, R.Phase.DONE)
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 0)     # with the switch off the video is not waiting
+      self.tick(dm, 30)
+      self.assertEqual(len(sent), 4)
+    finally:
+      self.done()
+
+  def test_the_progress_count_shrinks_with_the_video_that_was_dropped(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      for name in (TD.SEG1, TD.SEG2, "000001a7--ed20da60da--5"):
+        self.hd_segment(name)
+      late = "000001a7--ed20da60da--6"
+
+      def switched_off_and_a_segment_finished(n):
+        if n == 4:
+          self.params.d[D.VIDEO_KEY] = False
+          self.segment(late)
+
+      sent, _ = self.recording_runner(switched_off_and_a_segment_finished)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      self.assertEqual(sent[4:], [[f"{late}/rlog.zst", f"{late}/qlog.zst"]])     # the new logs still go, the two queued videos do not
+      shown = [(s_["transfer"]["n"], s_["transfer"]["total"]) for s_ in self.params.states if s_["phase"] == "transferring"]
+      self.assertEqual(shown[0], (1, 6))
+      self.assertEqual(shown[-1], (6, 5))                                        # 6 - 2 videos + 1 log, all five done
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 0)
+      bytes_total = [s_["transfer"]["bytes_total"] for s_ in self.params.states if s_["phase"] == "transferring"]
+      self.assertEqual((bytes_total[0], bytes_total[-1]), (3 * 4000 + 3 * 100_000, 4 * 4000 + 100_000))
+    finally:
+      self.done()
+
+  def test_a_switch_that_cannot_be_read_mid_session_does_not_stop_the_video(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      self.hd_segment(TD.SEG1)
+      self.hd_segment(TD.SEG2)
+      real = self.params.get_bool
+
+      def broken_after_the_first_video(n):
+        if n == 3:
+          def get_bool(key, block=False):
+            if key == D.VIDEO_KEY:
+              raise RuntimeError("params broke")
+            return real(key, block)
+          self.params.get_bool = get_bool
+
+      sent, _ = self.recording_runner(broken_after_the_first_video)
+      dm = self.daemon()
+      self.tick(dm, 10)
+      self.assertEqual(len(sent), 4)                                             # both videos went: an unreadable switch is not "off"
+    finally:
+      self.done()
+
+  def test_the_status_keeps_a_segment_whose_video_waits_while_its_logs_are_done(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      self.hd_segment(TD.SEG1)
+      self.hd_segment(TD.SEG2)
+      self.recording_runner()
+      dm = self.daemon()
+      self.tick(dm, 10)
+      pend = [s_["pending"]["segments"] for s_ in self.params.states if s_["phase"] == "transferring"]
+      # two segments wait until the first video is up (their logs done, their video not), then one, then none
+      self.assertEqual(pend[0], 2)
+      self.assertIn(1, pend)
+      self.assertEqual(pend[-1], 0)
+      self.assertEqual([p for p in pend if p == 2][-1], 2)
+      i_logs_done = next(i for i, s_ in enumerate(self.params.states) if s_["phase"] == "transferring" and s_["transfer"]["n"] == 3)
+      self.assertEqual(self.params.states[i_logs_done]["pending"]["segments"], 2)   # both logs sent, both segments still count
+    finally:
+      self.done()
 
   def test_the_state_counts_pending_in_segments(self):
     try:
@@ -438,7 +623,7 @@ class TestSession(_Daemon):
       pending = self.params.d[D.STATE_KEY]["pending"]
       self.assertEqual((pending["segments"], pending["bytes"]), (2, 2 * 4000 + 4 * 50_000))
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_a_switch_that_cannot_be_read_deletes_nothing(self):
     try:
@@ -462,7 +647,7 @@ class TestSession(_Daemon):
       self.assertEqual(self.marks.marked, {os.path.join(d, n) for n in LOGS + HD})
       self.assertTrue(dm._video)                                                 # and what is remembered is the strict value
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_the_backlog_sweep_keeps_a_segment_whose_video_has_not_gone(self):
     try:
@@ -481,7 +666,7 @@ class TestSession(_Daemon):
       self.tick(dm, 65)                                                          # the sweep lists the log root again once a minute
       self.assertFalse(os.path.exists(d))
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
 
 class TestWiring(unittest.TestCase):

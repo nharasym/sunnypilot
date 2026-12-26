@@ -37,8 +37,8 @@ STATUS_TITLE_FONT = 30
 HELP_TEXT = "1 type the destination\n2 allow your home Wi-Fi\n3 add the key, test, trust"
 QCAMERA_DESCRIPTION = "about 110 MB per driving hour; HD video has its own switch; no backfill"
 # HL-FEAT(log-archive-video)
-VIDEO_DESCRIPTION = ("after the logs, always; about 2.3 GB per driving hour for each camera; with delete after archiving on, a " +
-                     "segment stays until its video is copied; off = HD video is never copied")
+VIDEO_DESCRIPTION = ("needs HD recording on; after the logs, always; about 2.3 GB per driving hour for each camera; with delete " +
+                     "after archiving on, a segment stays until its video is copied; off = HD video is never copied")
 DELETE_DESCRIPTION = ("once copied to your server a segment is deleted from the device, previews too; HD video whose switch is off " +
                       "is never copied and is deleted too, and so is the low-res video when its switch is off; drives not yet on " +
                       "comma connect may be missing there; drive data then lives only on the server")

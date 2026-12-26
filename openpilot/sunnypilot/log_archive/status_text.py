@@ -216,9 +216,12 @@ def done_text(state) -> str:
   return f"archived {plural(_int(last, 'segments'), 'segment')}, {fmt_bytes(_int(last, 'bytes'))}"
 
 
-def stopped_text(reason, transfer=None) -> str:
-  """'stopped: car moving, 3 of 14 done; resumes when parked'"""
+def stopped_text(reason, transfer=None, cell: bool = False) -> str:
+  """'stopped: car moving, 3 of 14 done; resumes when parked'. HL-FEAT(log-archive-cell): a cellular run (cell) never resumes by
+  itself, whatever stopped it: 'stopped: car moving, 3 of 14 done; press again for the rest'"""
   phrase, resume = _STOPS.get(reason, (str(reason), None))
+  if cell:
+    resume = "press again for the rest"
   text = f"stopped: {phrase}"
   if isinstance(transfer, dict) and _int(transfer, "total"):
     text += f", {max(0, _int(transfer, 'n') - 1)} of {_int(transfer, 'total')} done"
@@ -233,7 +236,7 @@ def status_line(state) -> str:
   if phase == Phase.DONE:
     return done_text(state)
   if phase == Phase.STOPPED:
-    return stopped_text(reason, state.get("transfer"))
+    return stopped_text(reason, state.get("transfer"), state.get("cell") is True)
   if phase == Phase.ERROR:
     return failure_text(reason, detail)
   if phase == Phase.PROBING:

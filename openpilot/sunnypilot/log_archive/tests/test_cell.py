@@ -32,9 +32,9 @@ KNOWN = TD.HOST_LINE + "\n"
 
 def parked_inputs(**kw) -> R.Inputs:
   """everything a session needs, on the bench (ignition off), with one segment waiting; the network is the test's"""
-  base = dict(now=100.0, enabled=True, destination=TD.DEST, allowed=("home",), key_present=True, known_hosts=KNOWN, binaries_ok=True,
-              device_fresh=True, started=False, ignition=False, network="cell4G", ssid=None, pending_segments=1, pending_bytes=4000,
-              thermal="ok")
+  base = {"now": 100.0, "enabled": True, "destination": TD.DEST, "allowed": ("home",), "key_present": True, "known_hosts": KNOWN,
+          "binaries_ok": True, "device_fresh": True, "started": False, "ignition": False, "network": "cell4G", "ssid": None,
+          "pending_segments": 1, "pending_bytes": 4000, "thermal": "ok"}
   base.update(kw)
   return R.Inputs(**base)
 
@@ -73,7 +73,7 @@ class TestRules(unittest.TestCase):
     self.assertEqual(R.stop_reason(parked_inputs(network="none", cell_ok=True), self.running()), R.Reason.NETWORK_LOST)
 
   def test_the_other_stops_apply_to_it_as_to_any_session(self):
-    ok = dict(cell_ok=True)
+    ok = {"cell_ok": True}
     self.assertEqual(R.stop_reason(parked_inputs(thermal="overheated", **ok), self.running()), R.Reason.DEVICE_HOT)
     self.assertEqual(R.stop_reason(parked_inputs(enabled=False, **ok), self.running()), R.Reason.SWITCH_OFF)
     self.assertEqual(R.stop_reason(parked_inputs(ignition=True, **ok), self.running()), R.Reason.CAR_STARTED)
@@ -89,6 +89,17 @@ class TestRules(unittest.TestCase):
     self.assertFalse(R.on_stopped(mem, R.Reason.CHECK_FAILED, 1.0).session_cell)
     self.assertFalse(R.on_failure(mem, R.Code.UNREACHABLE, 1.0).session_cell)
     self.assertFalse(R.decide(parked_inputs(cell_ok=False), mem).mem.session_cell)
+    # ... and remembers that the one that just ended was, for the status text only, until the next session starts
+    for ended in (R.on_done(mem, 1.0), R.on_stopped(mem, R.Reason.CHECK_FAILED, 1.0), R.on_failure(mem, R.Code.UNREACHABLE, 1.0),
+                  R.decide(parked_inputs(cell_ok=False), mem).mem):
+      self.assertTrue(ended.ended_cell)
+      self.assertIs(R.build_state(ended, parked_inputs(), ts=1.0)["cell"], True)
+      waiting = R.enter(ended, R.Phase.WAITING, 9.0, R.Reason.NOT_WIFI_CELL)
+      self.assertIs(R.build_state(waiting, parked_inputs(), ts=1.0)["cell"], False)
+    wifi = R.on_done(self.running(cell=False), 1.0)
+    self.assertFalse(wifi.ended_cell)
+    armed = R.on_probe(R.on_done(mem, 1.0), R.Code.OK, 20.0)
+    self.assertFalse(R.decide(parked_inputs(now=30.0, network="wifi", ssid="home"), armed).mem.ended_cell)
 
   def test_what_a_press_is_answered_with_in_order(self):
     B = R.cell_request_blocker
@@ -101,8 +112,9 @@ class TestRules(unittest.TestCase):
     driving = dataclasses.replace(good, started=True, ignition=True, car_fresh=True, car_valid=True, gear_park=False, standstill=False)
     self.assertEqual(B(driving, True), (R.Reason.DRIVING, None))
     self.assertEqual(B(dataclasses.replace(driving, standstill=True), True), (R.Reason.NOT_IN_PARK, None))
+    self.assertEqual(B(dataclasses.replace(good, device_fresh=False, thermal=None), True), (R.Reason.STARTING, None))   # too early, not "hot"
     self.assertEqual(B(dataclasses.replace(good, network="wifi", ssid="home"), True), (R.Reason.ON_WIFI, None))
-    self.assertEqual(B(dataclasses.replace(good, network="wifi", ssid="cafe"), True), (R.Reason.ON_WIFI, None))
+    self.assertEqual(B(dataclasses.replace(good, network="wifi", ssid="cafe"), True), (R.Reason.WIFI_NOT_CHOSEN, None))
     self.assertEqual(B(dataclasses.replace(good, network="ethernet"), True), (R.Reason.NOT_WIFI_WIRED, None))
     self.assertEqual(B(dataclasses.replace(good, network=None), True), (R.Reason.NOT_WIFI, None))
     self.assertEqual(B(good, False), (R.Reason.TUNNEL_DOWN, None))
@@ -161,6 +173,12 @@ class _Cell(TD._Base):
     self.tick(dm, 1)                       # the watcher has been running: it knows the car's state when a press arrives
     return dm
 
+  def done(self):
+    """the end of every test here (in its finally): the release gate runs no cleanups, so the temp dir goes and the chunk caps
+    the daemon tests' setUp changed are put back by hand"""
+    shutil.rmtree(self.tmp, ignore_errors=True)
+    A.CHUNK_SEGMENTS, A.CHUNK_BYTES = TD._CHUNK_DEFAULTS
+
   def on_cell(self, tunnel=True):
     self.env.net = ("cell4G", None)
     self.tunnel(tunnel)
@@ -197,7 +215,7 @@ class TestPress(_Cell):
       self.assertEqual((dm.mem.phase, dm.mem.reason), (R.Phase.WAITING, R.Reason.NOT_WIFI_CELL))
       self.assertEqual(self.sources, [])                                         # the tunnel's address was not even asked for
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_a_press_runs_one_session_tied_to_the_tunnel(self):
     try:
@@ -216,9 +234,12 @@ class TestPress(_Cell):
       self.assertEqual(dm.mem.phase, R.Phase.DONE)
       cells = [s["cell"] for s in self.params.states if s["phase"] == "transferring"]
       self.assertTrue(cells and all(cells))
-      self.assertIs(self.params.d[D.STATE_KEY]["cell"], False)                   # done: no longer a cellular run
+      self.assertEqual((self.params.d[D.STATE_KEY]["phase"], self.params.d[D.STATE_KEY]["cell"]), ("done", True))   # what just ended
+      self.tunnel(True)
+      self.tick(dm, 10)
+      self.assertIs(self.params.d[D.STATE_KEY]["cell"], False)                   # waiting again: nothing cellular about it
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_one_press_is_one_session(self):
     try:
@@ -237,7 +258,7 @@ class TestPress(_Cell):
       self.press(dm, 2)
       self.assertEqual(self.runner.calls, ["probe", "transfer", "probe"] * 2)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_what_a_press_is_answered_with_when_it_cannot_run(self):
     cases = [
@@ -250,6 +271,7 @@ class TestPress(_Cell):
       ("driving", lambda: (self.on_cell(), self.sm.park(), self.sm.drive())[0], "driving"),
       ("the device is hot", lambda: (self.on_cell(), setattr(self.sm, "thermal", "overheated"))[0], "device hot"),
     ]
+    self.done()                                                                  # the dir of the runner's own setUp: each case makes its own
     for what, arrange, answer in cases:
       try:
         self.setUp()
@@ -266,7 +288,7 @@ class TestPress(_Cell):
         if what != "on a chosen Wi-Fi":
           self.assertEqual(self.runner.calls, [], what)                          # and nothing ran
       finally:
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.done()
 
   def test_with_nothing_to_send(self):
     try:
@@ -276,7 +298,7 @@ class TestPress(_Cell):
       req = self.press(dm)
       self.assertEqual((req["ok"], req["text"]), (False, "nothing to archive"))
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_a_press_while_a_session_runs_is_told_so(self):
     try:
@@ -297,7 +319,7 @@ class TestPress(_Cell):
       self.assertEqual([(r["name"], r["ok"], r["text"]) for r in seen], [("sync_cell", True, "archiving now")])
       self.assertIsNone(dm._cell_until)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_a_press_is_good_for_two_minutes_only(self):
     try:
@@ -320,7 +342,90 @@ class TestPress(_Cell):
       self.assertEqual(len(self.runner.calls), probes)
       self.assertEqual(dm.mem.reason, R.Reason.NOT_WIFI_CELL)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
+
+  def test_a_press_before_the_cars_state_was_ever_read_is_told_to_wait(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      dm = TD._Base.daemon(self)                                                 # the very first tick of the watcher
+      req = self.press(dm)
+      self.assertEqual((req["ok"], req["text"]), (False, "starting"))
+    finally:
+      self.done()
+
+  def test_on_a_wifi_that_is_not_chosen_it_says_that(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.env.current = "cafe"
+      dm = self.daemon()
+      req = self.press(dm)
+      self.assertEqual((req["ok"], req["text"]), (False, "not on a chosen Wi-Fi"))
+    finally:
+      self.done()
+
+  def test_a_press_ends_when_what_it_needs_no_longer_holds(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      self.sm.park()
+      dm = self.daemon()
+      self.tick(dm, 4)
+      self.sm.drive()                                                            # the shift to Drive lands in the same second as the press
+      req = self.press(dm)
+      self.assertTrue(req["ok"])                                                 # answered from the second before
+      self.assertIsNone(dm._cell_until)                                          # ... and ended by the same tick's rules pass
+      self.assertEqual(self.runner.calls, [])
+      self.sm.park()                                                             # parked again a moment later, well inside two minutes
+      for _ in range(3):
+        self.tunnel(True)
+        self.tick(dm, 10)
+      self.assertEqual(self.runner.calls, [])                                    # nothing runs without a new press
+    finally:
+      self.done()
+
+  def test_a_refused_press_also_ends_an_older_one(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      self.runner.probe_result = T.RunResult(255, f"ssh: connect to host {TD.HOST} port 22: Connection timed out", False, 5.0)
+      dm = self.daemon()
+      self.assertTrue(self.press(dm)["ok"])                                      # in force, the server not answering
+      self.assertIsNotNone(dm._cell_until)
+      self.sm.thermal = "overheated"
+      self.tick(dm, 1)
+      self.assertFalse(self.press(dm)["ok"])                                     # a second press, refused
+      self.assertIsNone(dm._cell_until)
+      self.sm.thermal = "ok"
+      self.runner.probe_result = TD._ok()
+      probes = len(self.runner.calls)
+      for _ in range(3):
+        self.tunnel(True)
+        self.tick(dm, 10)
+      self.assertEqual(len(self.runner.calls), probes)
+    finally:
+      self.done()
+
+  def test_a_press_does_not_open_the_test_button_on_cellular(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      self.runner.probe_result = T.RunResult(255, "Permission denied (publickey).", False, 1.0)   # the press is in force, no session starts
+      dm = self.daemon()
+      self.assertTrue(self.press(dm)["ok"])
+      self.assertIsNotNone(dm._cell_until)
+      calls, keyscans = len(self.runner.calls), self.env.keyscans
+      self.params.d[D.REQUEST_KEY] = R.REQUEST_TEST
+      self.tick(dm, 1)
+      self.assertEqual((dm.request["name"], dm.request["ok"], dm.request["text"]), ("test", False, "not on Wi-Fi (cellular)"))
+      self.assertEqual((len(self.runner.calls), self.env.keyscans), (calls, keyscans))
+    finally:
+      self.done()
 
   def test_the_test_button_still_refuses_on_cellular(self):
     try:
@@ -332,7 +437,7 @@ class TestPress(_Cell):
       self.assertEqual((dm.request["ok"], dm.request["text"]), (False, "not on Wi-Fi (cellular)"))
       self.assertEqual(self.runner.calls, [])
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
 
 class TestRun(_Cell):
@@ -361,7 +466,58 @@ class TestRun(_Cell):
         self.tick(dm, 10)
       self.assertEqual(self.runner.calls, ["probe", "transfer"])
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
+
+  def test_a_first_check_that_takes_seconds_is_not_stopped_while_the_tunnel_is_up(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      answers = []
+      dm = self.daemon()
+      real_run = self.runner.run
+
+      def run(argv, should_stop=lambda: False, on_line=None):
+        if "--ignore-times" in argv and not answers:
+          for _ in range(3):                                                     # the check takes three seconds, as on a real link
+            self.clock.t += 1.0
+            self.tunnel(True)
+            answers.append(should_stop())
+        return real_run(argv, should_stop, on_line)
+
+      self.runner.run = run
+      self.press(dm)
+      self.assertEqual(answers, [False, False, False])
+      self.assertEqual(self.runner.calls, ["probe", "transfer", "probe"])
+      self.assertEqual(self.bound_to(), ["wg0", "wg0", "wg0"])
+    finally:
+      self.done()
+
+  def test_a_stopped_cellular_run_does_not_say_it_resumes(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.segment(TD.SEG2)
+      self.on_cell()
+      self.sm.park()
+
+      def drive_off(should_stop):
+        self.sm.drive()
+        self.clock.t += 1.0
+        should_stop()
+        return T.RunResult(-15, "", True, 1.0)
+
+      self.runner.transfers = [drive_off]
+      dm = self.daemon()
+      self.tick(dm, 4)
+      self.press(dm)
+      state = self.params.d[D.STATE_KEY]
+      self.assertEqual((state["phase"], state["reason"], state["cell"]), ("stopped", R.Reason.CAR_MOVING, True))
+      self.assertEqual(ST.status_line(state), "stopped: car moving, 0 of 2 done; press again for the rest")
+      self.assertEqual(ST.stopped_text(R.Reason.CAR_MOVING, state["transfer"]), "stopped: car moving, 0 of 2 done; resumes when parked")
+      self.assertEqual(ST.stopped_text(R.Reason.TUNNEL_DOWN, None, True), "stopped: home tunnel down; press again for the rest")
+    finally:
+      self.done()
 
   def test_the_tunnel_going_down_during_the_first_check_stops_that_too(self):
     try:
@@ -386,7 +542,7 @@ class TestRun(_Cell):
       self.assertEqual(answers, [True])
       self.assertNotIn("transfer", self.runner.calls)
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def test_driving_off_stops_it_like_any_session(self):
     try:
@@ -407,7 +563,7 @@ class TestRun(_Cell):
       self.press(dm, 2)
       self.assertEqual((dm.mem.phase, dm.mem.reason), (R.Phase.STOPPED, R.Reason.CAR_MOVING))
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
   def hd_segment(self, name):
     d = self.segment(name)
@@ -442,14 +598,33 @@ class TestRun(_Cell):
       self.assertEqual(sent, [[f"{TD.SEG1}/rlog.zst", f"{TD.SEG1}/qlog.zst"]])
       self.assertEqual(dm.mem.phase, R.Phase.DONE)
       self.assertTrue(os.path.isdir(d))                                          # kept: its video has not gone anywhere yet
-      self.assertEqual(self.params.d[D.STATE_KEY]["last"]["segments"], 1)
+      state = self.params.d[D.STATE_KEY]
+      self.assertEqual(state["last"]["segments"], 1)
+      # the video still waits, and is said to
+      self.assertEqual((state["phase"], state["pending"]["segments"], state["pending"]["bytes"]), ("done", 1, 100_000))
       self.env.net = ("wifi", "wlan0")                                           # home: the video goes by itself
       self.tick(dm, 20)
       self.assertEqual(sent[1:], [[f"{TD.SEG1}/fcamera.hevc", f"{TD.SEG1}/ecamera.hevc"]])
       self.assertEqual(self.bound_to()[-1], "wlan0")
       self.assertFalse(os.path.exists(d))
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
+
+  def test_a_session_that_began_on_cellular_never_takes_video_whatever_the_network_flag_says(self):
+    try:
+      self.ready(**{D.VIDEO_KEY: True})
+      dm = self.daemon()
+      log = A.Batch(name=TD.SEG1, route="r", seg=1, files=(), sizes=(("rlog.zst", 10),), dir_mtime=0.0)
+      video = dataclasses.replace(log, sizes=(("fcamera.hevc", 10),), kind=A.KIND_VIDEO)
+      dm._pending = [log, video]
+      self.assertEqual(dm._sendable(), [log, video])                             # Wi-Fi: everything
+      dm._net["cell_ok"] = True
+      self.assertEqual(dm._sendable(), [log])
+      dm._net["cell_ok"] = False                                                 # the flag flickers (the tunnel, a missed read) ...
+      dm.mem = dataclasses.replace(dm.mem, session_cell=True)                    # ... inside a session that began on cellular
+      self.assertEqual(dm._sendable(), [log])
+    finally:
+      self.done()
 
   def test_with_only_hd_video_waiting_a_press_says_so_and_runs_nothing(self):
     try:
@@ -464,7 +639,7 @@ class TestRun(_Cell):
       self.tick(dm, 12)
       self.assertEqual(self.runner.calls, [])
     finally:
-      shutil.rmtree(self.tmp, ignore_errors=True)
+      self.done()
 
 
 class TestWiring(unittest.TestCase):
