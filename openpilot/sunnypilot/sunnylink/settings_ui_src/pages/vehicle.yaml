@@ -237,6 +237,18 @@ sections:
     - type: param
       key: ToyotaStopSignStop
       equals: true
+  - key: StopLineLog
+    # HL-FEAT(stop-line): starts and stops the finder program (process_config), also while driving; nothing reads its output
+    widget: toggle
+    title: Stop Line Finder (Log Only)
+    description: While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the painted
+      stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it and
+      nothing shows on screen. It is there to measure how well the line can be found before anything uses it. A change
+      applies within a few seconds, also while driving. Default off.
+    enablement:
+    - type: capability
+      field: toyota_tss2
+      equals: true
   - key: ToyotaStandstillBrakeHold
     # HL-FEAT(brake-hold): latched at car start in every layer (car controller, carstate, selfdrived, panda), so it is
     # only editable with the car off

@@ -171,6 +171,8 @@ class SelfdriveD:
     self.ignored_processes.add('home_tunneld')
     # HL-FEAT(road-weather): the same for the road weather lookup: logged only
     self.ignored_processes.add('road_weatherd')
+    # HL-FEAT(stop-line): the same for the stop line finder: logged only
+    self.ignored_processes.add('stop_lined')
     self.road_weather_notice = road_weather_notice.Latch()
 
     # Determine startup event

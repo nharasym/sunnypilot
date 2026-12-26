@@ -858,7 +858,46 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
 struct CustomReserved17 @0xa30662f84033036c {
 }
 
-struct CustomReserved18 @0xc86a3d38d13eb3ef {
+# HL-FEAT(stop-line): what the stop line finder saw in one forward-camera frame (openpilot/sunnypilot/stop_line/), with the
+# StopLineLog switch on. Logged only: nothing reads it. One message for every frame it looked at (at most 20 a second) while
+# the car's camera reports a stop sign or openpilot's plan shows a stop, and one a second otherwise. Distances are metres
+# ahead of the comma's camera along a flat road, at that frame's time. No position and no picture are in here.
+struct StopLineSP @0xc86a3d38d13eb3ef {
+  version @0 :UInt16;         # finder.VERSION: the rules and numbers behind this reading
+  state @1 :State;
+  trigger @2 :UInt8;          # why it is looking: 1 = the car's camera reports a stop sign, 2 = openpilot's plan shows a stop, 3 = both
+  frameId @3 :UInt32;         # the camera frame that was read (the number in narrowRoadCameraState and modelV2)
+  timestampEof @4 :UInt64;    # that frame's end-of-frame time, ns since boot
+  frameLag @5 :Int8;          # that frame's number minus the frame of the motion estimate used for the pitch (0 = the same frame)
+  pitch @6 :Float32;          # rad, the camera pitch used: the calibration plus this frame's nose dive
+  pitchSource @7 :PitchSource;
+  height @8 :Float32;         # m, the camera height used
+  bands @9 :List(Band);       # bright bands across the car's path, nearest first, at most 8
+  execTimeMs @10 :Float32;    # time spent on this frame
+  skipped @11 :UInt16;        # camera frames passed over since the last frame that was read, to stay inside the time budget
+  faults @12 :UInt32;         # passes that ended in an error since the program started
+
+  struct Band {
+    distance @0 :Float32;     # m ahead of the camera
+    contrast @1 :Float32;     # grey levels (0..255) above the road just before and after it
+    score @2 :Float32;        # the contrast over the noise estimate; the study counted 3 or more as found
+    depth @3 :Float32;        # m of road in one step of the search at this distance: the reading cannot be finer than this
+  }
+
+  enum State {
+    idle @0;                  # neither reason to look
+    looking @1;               # a frame was read; bands holds what was found, which may be nothing
+    standing @2;              # a reason to look, but the car is not moving
+    noCalibration @3;         # the camera calibration is not ready or not a number
+    noCamera @4;              # the camera type is not known or its picture stream is not there
+    noFrame @5;               # no camera frame arrived in time
+  }
+
+  enum PitchSource {
+    calibration @0;
+    motion @1;                # the driving model's motion estimate for the frame
+    braking @2;               # the car's deceleration times the measured nose dive
+  }
 }
 
 # HL-FEAT(road-weather): the road weather lookup (openpilot/sunnypilot/road_weather/), 1 Hz while driving with the

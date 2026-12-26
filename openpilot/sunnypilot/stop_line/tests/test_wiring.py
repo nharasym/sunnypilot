@@ -1,0 +1,191 @@
+"""HL-FEAT(stop-line): source contracts of the wiring. The config and UI files are read as text; no Params, no raylib."""
+import ast
+import json
+import os
+import re
+import unittest
+
+from openpilot.cereal import custom, log
+from openpilot.cereal.services import SERVICE_LIST
+from openpilot.sunnypilot.stop_line import stop_lined as D
+
+OP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+PKG = os.path.join(OP, "sunnypilot", "stop_line")
+PARAMS_KEYS = os.path.join(OP, "common", "params_keys.h")
+PROCESS_CONFIG = os.path.join(OP, "system", "manager", "process_config.py")
+SELFDRIVED = os.path.join(OP, "selfdrive", "selfdrived", "selfdrived.py")
+PLANNERD = os.path.join(OP, "selfdrive", "controls", "plannerd.py")
+SERVICES = os.path.join(OP, "cereal", "services.py")
+LOG_CAPNP = os.path.join(OP, "cereal", "log.capnp")
+CUSTOM_CAPNP = os.path.join(OP, "cereal", "custom.capnp")
+VEHICLE_YAML = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui_src", "pages", "vehicle.yaml")
+SETTINGS_JSON = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui.json")
+SETTINGS_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "settings.py")
+MARKER = "HL-FEAT(stop-line)"
+
+
+def read(path):
+  with open(path, errors="replace") as f:      # one generated file in the tree is not text
+    return f.read()
+
+
+def function_source(path, name):
+  src = read(path)
+  for node in ast.walk(ast.parse(src)):
+    if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name == name:
+      return ast.get_source_segment(src, node)
+  raise AssertionError(f"{name} not found in {path}")
+
+
+def top_imports(path):
+  tree = ast.parse(read(path))
+  names = [a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names]
+  return sorted(names + [n.module for n in tree.body if isinstance(n, ast.ImportFrom)])
+
+
+def python_files_mentioning(word):
+  hits = []
+  for folder, dirs, names in os.walk(OP):
+    dirs[:] = [d for d in dirs if d not in ("tests", "__pycache__", ".git")]
+    for n in names:
+      if n.endswith(".py") and word in read(os.path.join(folder, n)):
+        hits.append(os.path.relpath(os.path.join(folder, n), OP))
+  return sorted(hits)
+
+
+class TestNeverInTheWayOfDriving(unittest.TestCase):
+  def test_a_finder_that_is_not_running_is_no_reason_to_refuse_to_drive(self):
+    self.assertEqual(read(SELFDRIVED).count("self.ignored_processes.add('stop_lined')"), 1)
+
+  def test_nothing_reads_its_message(self):
+    # the program itself (it sends it) and the service table: no planner, no selfdrived, no screen
+    self.assertEqual(python_files_mentioning("stopLineSP"), ["cereal/services.py", "sunnypilot/stop_line/stop_lined.py"])
+    self.assertEqual(python_files_mentioning("stop_line.stop_lined"), ["system/manager/process_config.py"])
+    self.assertNotIn("stopLine", read(PLANNERD))
+    self.assertNotIn("stopLine", read(SELFDRIVED))
+    self.assertEqual(read(SELFDRIVED).count("stop_line"), 1)        # the ignore line's name only
+
+  def test_nothing_else_imports_the_finder(self):
+    self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/stop_lined.py"])
+    self.assertEqual(python_files_mentioning("stop_line.finder"), [])
+
+  def test_the_manager_imports_the_program_before_it_forks_so_its_top_is_light(self):
+    self.assertEqual(top_imports(os.path.join(PKG, "stop_lined.py")), ["dataclasses", "time"])
+
+  def test_it_runs_at_normal_priority_niced_on_the_small_cores(self):
+    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
+    self.assertIn("os.nice(NICE)", body)
+    self.assertIn("os.sched_setaffinity(0, CORES)", body)
+    self.assertNotIn("config_realtime_process", read(os.path.join(PKG, "stop_lined.py")))
+    self.assertEqual((D.NICE, D.CORES), (10, (0, 1, 2, 3)))
+
+  def test_it_only_listens_and_sends_its_own_message(self):
+    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
+    self.assertEqual(body.count("messaging.PubMaster([SERVICE])"), 1)
+    self.assertEqual(body.count("PubMaster"), 1)
+    self.assertEqual(body.count("pm.send(SERVICE, msg)"), 1)
+    src = read(os.path.join(PKG, "stop_lined.py")) + read(os.path.join(PKG, "finder.py"))
+    for word in ("Params(", ".put(", "put_bool", "sendcan", "open(", "subprocess", "socket", "requests"):
+      self.assertNotIn(word, src, word)
+
+  def test_the_camera_client_is_made_once_and_takes_only_the_newest_frame(self):
+    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
+    self.assertEqual(body.count('VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD, True)'), 1)
+    self.assertIn("if client is None:", body)
+    self.assertIn("client.recv(FRAME_WAIT_MS)", body)
+
+  def test_it_uses_the_stop_sign_features_own_test_for_a_planned_stop(self):
+    body = function_source(os.path.join(PKG, "stop_lined.py"), "run")
+    self.assertIn("from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import sign_planned_stop", body)
+    self.assertIn("read_inputs(sm, time.monotonic(), camera_for, sign_planned_stop)", body)
+
+
+class TestTheSwitch(unittest.TestCase):
+  def test_it_exists_and_ships_off(self):
+    self.assertEqual(read(PARAMS_KEYS).count('    {"StopLineLog", {PERSISTENT | BACKUP, BOOL, "0"}},\n'), 1)
+    self.assertEqual(read(PARAMS_KEYS).count("StopLineLog"), 1)
+    self.assertEqual(D.ENABLED_KEY, "StopLineLog")
+
+  def test_the_program_runs_only_while_driving_with_the_switch_on(self):
+    cond = function_source(PROCESS_CONFIG, "stop_line")
+    self.assertIn('  return started and params.get_bool("StopLineLog")', cond)
+    line = '  PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)\n'
+    self.assertEqual(read(PROCESS_CONFIG).count(line), 1)
+    self.assertEqual(read(PROCESS_CONFIG).count("stop_lined"), 2)
+
+  def test_nothing_else_reads_the_switch(self):
+    self.assertEqual(python_files_mentioning("StopLineLog"), ["sunnypilot/stop_line/stop_lined.py", "system/manager/process_config.py"])
+
+  def test_it_is_a_row_on_the_vehicle_page(self):
+    src = read(VEHICLE_YAML)
+    self.assertEqual(src.count("  - key: StopLineLog\n"), 1)
+    row = src.split("  - key: StopLineLog\n", 1)[1].split("\n  - key: ", 1)[0]
+    self.assertIn("    widget: toggle\n", row)
+    self.assertIn("    title: Stop Line Finder (Log Only)\n", row)
+    self.assertIn("Nothing in the car acts on it", row)
+    self.assertIn("Default off.", row)
+    self.assertTrue(row.endswith("    enablement:\n    - type: capability\n      field: toyota_tss2\n      equals: true"), row[-120:])
+    self.assertNotIn("needs_onroad_cycle", row)                      # it starts and stops while driving
+    self.assertLess(src.index("  - key: ToyotaStopSignStopTurn\n"), src.index("  - key: StopLineLog\n"))
+    self.assertLess(src.index("  - key: StopLineLog\n"), src.index("  - key: ToyotaStandstillBrakeHold\n"))
+
+  def test_the_compiled_settings_file_has_the_same_row(self):
+    def items(node):
+      if isinstance(node, dict):
+        if node.get("key") == "StopLineLog":
+          yield node
+        for v in node.values():
+          yield from items(v)
+      elif isinstance(node, list):
+        for v in node:
+          yield from items(v)
+    found = list(items(json.loads(read(SETTINGS_JSON))))
+    self.assertEqual(len(found), 1)
+    self.assertEqual((found[0]["widget"], found[0]["title"]), ("toggle", "Stop Line Finder (Log Only)"))
+    self.assertEqual(found[0]["enablement"], [{"type": "capability", "field": "toyota_tss2", "equals": True}])
+    self.assertTrue(found[0]["description"].endswith("Default off."))
+
+  def test_it_is_not_on_the_devices_own_settings_screen(self):
+    self.assertNotIn("StopLine", read(SETTINGS_PY))
+
+
+class TestTheMessage(unittest.TestCase):
+  def test_it_is_logged_and_not_in_the_small_log(self):
+    self.assertEqual(read(SERVICES).count('  "stopLineSP": (True, 20.),'), 1)
+    service = SERVICE_LIST["stopLineSP"]
+    self.assertEqual((service.should_log, service.frequency, service.decimation), (True, 20.0, None))
+
+  def test_it_took_the_highest_free_reserved_slot_in_place(self):
+    self.assertEqual(read(LOG_CAPNP).count("    stopLineSP @144 :Custom.StopLineSP;"), 1)
+    self.assertNotIn("customReserved18", read(LOG_CAPNP))
+    src = read(CUSTOM_CAPNP)
+    self.assertEqual(src.count("struct StopLineSP @0xc86a3d38d13eb3ef {"), 1)
+    self.assertNotIn("CustomReserved18", src)
+    self.assertIn("struct CustomReserved17 @0xa30662f84033036c {\n}", src)        # the lower ones are still free for upstream
+    self.assertEqual(custom.StopLineSP.schema.node.id, 0xc86a3d38d13eb3ef)
+    fields = log.Event.schema.fields
+    self.assertEqual(fields["stopLineSP"].proto.discriminantValue, fields["customReserved17"].proto.discriminantValue + 1)
+    self.assertEqual(fields["stopLineSP"].proto.discriminantValue, fields["roadWeatherSP"].proto.discriminantValue - 1)
+
+  def test_it_holds_no_position_and_no_picture(self):
+    struct = read(CUSTOM_CAPNP).split("struct StopLineSP @0xc86a3d38d13eb3ef {", 1)[1].split("\n}\n", 1)[0]
+    top = re.findall(r"^  (\w+) @(\d+) :", struct, re.M)
+    self.assertEqual(top, [("version", "0"), ("state", "1"), ("trigger", "2"), ("frameId", "3"), ("timestampEof", "4"), ("frameLag", "5"),
+                           ("pitch", "6"), ("pitchSource", "7"), ("height", "8"), ("bands", "9"), ("execTimeMs", "10"),
+                           ("skipped", "11"), ("faults", "12")])
+    band = re.findall(r"^    (\w+) @(\d+) :", struct.split("struct Band {", 1)[1].split("}", 1)[0], re.M)
+    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("depth", "3")])
+    for word in ("lat", "lon", "Data", "Text", "road"):
+      self.assertFalse(any(word in name for name, _ in top + band), word)
+
+
+class TestTheTouchedFilesAreMarked(unittest.TestCase):
+  def test_every_change_outside_its_own_folder_carries_the_marker(self):
+    for path in (PARAMS_KEYS, PROCESS_CONFIG, SELFDRIVED, SERVICES, LOG_CAPNP, CUSTOM_CAPNP, VEHICLE_YAML):
+      self.assertIn(MARKER, read(path), path)
+    for name in ("finder.py", "stop_lined.py"):
+      self.assertTrue(read(os.path.join(PKG, name)).startswith('"""' + MARKER), name)
+
+
+if __name__ == "__main__":
+  unittest.main()

@@ -2672,7 +2672,7 @@ struct Event {
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;
     customReserved17 @143 :Custom.CustomReserved17;
-    customReserved18 @144 :Custom.CustomReserved18;
+    stopLineSP @144 :Custom.StopLineSP;  # HL-FEAT(stop-line): the highest free reserved slot, so upstream filling the lower ones does not collide
     roadWeatherSP @145 :Custom.RoadWeatherSP;  # HL-FEAT(road-weather): the last reserved slot, so an upstream message filling the next free one does not collide
 
     # *********** legacy + deprecated ***********
