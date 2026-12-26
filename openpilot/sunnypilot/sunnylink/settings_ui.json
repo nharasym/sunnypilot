@@ -1861,7 +1861,20 @@
               "key": "LogArchiveIncludeQcamera",
               "widget": "toggle",
               "title": "Archive: Include Low-Res Dashcam Video",
-              "description": "Also copy the low-resolution dashcam video (about 110 MB per driving hour) for segments archived from now on. HD video is never copied. Default on.",
+              "description": "Also copy the low-resolution dashcam video (about 110 MB per driving hour) for segments archived from now on. HD video has its own switch below. Default on.",
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "LogArchiveEnabled",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "LogArchiveIncludeVideo",
+              "widget": "toggle",
+              "title": "Archive: Include HD Video",
+              "description": "Also copy the HD camera video the device records (about 2.3 GB per driving hour for each camera; the forward and the wide camera are recorded together). Logs always go first, the oldest first, then the video; logs of segments that finish meanwhile go before more video. With Delete From Device After Archiving on, a segment is deleted only once its video is on the server too. Off, HD video is never copied and is deleted with its segment. There is nothing to copy unless the device records HD video. Each segment's video counts as one more item in the progress count. Default off.",
               "enablement": [
                 {
                   "type": "param",
@@ -1874,7 +1887,7 @@
               "key": "LogArchiveDeleteAfterUpload",
               "widget": "toggle",
               "title": "Delete From Device After Archiving",
-              "description": "Once a drive segment has been copied to the server it is deleted from the device, including its small preview files, so drives not yet sent to comma connect may be missing there. The whole segment goes, also what was never copied, such as HD video and, when its switch is off, the low-res video. Segments copied earlier are deleted too, while parked, but only those copied to the server that is set now. Drive data then lives only on the server. Default off.",
+              "description": "Once a drive segment has been copied to the server it is deleted from the device, including its small preview files, so drives not yet sent to comma connect may be missing there. The whole segment goes, also what was never copied, such as HD video and low-res video when their switches are off. With Include HD Video on, a segment waits until its video is copied. Segments copied earlier are deleted too, while parked, but only those copied to the server that is set now. Drive data then lives only on the server. Default off.",
               "enablement": [
                 {
                   "type": "param",

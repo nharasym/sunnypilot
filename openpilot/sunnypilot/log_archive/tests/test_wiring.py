@@ -35,7 +35,7 @@ HOME_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "
 ROAD_VIEW = os.path.join(OP, "selfdrive", "ui", "mici", "onroad", "augmented_road_view.py")
 
 MARKER = "HL-FEAT(log-archive)"
-SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera", "LogArchiveDeleteAfterUpload")
+SWITCHES = ("LogArchiveEnabled", "LogArchiveIncludeQcamera", "LogArchiveIncludeVideo", "LogArchiveDeleteAfterUpload")   # IncludeVideo: HL-FEAT(log-archive-video)
 BLOCKED = ("LogArchiveDestination", "LogArchivePublicKey", "LogArchiveStats", "LogArchiveState", "LogArchiveRequest")
 # plan 2.2 with DECISIONS (2026-12-12): the low-res clip is included by default
 PARAM_LINES = {
@@ -314,7 +314,7 @@ class TestDeleteSwitch(unittest.TestCase):
 
   def test_yaml_row(self):
     items = _yaml_items(_yaml_section(_read(DEVICE_YAML), "log_archive"))
-    self.assertEqual(list(items).index(self.KEY), 2)                            # after the two older switches, before the info rows
+    self.assertEqual(list(items).index(self.KEY), 3)                            # after the two video switches, before the info rows
     row = items[self.KEY]
     self.assertIn("    widget: toggle\n", row)
     self.assertIn(f"    title: {self.TITLE}\n", row)
@@ -339,7 +339,7 @@ class TestDeleteSwitch(unittest.TestCase):
     init = _src(_method(_class(_tree(PAGE), "LogArchivePage"), "__init__"))
     self.assertIn("self._delete_toggle = BigParamControl('delete after archiving', 'LogArchiveDeleteAfterUpload', description=DELETE_DESCRIPTION)",
                   init)
-    self.assertIn("self._qcamera_toggle, self._delete_toggle, self._destination_btn,", init)
+    self.assertIn("self._qcamera_toggle, self._video_toggle, self._delete_toggle, self._destination_btn,", init)
     self.assertIn("self._delete_toggle.refresh()", _src(_method(_class(_tree(PAGE), "LogArchivePage"), "show_event")))
     text = re.search(r'DELETE_DESCRIPTION = \(([^)]*)\)', _read(PAGE)).group(1)
     for phrase in ("deleted from the device", "previews", "comma connect", "only on the server"):
@@ -353,7 +353,7 @@ class TestDeleteSwitch(unittest.TestCase):
     for phrase in ("never copied", "HD video", "low-res video"):
       self.assertIn(phrase, yaml_text)
     page = " ".join(re.search(r'DELETE_DESCRIPTION = \((.*?)\)\n', _read(PAGE), re.S).group(1).replace('"', "").replace("+", "").split())
-    for phrase in ("HD video is never copied and is deleted too", "and so is the low-res video when its switch is off"):
+    for phrase in ("HD video whose switch is off is never copied and is deleted too", "and so is the low-res video when its switch is off"):
       self.assertIn(phrase, page)
 
   def test_main_takes_the_single_instance_lock_before_the_daemon(self):

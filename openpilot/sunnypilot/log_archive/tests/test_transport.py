@@ -32,11 +32,11 @@ CHECKLIST_SSH = " ".join([
   "-o KbdInteractiveAuthentication=no -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2",
 ])
 CHECKLIST_TRANSFER = " ".join([
-  "rsync -rt --sparse -z --skip-compress=zst/ts --partial --partial-dir=.rsync-partial --timeout=30",
+  "rsync -rt --sparse -z --skip-compress=zst/ts/hevc --partial --partial-dir=.rsync-partial --timeout=30",
   "-v --files-from=/tmp/archtest_batch.txt -e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/ 'comma-archive@<SERVER_IP>:/'",
 ])
 CHECKLIST_PROBE = " ".join([
-  "rsync -rt --sparse -z --skip-compress=zst/ts --partial --partial-dir=.rsync-partial --timeout=30 --ignore-times",
+  "rsync -rt --sparse -z --skip-compress=zst/ts/hevc --partial --partial-dir=.rsync-partial --timeout=30 --ignore-times",
   "-e", shlex.quote(CHECKLIST_SSH), "/tmp/archroot/hihy/log_archive/archive_index.jsonl 'comma-archive@<SERVER_IP>:/'",
 ])
 CHECKLIST_OVERRIDES = {"key": "/tmp/archtest", "known_hosts": "/tmp/archtest_kh", "root": "/tmp/archroot/", "batch": "/tmp/archtest_batch.txt",
@@ -76,7 +76,7 @@ class FakeRunner:
 class TestArgv(unittest.TestCase):
   def test_transfer_argv_exact(self):
     argv = T.transfer_argv(_cfg(), "/dev/shm/hihy_log_archive/batch.txt")
-    self.assertEqual(argv[:10], ["rsync", "-rt", "--sparse", "-z", "--skip-compress=zst/ts", "--partial", "--partial-dir=.rsync-partial",
+    self.assertEqual(argv[:10], ["rsync", "-rt", "--sparse", "-z", "--skip-compress=zst/ts/hevc", "--partial", "--partial-dir=.rsync-partial",
                                  "--timeout=30", "-v", "--files-from=/dev/shm/hihy_log_archive/batch.txt"])
     self.assertEqual(argv[10], "-e")
     self.assertEqual(argv[12:], ["/data/", "comma-archive@192.168.2.50:/"])

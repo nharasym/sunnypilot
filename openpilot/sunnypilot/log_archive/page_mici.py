@@ -35,10 +35,13 @@ TEST_TIMEOUT_S = 60.0      # TCP 5 s + ssh/rsync (ConnectTimeout 5, --timeout 30
 SMALL_FONT = 24            # the key / fingerprint / recipe cards: a 100-character token in four lines of ~25 characters
 STATUS_TITLE_FONT = 30
 HELP_TEXT = "1 type the destination\n2 allow your home Wi-Fi\n3 add the key, test, trust"
-QCAMERA_DESCRIPTION = "about 110 MB per driving hour; HD video is never copied; no backfill"
-DELETE_DESCRIPTION = ("once copied to your server a segment is deleted from the device, previews too; HD video is never copied and " +
-                      "is deleted too, and so is the low-res video when its switch is off; drives not yet on comma connect may be " +
-                      "missing there; drive data then lives only on the server")
+QCAMERA_DESCRIPTION = "about 110 MB per driving hour; HD video has its own switch; no backfill"
+# HL-FEAT(log-archive-video)
+VIDEO_DESCRIPTION = ("after the logs, always; about 2.3 GB per driving hour for each camera; with delete after archiving on, a " +
+                     "segment stays until its video is copied; off = HD video is never copied")
+DELETE_DESCRIPTION = ("once copied to your server a segment is deleted from the device, previews too; HD video whose switch is off " +
+                      "is never copied and is deleted too, and so is the low-res video when its switch is off; drives not yet on " +
+                      "comma connect may be missing there; drive data then lives only on the server")
 
 
 def _wall() -> float:
@@ -181,6 +184,7 @@ class LogArchivePage(NavScroller):
     self._enabled_toggle = BigParamControl("archive logs", "LogArchiveEnabled",
                                            description="Copy finished driving logs to your server while parked on a chosen Wi-Fi.")
     self._qcamera_toggle = BigParamControl("include low-res video", "LogArchiveIncludeQcamera", description=QCAMERA_DESCRIPTION)
+    self._video_toggle = BigParamControl("include HD video", "LogArchiveIncludeVideo", description=VIDEO_DESCRIPTION)
     self._delete_toggle = BigParamControl("delete after archiving", "LogArchiveDeleteAfterUpload", description=DELETE_DESCRIPTION)
 
     self._destination_btn = BigButton("destination", "not set", scroll=True)
@@ -209,6 +213,7 @@ class LogArchivePage(NavScroller):
       self._status,
       self._enabled_toggle,
       self._qcamera_toggle,
+      self._video_toggle,
       self._delete_toggle,
       self._destination_btn,
       self._networks_btn,
@@ -222,6 +227,7 @@ class LogArchivePage(NavScroller):
     super().show_event()
     self._enabled_toggle.refresh()
     self._qcamera_toggle.refresh()
+    self._video_toggle.refresh()
     self._delete_toggle.refresh()
     try:
       dest = ui_state.params.get(DESTINATION_PARAM)
