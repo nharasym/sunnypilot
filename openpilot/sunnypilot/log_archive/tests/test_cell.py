@@ -16,6 +16,7 @@ import ast
 import dataclasses
 import os
 import shutil
+import tempfile
 import unittest
 
 from openpilot.sunnypilot.home_tunnel import rules as tunnel_rules
@@ -155,7 +156,67 @@ class ArgvRunner(TD.FakeRunner):
     return super().run(argv, should_stop, on_line)
 
 
-class _Cell(TD._Base):
+class _DaemonBase(unittest.TestCase):
+  """test_daemon's fixture, written out here: the release check counts an added module's tests from its own text, so its classes may
+  not stand on a base from another module"""
+  CHUNK = 1   # one rsync per segment
+
+  def setUp(self):
+    self.addCleanup(setattr, A, "CHUNK_SEGMENTS", TD._CHUNK_DEFAULTS[0])
+    self.addCleanup(setattr, A, "CHUNK_BYTES", TD._CHUNK_DEFAULTS[1])
+    A.CHUNK_SEGMENTS = self.CHUNK
+    A.CHUNK_BYTES = TD._CHUNK_DEFAULTS[1]
+    self.tmp = tempfile.mkdtemp()
+    self.clock = TD.Clock()
+    self.log_root = os.path.join(self.tmp, "media", "0", "realdata")
+    os.makedirs(self.log_root)
+    self.files = A.ArchiveFiles(os.path.join(self.tmp, "hihy", "log_archive"))
+    self.files.ensure_dir()
+    self.params = TD.FakeParams({D.ENABLED_KEY: True, D.QCAMERA_KEY: True, D.DESTINATION_KEY: TD.DEST, "DongleId": "0123456789abcdef",
+                              "GitCommit": "dd139d2198aa"})
+    self.sm = TD.FakeSM(self.clock)
+    self.env = TD.FakeEnv(self.files)
+    self.runner = TD.FakeRunner()
+    self.marks = A.DictMarkStore()
+    A.write_allowed_networks(self.files.networks, ["home"])
+
+  def trusted(self):
+    A.write_known_hosts(self.files.known_hosts, TD.HOST_LINE)
+
+  def with_key(self):
+    with open(self.files.key, "w") as f:
+      f.write("private\n")
+    with open(self.files.pub, "w") as f:
+      f.write(TD.PUB_LINE + "\n")
+
+  def segment(self, name, age=100.0):
+    d = os.path.join(self.log_root, name)
+    os.makedirs(d)
+    t = self.clock.wall() - age
+    for fn, size in (("rlog.zst", 3000), ("qlog.zst", 1000)):
+      p = os.path.join(d, fn)
+      with open(p, "wb") as f:
+        f.write(b"x" * size)
+      os.utime(p, (t, t))
+    return d
+
+  def daemon(self):
+    dm = D.LogArchiveDaemon(self.params, self.sm, self.runner, self.env, files=self.files, log_root=self.log_root,
+                            source_root=self.tmp + "/", batch_list=os.path.join(self.tmp, "shm", "batch.txt"), marks=self.marks,
+                            mono=self.clock.mono, wall=self.clock.wall, sleep=self.clock.sleep)
+    dm.setup()
+    return dm
+
+  def tick(self, dm, n=1):
+    for _ in range(n):
+      self.clock.t += 1.0
+      dm.tick()
+
+  def index_lines(self):
+    return A.ArchiveIndex(self.files.index).lines()
+
+
+class _Cell(_DaemonBase):
   def setUp(self):
     super().setUp()
     self.runner = ArgvRunner()
@@ -349,7 +410,7 @@ class TestPress(_Cell):
       self.ready()
       self.segment(TD.SEG1)
       self.on_cell()
-      dm = TD._Base.daemon(self)                                                 # the very first tick of the watcher
+      dm = _DaemonBase.daemon(self)                                                 # the very first tick of the watcher
       req = self.press(dm)
       self.assertEqual((req["ok"], req["text"]), (False, "starting"))
     finally:
