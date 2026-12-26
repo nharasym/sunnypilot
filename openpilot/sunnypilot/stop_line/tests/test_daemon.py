@@ -21,6 +21,7 @@ class Rig:
     self.frame_id = 100
     self.frames_read = 0
     self.give_frame = True
+    self.wanted = []
     self._clock = 0.0
     self.shadow = D.StopLineShadow(self.get_frame, clock=self.clock)
     self.now = 50.0
@@ -29,10 +30,11 @@ class Rig:
     self._clock += self.took              # read before and after a frame: the frame "took" self.took
     return self._clock
 
-  def get_frame(self):
+  def get_frame(self, want):
     self.frames_read += 1
-    if not self.give_frame:
-      return None
+    self.wanted.append(want)
+    if self.give_frame is not True:
+      return self.give_frame                 # None (no frame in this pass) or D.NO_STREAM
     return D.Frame(self.img, S.COMMA_FOUR.width, S.COMMA_FOUR.height, self.frame_id, 123_000_000 + self.frame_id)
 
   def inputs(self, **kw) -> D.Inputs:
@@ -113,7 +115,7 @@ class TestWhenItCannotLook(unittest.TestCase):
     out = rig.shadow.step(rig.inputs())
     self.assertEqual(out["state"], D.NO_CAMERA)
     small = Rig()
-    small.get_frame = lambda: D.Frame(IMG[:400], 1344, 760, 1, 1)    # fewer rows in the buffer than the picture has
+    small.get_frame = lambda want: D.Frame(IMG[:400], 1344, 760, 1, 1)   # fewer rows in the buffer than the picture has
     small.shadow._get_frame = small.get_frame
     self.assertEqual(small.shadow.step(small.inputs())["state"], D.NO_CAMERA)
 
@@ -122,13 +124,39 @@ class TestWhenItCannotLook(unittest.TestCase):
     self.assertEqual(rig.step(new_pose=False)["state"], D.NO_FRAME)
     self.assertEqual(rig.frames_read, 0)
 
-  def test_when_the_camera_gives_no_frame(self):
+  def test_a_pass_or_two_without_a_camera_frame_is_passed_over_quietly_the_third_is_said(self):
     rig = Rig()
-    rig.give_frame = False
+    rig.step()
+    rig.give_frame = None
+    self.assertEqual([rig.step(), rig.step()], [None, None])         # e.g. a frame that came early waits for its own estimate
     self.assertEqual(rig.step()["state"], D.NO_FRAME)
-    self.assertEqual(rig.step(), None)                               # once a second, not on every pass
+    self.assertEqual(rig.step(), None)                               # then once a second, not on every pass
     rig.give_frame = True
-    self.assertEqual(rig.step()["state"], D.LOOKING)
+    out = rig.step()
+    self.assertEqual((out["state"], out["skipped"]), (D.LOOKING, 2))
+    self.assertEqual(D.MISSES_MAX, 3)
+
+  def test_one_missing_frame_does_not_interrupt_the_readings(self):
+    rig = Rig()
+    got = []
+    for n in range(12):
+      rig.give_frame = None if n in (4, 8) else True
+      got.append(rig.step())
+    self.assertEqual([m is not None for m in got], [n not in (4, 8) for n in range(12)])
+    self.assertTrue(all(m["state"] == D.LOOKING for m in got if m is not None))
+    self.assertEqual([m["skipped"] for m in got if m is not None], [0, 0, 0, 0, 1, 0, 0, 1, 0, 0])
+
+  def test_without_the_cameras_picture_stream(self):
+    rig = Rig()
+    rig.give_frame = D.NO_STREAM
+    self.assertEqual(rig.step()["state"], D.NO_CAMERA)
+    self.assertEqual(rig.step(), None)
+
+  def test_it_asks_for_the_frame_of_the_motion_estimate(self):
+    rig = Rig()
+    rig.step()
+    rig.step()
+    self.assertEqual(rig.wanted, [101, 102])
 
 
 class TestItsShareOfTheProcessor(unittest.TestCase):
@@ -142,6 +170,26 @@ class TestItsShareOfTheProcessor(unittest.TestCase):
     out = [rig.step() for _ in range(20)]
     self.assertEqual([m is not None for m in out], [True, False] * 10)
     self.assertEqual([m["skipped"] for m in out if m is not None], [0] + [1] * 9)
+
+  def test_the_count_of_passed_over_frames_belongs_to_one_run_of_looking(self):
+    rig = Rig(took=0.030)
+    for _ in range(3):
+      rig.step()                                                     # read, passed over, read
+    rig.step()                                                       # passed over ...
+    idle = [rig.step(sign=False, plan_stop=False, dt=3.1)]           # ... and the reason is gone
+    self.assertEqual(idle[0]["state"], D.IDLE)
+    self.assertNotIn("skipped", idle[0])
+    again = rig.step()
+    self.assertEqual((again["state"], again["skipped"]), (D.LOOKING, 0))
+
+  def test_the_time_of_a_frame_includes_fetching_it(self):
+    rig = Rig(took=0.010)
+    calls = []
+    real = rig.get_frame
+    rig.shadow._get_frame = lambda want: (calls.append(rig._clock), real(want))[1]
+    out = rig.step()
+    self.assertEqual(calls, [0.010])                                 # the clock was started before the frame was fetched
+    self.assertAlmostEqual(out["execTimeMs"], 10.0, places=6)
 
   def test_it_never_takes_more_than_40_percent_however_slow_a_frame_is(self):
     for took in (0.005, 0.020, 0.045, 0.080, 0.200, 0.700):
@@ -179,6 +227,24 @@ class TestThePitchItUses(unittest.TestCase):
     rig.now += 0.05
     self.assertEqual(rig.shadow.step(rig.inputs(pose_frame_id=rig.frame_id - 5000))["frameLag"], 127)
 
+  def test_the_dive_estimate_follows_every_frame_also_the_ones_not_read(self):
+    rig = Rig(took=0.030)                                            # every second frame is read
+    out = [rig.step(trans_x=8.0, trans_z=-8.0 * p) for p in (0.003, 0.006, 0.009, 0.012, 0.015)]
+    self.assertEqual([m is not None for m in out], [True, False, True, False, True])
+    # the average of the last three frames in time, not of the last three that were read
+    self.assertAlmostEqual(out[2]["pitch"] - S.PITCH, 0.006, places=4)
+    self.assertAlmostEqual(out[4]["pitch"] - S.PITCH, 0.012, places=4)
+
+  def test_a_gap_in_the_driving_models_frames_starts_the_dive_estimate_again(self):
+    rig = Rig()
+    for _ in range(4):
+      rig.step(trans_z=-0.16)                                        # 20 mrad of dive
+    for _ in range(18):
+      rig.step(new_pose=False)                                       # 0.9 s without a frame from the driving model
+    out = rig.step(trans_z=0.0)
+    self.assertEqual(out["state"], D.LOOKING)
+    self.assertAlmostEqual(out["pitch"], S.PITCH, places=6)          # not averaged with the dive from before the gap
+
   def test_after_a_pause_the_dive_estimate_starts_again(self):
     rig = Rig()
     for _ in range(5):
@@ -208,14 +274,14 @@ class TestTheMessage(unittest.TestCase):
       self.assertAlmostEqual(m.bands[1].distance, 14.225, delta=0.08)
       self.assertGreater(m.bands[0].score, 3.0)
       self.assertGreater(m.bands[0].contrast, 50.0)
-      self.assertGreater(m.bands[1].depth, m.bands[0].depth)
+      self.assertGreater(m.bands[1].step, m.bands[0].step)
 
   def test_a_once_a_second_message_fills_too(self):
     rig = Rig()
     msg = messaging.new_message(D.SERVICE, valid=True)
     D.fill(msg.stopLineSP, rig.step(sign=False))
     m = msg.stopLineSP
-    self.assertEqual((str(m.state), m.trigger, len(m.bands), m.frameId), ("idle", 0, 0, 0))
+    self.assertEqual((str(m.state), m.trigger, len(m.bands), m.frameId, m.skipped, str(m.pitchSource)), ("idle", 0, 0, 0, 0, "calibration"))
 
   def test_the_programs_numbers_are_the_messages_names(self):
     states = custom.StopLineSP.State.schema.enumerants
@@ -240,6 +306,76 @@ class TestTheMessage(unittest.TestCase):
     out = rig.step()
     self.assertEqual((out["faults"], out["skipped"]), (2 ** 32 - 1, 65535))
     D.fill(messaging.new_message(D.SERVICE).stopLineSP, out)        # fits
+
+
+class TestWhichFrameIsRead(unittest.TestCase):
+  """The camera stream hands over only the newest frame since the last pass. FramePicker makes sure a picture is read
+  with the motion estimate of its own frame, on the car's timing too (the estimate for frame N arrives about 30 ms
+  after the frame, and frame N+1 about 20 ms after that)."""
+
+  @staticmethod
+  def frame(n):
+    return D.Frame(None, 1344, 760, n, n)
+
+  def test_on_time_each_pass_reads_its_own_frame(self):
+    p = D.FramePicker()
+    self.assertEqual([p.pick(self.frame(n), n).frame_id for n in (10, 11, 12)], [10, 11, 12])
+    self.assertIsNone(p.held)
+
+  def test_a_late_pass_keeps_the_newer_frame_for_its_own_estimate_and_loses_one_pass(self):
+    p = D.FramePicker()
+    self.assertIsNone(p.pick(self.frame(11), 10))                    # the pass for 10 started late: 11 is already the newest
+    self.assertEqual(p.pick(None, 11).frame_id, 11)                  # 11's own pass: nothing new yet, the kept one is read
+    self.assertEqual(p.pick(self.frame(12), 12).frame_id, 12)        # back on time
+
+  def test_always_late_still_reads_every_frame_with_its_own_estimate(self):
+    p = D.FramePicker()
+    self.assertIsNone(p.pick(self.frame(11), 10))
+    got = [p.pick(self.frame(n + 1), n) for n in range(11, 40)]
+    self.assertEqual([f.frame_id for f in got], list(range(11, 40)))
+
+  def test_two_frames_ahead_it_waits_for_that_frame(self):
+    p = D.FramePicker()
+    self.assertIsNone(p.pick(self.frame(12), 10))
+    self.assertIsNone(p.pick(None, 11))                              # 11 was never seen
+    self.assertEqual(p.pick(None, 12).frame_id, 12)
+
+  def test_an_older_frame_than_wanted_is_read_as_it_is(self):
+    p = D.FramePicker()
+    self.assertEqual(p.pick(self.frame(7), 10).frame_id, 7)          # the caller sees the difference (frameLag)
+    self.assertIsNone(p.pick(None, 11))
+
+  def test_a_kept_frame_that_no_pass_asks_for_is_dropped(self):
+    p = D.FramePicker()
+    self.assertIsNone(p.pick(self.frame(11), 10))
+    self.assertEqual(p.pick(self.frame(14), 14).frame_id, 14)        # the pass for 11 never came (frames passed over)
+    self.assertIsNone(p.held)
+    self.assertIsNone(p.pick(self.frame(16), 15))
+    self.assertIsNone(p.pick(None, 20))                              # 16 is older than wanted and no longer the newest: dropped
+    self.assertIsNone(p.held)
+
+
+class TestItsPlaceAmongTheOtherPrograms(unittest.TestCase):
+  def test_low_priority_and_the_small_cores(self):
+    calls = []
+    D.be_polite(nice=lambda n: calls.append(("nice", n)), set_affinity=lambda pid, cores: calls.append(("cores", pid, cores)))
+    self.assertEqual(calls, [("nice", 10), ("cores", 0, (0, 1, 2, 3))])
+
+  def test_where_that_is_not_possible_it_carries_on(self):
+    def refuse(*a):
+      raise OSError("not permitted")
+    D.be_polite(nice=refuse, set_affinity=refuse)
+
+    def absent(*a):
+      raise AttributeError("no such call on this system")
+    D.be_polite(nice=lambda n: None, set_affinity=absent)
+
+  def test_the_camera_it_knows(self):
+    camera_for = D.camera_lookup()
+    self.assertEqual(camera_for("mici", "os04c10"), S.COMMA_FOUR)
+    self.assertIs(camera_for("mici", "os04c10"), camera_for("mici", "os04c10"))
+    self.assertIsNone(camera_for("mici", "imx999"))
+    self.assertIsNone(camera_for("", ""))
 
 
 class FakeSM:
