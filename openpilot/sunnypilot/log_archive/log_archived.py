@@ -30,6 +30,12 @@ Delete after archiving (LogArchiveDeleteAfterUpload, default off; every delete r
     so the 1 s tick (request read, park counter) keeps its cadence and driving off ends the sweep within a tick;
   - every delete is archiver.delete_archived(): the checks are made on the disk right then. A failed delete is logged (rate
     limited) and never fails or stalls anything; LogArchiveStats gains deleted_after_archive(+_bytes) once something was deleted.
+HD video (HL-FEAT(log-archive-video), LogArchiveIncludeVideo, default off; read where the low-res video switch is read):
+  - every session sends all the logs it knows of first, then HD video, oldest first; before each chunk of video it looks for
+    logs that finished meanwhile (the car records on while parked with the engine on) and sends those first;
+  - with delete after archiving on, a segment goes only once its video is on the server too; with the video switch off the
+    video is never asked about and goes with the segment, as before;
+  - a segment's video is one more item in a session's "n of total"; the pending count stays in segments.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
@@ -48,6 +54,7 @@ STATS_KEY = "LogArchiveStats"
 REQUEST_KEY = "LogArchiveRequest"
 ENABLED_KEY = "LogArchiveEnabled"
 QCAMERA_KEY = "LogArchiveIncludeQcamera"
+VIDEO_KEY = "LogArchiveIncludeVideo"
 DELETE_KEY = "LogArchiveDeleteAfterUpload"
 DESTINATION_KEY = "LogArchiveDestination"
 PUBLIC_KEY_KEY = "LogArchivePublicKey"
@@ -198,6 +205,7 @@ class LogArchiveDaemon:
     self._rules_now = False
     self._delete_after = False   # LogArchiveDeleteAfterUpload as last read (fail closed: unread = off); _sweep and _delete_batch re-read it
     self._qcam = True            # LogArchiveIncludeQcamera as last read (True = the stricter delete check); the delete paths re-read it
+    self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
@@ -413,12 +421,15 @@ class LogArchiveDaemon:
       started = bool(self._car.get("started", False))
       route = self.params.get("CurrentRoute")
       qcam = self._qcam = bool(self.params.get_bool(QCAMERA_KEY))
+      video = self._video = bool(self.params.get_bool(VIDEO_KEY))
       counting = rules.config_blocker(self._inputs()) is None   # rule A: the counter only counts what we meant to send (reviewA F3)
-      self._pending = self.archiver.pending(started, route if isinstance(route, str) else None, qcam, count_deleted=counting)
+      self._pending = self.archiver.pending(started, route if isinstance(route, str) else None, qcam, count_deleted=counting,
+                                            include_video=video)
       self._note_deleted()
     except Exception:
       self._pending = []
       self._qcam = True
+      self._video = True
       self._log_limited("pending scan")
 
   def _read_delete_switch(self) -> bool:
@@ -726,9 +737,40 @@ class LogArchiveDaemon:
     speed = done_bytes / elapsed if elapsed > 0 and done_bytes > 0 else s.speed_bps
     self.transfer = rules.transfer_block(s.started_ts, name, s.handled + s.shown + 1, s.total, done_bytes, s.bytes_total, speed)
 
+  def _drop_pending(self, batch: archiver.Batch) -> None:
+    """off the status queue: this batch only (a segment's video batch stays when its log batch is done, and the other way round)"""
+    self._pending = [p for p in self._pending if (p.name, p.kind) != (batch.name, batch.kind)]
+
+  def _new_logs(self, s: _Session, known: set[tuple[str, str]]) -> list[archiver.Batch]:
+    """HL-FEAT(log-archive-video): the log batches that became pending since the session's snapshot (segments that finished while
+    video was going up). They join the session and are sent before the next chunk of video. Any failure = none (the next
+    session finds them)."""
+    mine = list(self._pending)         # the status queue as this session left it
+    try:
+      self._read_pending()             # a scan that failed leaves an empty queue (and has logged it)
+      fresh = [b for b in self._pending if b.kind == archiver.KIND_LOGS and (b.name, b.kind) not in known]
+      if not self._pending:
+        self._pending = mine           # the session still has video to send: the status must not say "nothing waiting"
+      for b in fresh:
+        known.add((b.name, b.kind))
+      s.total += len(fresh)
+      s.bytes_total += sum(b.bytes for b in fresh)
+      return fresh
+    except Exception:
+      self._pending = mine
+      self._log_limited("new logs")
+      return []
+
   def _run_chunks(self, s: _Session, batches: list[archiver.Batch], cfg, meta: dict, dest) -> bool:
     """True when every chunk went through (the queue drained); False when the session ended early (stop, failure)."""
-    for chunk in archiver.make_chunks(batches):
+    known = {(b.name, b.kind) for b in batches}
+    queue = archiver.make_chunks(batches)
+    while queue:
+      if queue[0][0].kind == archiver.KIND_VIDEO:
+        fresh = self._new_logs(s, known)
+        if fresh:
+          queue = archiver.make_chunks(fresh) + queue   # logs before video, also the ones that finished meanwhile
+      chunk = queue.pop(0)
       remaining = list(chunk)
       while remaining:
         if self.mono() - self._last_tick >= rules.TICK_S and self._session_tick():
@@ -763,13 +805,13 @@ class LogArchiveDaemon:
             self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
           return False
         for b in out.gone:   # the deleter took them: counted once each by the archiver, off the queue, not an error
-          self._pending = [p for p in self._pending if p.name != b.name]
+          self._drop_pending(b)
           s.handled += 1
           self._note_deleted()
           self.log.event("log_archive_vanished")
         if out.completed:
           for b in out.batches:
-            self._pending = [p for p in self._pending if p.name != b.name]
+            self._drop_pending(b)
             self._delete_batch(b, meta.get("dest"))   # before _batch_done: its one stats write carries the delete counters too
             self._batch_done(s, b)
           remaining = []
@@ -777,7 +819,7 @@ class LogArchiveDaemon:
         if out.vanished:
           if not out.gone:   # exit 24 with every file still there: the queue is rescanned, the chunk is not retried
             for b in out.batches:
-              self._pending = [p for p in self._pending if p.name != b.name]
+              self._drop_pending(b)
               s.handled += 1
             self._note_deleted()
             self.log.event("log_archive_vanished")
@@ -814,8 +856,12 @@ class LogArchiveDaemon:
     elapsed = self.mono() - s.t0
     s.speed_bps = s.done_bytes / elapsed if elapsed > 0 and s.done_bytes > 0 else s.speed_bps
     self.last = {**self.last, "ok_ts": self.wall(), "segments": s.done, "bytes": s.done_bytes}
-    self.stats["segments"] = int(self.stats.get("segments") or 0) + 1
-    self.stats["bytes"] = int(self.stats.get("bytes") or 0) + batch.bytes
+    if batch.kind == archiver.KIND_VIDEO:   # HL-FEAT(log-archive-video): its own lifetime counters (the keys appear with the first video sent)
+      self.stats["video_segments"] = int(self.stats.get("video_segments") or 0) + 1
+      self.stats["video_bytes"] = int(self.stats.get("video_bytes") or 0) + batch.bytes
+    else:
+      self.stats["segments"] = int(self.stats.get("segments") or 0) + 1
+      self.stats["bytes"] = int(self.stats.get("bytes") or 0) + batch.bytes
     self.stats["last_ok_ts"] = self.last["ok_ts"]
     self._write_stats()
     # handled + 1 = the next segment in flight, so a stop in the gap reports `handled` done (status_text: "<n> of <total> done")
@@ -851,10 +897,12 @@ class LogArchiveDaemon:
         return
       started = bool(self._car.get("started", False))
       self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # fresh, and what this tick's sweep goes by (F2)
+      self._video = bool(self.params.get_bool(VIDEO_KEY))    # fresh too: on = the segment stays until its video is on the server
       proof = self._sent_proof(sent_to)   # HL-FIX(log-archive-dest-scope): the marks alone say nothing about WHICH server got a file
       if not proof:
         return
-      out = self.archiver.delete_archived(batch.name, started, self._live_route(started), self._qcam, only=proof)
+      out = self.archiver.delete_archived(batch.name, started, self._live_route(started), self._qcam, only=proof,
+                                          include_video=self._video)
       self._count_deleted("batch", int(out.deleted), out.bytes, int(out.error is not None), out.error)
     except Exception:
       self._log_limited("delete after upload")
@@ -908,13 +956,14 @@ class LogArchiveDaemon:
       if rules.config_blocker(inp) is not None:   # switch off / destination missing or untrusted / no key: not set up, nothing goes
         return
       self._qcam = bool(self.params.get_bool(QCAMERA_KEY))   # a raise = no sweep this tick
+      self._video = bool(self.params.get_bool(VIDEO_KEY))    # the same
       dest = rules.parse_destination(self.params.get(DESTINATION_KEY))
       only = self._sent_proof(rules.dest_identity(dest)) if dest is not None else None
       if not only:   # None (no index / no destination) or empty (nothing was ever sent to this destination): nothing can be proven
         return
       t0 = self.mono()
       out = self.archiver.sweep_archived(inp.started, self._live_route(inp.started), self._qcam, SWEEP_MAX_DELETES, SWEEP_MAX_EXAMINED,
-                                         should_stop=lambda: self.mono() - t0 >= SWEEP_BUDGET_S, only=only)
+                                         should_stop=lambda: self.mono() - t0 >= SWEEP_BUDGET_S, only=only, include_video=self._video)
       if self._count_deleted("sweep", out.deleted, out.bytes, out.failed, out.error):
         self._write_stats()
     except Exception:

@@ -145,7 +145,8 @@ def remote_dir_spec(cfg: TransportConfig) -> str:
 
 
 def _common_flags() -> list[str]:
-  return ["-rt", "--sparse", "-z", "--skip-compress=zst/ts", "--partial", "--partial-dir=.rsync-partial", f"--timeout={IO_TIMEOUT_S}"]
+  # zst logs, ts and hevc video are compressed already: not worth the processor time (hevc: HL-FEAT(log-archive-video))
+  return ["-rt", "--sparse", "-z", "--skip-compress=zst/ts/hevc", "--partial", "--partial-dir=.rsync-partial", f"--timeout={IO_TIMEOUT_S}"]
 
 
 def transfer_argv(cfg: TransportConfig, batch_list: str = BATCH_PATH) -> list[str]:

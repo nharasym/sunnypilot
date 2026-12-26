@@ -2,6 +2,8 @@
 in a message namespace of its own (OpenpilotPrefix), so nothing of a running system is touched: the camera client and its
 buffer (laid out as on the comma four: rows 1408 bytes wide for a 1344 wide picture), the subscriptions, the pass, and
 the message as a subscriber receives it."""
+import gc
+import os
 import time
 import unittest
 
@@ -33,11 +35,28 @@ def camera_buffer(img: np.ndarray) -> bytes:
 FRAMES = {at: camera_buffer(S.render(paints=[S.line(at)], noise=2.0)) for at in (16.0, 12.0)}
 
 
-class TestTheRealStreamAndMessages(unittest.TestCase):
-  def setUp(self):
+class Live:
+  """`with Live() as r:` = a camera-frame server, the program's inputs and its real pass, inside a message namespace of its own.
+  Everything is set up and taken down inside the test's own `with`: the release gate runs a test without its cleanup hooks."""
+
+  def __enter__(self):
     self.prefix = OpenpilotPrefix()
     self.prefix.__enter__()
-    self.addCleanup(self.prefix.__exit__, None, None, None)
+    try:
+      self._start()
+    except BaseException:
+      self.__exit__(None, None, None)
+      raise
+    return self
+
+  def __exit__(self, *exc):
+    for name in ("step", "shadow", "sm", "out", "pm", "pm_out", "server"):
+      self.__dict__.pop(name, None)            # the sockets and the server's listener go with their last reference
+    gc.collect()
+    self.prefix.__exit__(None, None, None)
+    return False
+
+  def _start(self):
     self.server = VisionIpcServer(SERVER)
     self.server.create_buffers_with_sizes(STREAM, 4, W, H, SIZE, STRIDE, UV_OFFSET)
     self.server.start_listener()
@@ -57,7 +76,7 @@ class TestTheRealStreamAndMessages(unittest.TestCase):
     time.sleep(0.05)                          # the subscriptions are in place
     for _ in range(3):                        # the first passes: a subscription counts a message only from its second pass on
       self.one_pass(sign=False)
-    self.assertEqual(self.one_pass(), [])     # the first look connects to the stream: the frame sent before that is not its
+    assert self.one_pass() == []              # the first look connects to the stream: the frame sent before that is not its
 
   def tick_pass(self):
     self.now[0] += 0.05
@@ -105,72 +124,90 @@ class TestTheRealStreamAndMessages(unittest.TestCase):
     self.estimate(self.frame(at), **kw)
     return self.passes()
 
-  def passes(self):
-    self.step(0)
+  def passes(self, step=None):
+    (step or self.step)(0)
     return [e.stopLineSP for e in messaging.drain_sock(self.out)]
 
+
+class TestTheRealStreamAndMessages(unittest.TestCase):
   def test_a_reading_goes_from_the_camera_buffer_to_a_subscriber(self):
-    got = self.one_pass(at=12.0)
-    self.assertEqual(len(got), 1)
-    m = got[0]
-    self.assertEqual((str(m.state), m.trigger, m.frameId, m.timestampEof, m.frameLag, m.version),
-                     ("looking", D.TRIGGER_SIGN, self.n, 1_000_000 * self.n, 0, F.VERSION))
-    self.assertEqual((str(m.pitchSource), m.faults, m.skipped), ("motion", 0, 1))   # 1: the pass that connected
-    self.assertAlmostEqual(m.pitch, S.PITCH, places=5)
-    self.assertAlmostEqual(m.height, S.HEIGHT, places=5)
-    self.assertEqual(len(m.bands), 1)                                # the 255 padding of the buffer was not read as paint
-    self.assertAlmostEqual(m.bands[0].distance, 12.225, delta=0.05)
-    self.assertGreaterEqual(m.bands[0].score, F.SCORE_LOCK)
-    self.assertAlmostEqual(m.execTimeMs, 1.0, places=3)
+    with Live() as r:
+      got = r.one_pass(at=12.0)
+      self.assertEqual(len(got), 1)
+      m = got[0]
+      self.assertEqual((str(m.state), m.trigger, m.frameId, m.timestampEof, m.frameLag, m.version),
+                       ("looking", D.TRIGGER_SIGN, r.n, 1_000_000 * r.n, 0, F.VERSION))
+      self.assertEqual((str(m.pitchSource), m.faults, m.skipped), ("motion", 0, 1))   # 1: the pass that connected
+      self.assertAlmostEqual(m.pitch, S.PITCH, places=5)
+      self.assertAlmostEqual(m.height, S.HEIGHT, places=5)
+      self.assertEqual(len(m.bands), 1)                              # the 255 padding of the buffer was not read as paint
+      self.assertAlmostEqual(m.bands[0].distance, 12.225, delta=0.05)
+      self.assertGreaterEqual(m.bands[0].score, F.SCORE_LOCK)
+      self.assertAlmostEqual(m.execTimeMs, 1.0, places=3)
 
   def test_every_frame_is_read_with_its_own_estimate_and_the_line_is_followed(self):
-    seen = []
-    for at in (16.0, 16.0, 12.0, 12.0, 12.0):
-      got = self.one_pass(at=at)
-      self.assertEqual(len(got), 1)
-      seen.append((got[0].frameId - self.n, got[0].frameLag, round(got[0].bands[0].distance, 1)))
-    self.assertEqual(seen, [(0, 0, 16.2), (0, 0, 16.2), (0, 0, 12.2), (0, 0, 12.2), (0, 0, 12.2)])
+    with Live() as r:
+      seen = []
+      for at in (16.0, 16.0, 12.0, 12.0, 12.0):
+        got = r.one_pass(at=at)
+        self.assertEqual(len(got), 1)
+        seen.append((got[0].frameId - r.n, got[0].frameLag, round(got[0].bands[0].distance, 1)))
+      self.assertEqual(seen, [(0, 0, 16.2), (0, 0, 16.2), (0, 0, 12.2), (0, 0, 12.2), (0, 0, 12.2)])
 
   def test_a_pass_that_starts_late_does_not_mix_two_frames(self):
-    self.assertEqual(len(self.one_pass()), 1)
-    n = self.frame(at=16.0)
-    newer = self.frame(at=12.0)                                      # the next frame is already there when the pass begins
-    self.estimate(n)
-    self.assertEqual(self.passes(), [])                              # the newer frame is kept; nothing is read against n
-    self.estimate(newer)
-    got = self.passes()
-    self.assertEqual(len(got), 1)
-    self.assertEqual((got[0].frameId, got[0].frameLag, got[0].skipped), (newer, 0, 1))
-    self.assertAlmostEqual(got[0].bands[0].distance, 12.225, delta=0.05)
-    self.assertEqual(len(self.one_pass()), 1)                        # and it is back in step
+    with Live() as r:
+      self.assertEqual(len(r.one_pass()), 1)
+      n = r.frame(at=16.0)
+      newer = r.frame(at=12.0)                                       # the next frame is already there when the pass begins
+      r.estimate(n)
+      self.assertEqual(r.passes(), [])                               # the newer frame is kept; nothing is read against n
+      r.estimate(newer)
+      got = r.passes()
+      self.assertEqual(len(got), 1)
+      self.assertEqual((got[0].frameId, got[0].frameLag, got[0].skipped), (newer, 0, 1))
+      self.assertAlmostEqual(got[0].bands[0].distance, 12.225, delta=0.05)
+      self.assertEqual(len(r.one_pass()), 1)                         # and it is back in step
 
   def test_without_a_reason_and_standing_it_reads_nothing(self):
-    self.assertEqual([str(m.state) for m in self.one_pass(sign=True)], ["looking"])
-    self.assertEqual([str(m.state) for m in self.one_pass(sign=True, v=0.0)], ["standing"])
-    self.assertEqual(self.one_pass(sign=True, v=0.0), [])
+    with Live() as r:
+      self.assertEqual([str(m.state) for m in r.one_pass(sign=True)], ["looking"])
+      self.assertEqual([str(m.state) for m in r.one_pass(sign=True, v=0.0)], ["standing"])
+      self.assertEqual(r.one_pass(sign=True, v=0.0), [])
 
   def test_the_picture_cannot_be_written_through_the_programs_view(self):
-    get_frame = D.frame_source(SERVER)
-    self.assertIsNone(get_frame(0))                                  # connects; a frame sent before that is not this client's
-    n = self.frame()
-    frame = get_frame(n)
-    self.assertEqual((frame.frame_id, frame.width, frame.height, frame.y.shape), (n, W, H, (Y_ROWS, STRIDE)))
-    self.assertFalse(frame.y.flags.writeable)
-    with self.assertRaises(ValueError):
-      frame.y[0, 0] = 1
-    self.assertIsNone(get_frame(n + 1))                              # nothing new: it does not wait
+    with Live() as r:
+      get_frame = D.frame_source(SERVER)
+      self.assertIsNone(get_frame(0))                                # connects; a frame sent before that is not this client's
+      n = r.frame()
+      frame = get_frame(n)
+      self.assertEqual((frame.frame_id, frame.width, frame.height, frame.y.shape), (n, W, H, (Y_ROWS, STRIDE)))
+      self.assertFalse(frame.y.flags.writeable)
+      with self.assertRaises(ValueError):
+        frame.y[0, 0] = 1
+      self.assertIsNone(get_frame(n + 1))                            # nothing new: it does not wait
+      del frame, get_frame
 
   def test_a_stream_that_is_not_there(self):
-    clock = [0.0]
-    get_frame = D.frame_source("stoplinenone", clock=lambda: clock[0])
-    self.assertIs(get_frame(1), D.NO_STREAM)
-    clock[0] = 0.5
-    self.assertIs(get_frame(1), D.NO_STREAM)                         # not tried again before a second has passed
-    shadow = D.StopLineShadow(get_frame)
-    step = D.make_step(self.sm, self.pm_out, shadow, D.camera_lookup(), sign_planned_stop, clock=self.tick_pass)
-    self.estimate(self.frame())
-    step(0)
-    self.assertEqual([str(e.stopLineSP.state) for e in messaging.drain_sock(self.out)], ["noCamera"])
+    with Live() as r:
+      clock = [0.0]
+      get_frame = D.frame_source("stoplinenone", clock=lambda: clock[0])
+      self.assertIs(get_frame(1), D.NO_STREAM)
+      clock[0] = 0.5
+      self.assertIs(get_frame(1), D.NO_STREAM)                       # not tried again before a second has passed
+      shadow = D.StopLineShadow(get_frame)
+      step = D.make_step(r.sm, r.pm_out, shadow, D.camera_lookup(), sign_planned_stop, clock=r.tick_pass)
+      r.estimate(r.frame())
+      self.assertEqual([str(m.state) for m in r.passes(step)], ["noCamera"])
+
+  def test_nothing_of_the_namespace_is_left_behind(self):
+    before = os.environ.get("OPENPILOT_PREFIX")
+    with Live() as r:
+      inside = os.environ.get("OPENPILOT_PREFIX")
+      path = r.prefix.msgq_path
+      self.assertTrue(os.path.isdir(path))
+      self.assertNotEqual(inside, before)
+    self.assertEqual(os.environ.get("OPENPILOT_PREFIX"), before)
+    self.assertFalse(os.path.exists(path))
 
 
 if __name__ == "__main__":
