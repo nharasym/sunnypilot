@@ -11,7 +11,9 @@ abort, power loss), the private files of 2.3, and delete after archiving (r91: e
 bounded oldest-first sweep, failures and races). Plain unittest, instance setUp only, temp dirs removed in each test's finally.
 """
 import json
+import math
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -575,7 +577,20 @@ class TestTransferBatch(_Base):
       shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+def shipped_caps() -> tuple[int, int]:
+  """CHUNK_SEGMENTS and CHUNK_BYTES as archiver.py sets them, read from its source"""
+  with open(A.__file__) as f:
+    sizes = dict(re.findall(r"^(CHUNK_SEGMENTS|CHUNK_BYTES) = ([0-9 *]+)", f.read(), re.M))
+  return tuple(math.prod(int(n) for n in sizes[name].split("*")) for name in ("CHUNK_SEGMENTS", "CHUNK_BYTES"))
+
+
 class TestMakeChunks(_Base):
+  def setUp(self):
+    super().setUp()
+    # The release gate never runs the cleanups: a module that ran before this one in the same process (test_daemon) leaves its
+    # own caps in the archiver, and three of these tests then failed. The caps are set to the real ones here, as there
+    A.CHUNK_SEGMENTS, A.CHUNK_BYTES = shipped_caps()
+
   def batches(self, n, size=100, first=0):
     for i in range(first, first + n):
       self.mk(f"0000000f--fedcba9876--{i}", size=size)
