@@ -180,7 +180,7 @@ class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
     self.assertEqual(len(found), len(np.unique(np.round(found[:, 0], 6))))
 
   def test_too_short_a_profile_has_no_bands(self):
-    for n in range(0, 5):
+    for n in range(5):
       self.assertEqual(F.bands(np.linspace(7.0, 8.0, n), np.full(n, 60.0)).shape, (0, 4))
 
   def test_no_more_than_eight_bands_the_best_scores_kept_nearest_first(self):

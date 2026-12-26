@@ -38,8 +38,9 @@ class Rig:
     return D.Frame(self.img, S.COMMA_FOUR.width, S.COMMA_FOUR.height, self.frame_id, 123_000_000 + self.frame_id)
 
   def inputs(self, **kw) -> D.Inputs:
-    base = dict(now=self.now, new_pose=True, pose_frame_id=self.frame_id, trans_x=8.0, trans_z=0.0, calibrated=True, roll=S.ROLL,
-                pitch=S.PITCH, yaw=S.YAW, height=S.HEIGHT, v_ego=8.0, a_ego=0.0, sign=True, plan_stop=False, camera=S.COMMA_FOUR)
+    base = {"now": self.now, "new_pose": True, "pose_frame_id": self.frame_id, "trans_x": 8.0, "trans_z": 0.0, "calibrated": True,
+            "roll": S.ROLL, "pitch": S.PITCH, "yaw": S.YAW, "height": S.HEIGHT, "v_ego": 8.0, "a_ego": 0.0, "sign": True,
+            "plan_stop": False, "camera": S.COMMA_FOUR}
     base.update(kw)
     return D.Inputs(**base)
 
@@ -100,7 +101,7 @@ class TestWhenItLooks(unittest.TestCase):
 
 class TestWhenItCannotLook(unittest.TestCase):
   def test_without_a_calibration(self):
-    for bad in (dict(calibrated=False), dict(pitch=float("nan")), dict(height=float("inf")), dict(height=0.0), dict(yaw=float("nan"))):
+    for bad in ({"calibrated": False}, {"pitch": float("nan")}, {"height": float("inf")}, {"height": 0.0}, {"yaw": float("nan")}):
       rig = Rig()
       self.assertEqual(rig.step(**bad)["state"], D.NO_CALIBRATION, bad)
       self.assertEqual(rig.frames_read, 0)
@@ -458,7 +459,7 @@ class TestReadingTheInputs(unittest.TestCase):
     self.assertEqual((inp.sign, inp.plan_stop), (False, False))
 
   def test_a_calibration_that_is_not_finished_is_none(self):
-    for change in (dict(calStatus="uncalibrated"), dict(calStatus="recalibrating"), dict(rpyCalib=[0.0, 0.05]), dict(height=[])):
+    for change in ({"calStatus": "uncalibrated"}, {"calStatus": "recalibrating"}, {"rpyCalib": [0.0, 0.05]}, {"height": []}):
       sm = driving()
       cal = log.ExtrinsicsCalibration.new_message(calStatus="calibrated", rpyCalib=[0.001, 0.058, -0.019], height=[1.37])
       for k, v in change.items():

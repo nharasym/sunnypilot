@@ -446,6 +446,7 @@ class Memory:
   armed: bool = False                  # a probe passed: the next decide() starts the session
   session_started: bool | None = None  # deviceState.started when the running session began
   session_cell: bool = False           # HL-FEAT(log-archive-cell): the running session began on cellular (it needs the tunnel to its end)
+  ended_cell: bool = False             # ... and the session that just ended was such a run (for the status text only: it will not resume)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -588,13 +589,15 @@ def cell_request_blocker(inp: Inputs, tunnel_up: bool) -> tuple[str, str | None]
   a = config_blocker(inp)
   if a is not None:
     return a
+  if not inp.device_fresh:
+    return Reason.STARTING, None      # the car's state has not been read yet: not "hot", just too early
   if inp.thermal != THERMAL_OK:
     return Reason.DEVICE_HOT, None
   b = park_blocker(inp)
   if b is not None:
     return b, None
   if inp.network == NET_WIFI:
-    return Reason.ON_WIFI, None
+    return (Reason.ON_WIFI if ssid_allowed(inp) else Reason.WIFI_NOT_CHOSEN), None
   if not is_cell(inp.network):
     return network_blocker(inp), None
   if not tunnel_up:
@@ -670,7 +673,8 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
     why = stop_reason(inp, mem)
     if why is None:
       return _decision(mem, mem)
-    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False)
+    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False,
+                              ended_cell=mem.session_cell)
     return _decision(mem, new, stop=True)
   if mem.phase in HOLD_PHASES and now < mem.hold_until:
     return _decision(mem, mem)
@@ -682,7 +686,7 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
   host = dest.host if dest is not None else None
   if mem.armed:
     new = dataclasses.replace(enter(mem, Phase.TRANSFERRING, now, None, host), armed=False, session_started=inp.started,
-                              session_cell=is_cell(inp.network))
+                              session_cell=is_cell(inp.network), ended_cell=False)
     return _decision(mem, new, start=True)
   if probe_due(mem, now):
     return _decision(mem, enter(mem, Phase.PROBING, now, None, host), probe=True)
@@ -703,18 +707,21 @@ def on_failure(mem: Memory, code: str, now: float, detail: str | None = None) ->
   moved mem to stopped; anything else ends the session in error (held HOLD_S, one failure line) and sets the retry tier."""
   if code in (Code.SOURCE_VANISHED, Code.ABORTED, Code.OK):
     return mem
-  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False)
+  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False,
+                            ended_cell=mem.session_cell)
   return enter(mem, Phase.ERROR, now, code, detail)
 
 
 def on_done(mem: Memory, now: float) -> Memory:
   """the queue is empty and the final index push ran: done, held HOLD_S"""
-  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False)
+  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False,
+                             ended_cell=mem.session_cell)
 
 
 def on_stopped(mem: Memory, reason: str, now: float) -> Memory:
   """the daemon stopped a session on its own (for example the stop check raised: Reason.CHECK_FAILED)"""
-  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False)
+  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False,
+                             ended_cell=mem.session_cell)
 
 
 # --- progress and the status param ---
@@ -765,5 +772,6 @@ def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = 
     "networks": {"allowed": len(inp.allowed), "saved": max(0, int(saved_networks))},
     "binaries_ok": bool(inp.binaries_ok),
     "request": request,
-    "cell": bool(mem.session_cell),   # HL-FEAT(log-archive-cell): the running session goes over cellular through the home tunnel
+    # HL-FEAT(log-archive-cell): the running session goes over cellular through the home tunnel, or the one that just ended did
+    "cell": bool(mem.session_cell or (mem.phase in HOLD_PHASES and mem.ended_cell)),
   }
