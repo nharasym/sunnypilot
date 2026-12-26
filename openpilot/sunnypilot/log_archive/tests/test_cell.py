@@ -389,19 +389,73 @@ class TestPress(_Cell):
       self.on_cell()
       self.runner.probe_result = T.RunResult(255, f"ssh: connect to host {TD.HOST} port 22: Connection timed out", False, 5.0)
       dm = self.daemon()
-      self.assertTrue(self.press(dm)["ok"])
+      self.press(dm)
+      self.assertIsNotNone(dm._cell_until)                                       # taken, and in force
       for _ in range(13):                                                        # the server does not answer for 130 s
         self.tunnel(True)
         self.tick(dm, 10)
       self.assertNotIn("transfer", self.runner.calls)
       probes = len(self.runner.calls)
       self.assertGreaterEqual(probes, 2)                                         # it kept trying while the press was in force
+      req = self.params.d[D.STATE_KEY]["request"]                                # ... and the button is told, on the same request
+      self.assertEqual((req["name"], req["seq"], req["ok"], req["text"]), ("sync_cell", 1, False, "can't reach server"))
       self.runner.probe_result = TD._ok()                                        # the server is back, the press is over
       for _ in range(3):
         self.tunnel(True)
         self.tick(dm, 10)
       self.assertEqual(len(self.runner.calls), probes)
       self.assertEqual(dm.mem.reason, R.Reason.NOT_WIFI_CELL)
+      self.assertEqual(self.params.d[D.STATE_KEY]["request"]["text"], "can't reach server")   # and that is what stays on the button
+    finally:
+      self.done()
+
+  def test_a_failed_press_is_told_at_once_and_a_later_try_that_works_says_so(self):
+    try:
+      self.ready()
+      self.segment(TD.SEG1)
+      self.on_cell()
+      self.runner.probe_result = T.RunResult(255, f"ssh: connect to host {TD.HOST} port 22: Connection timed out", False, 5.0)
+      dm = self.daemon()
+      self.press(dm)
+      req = self.params.d[D.STATE_KEY]["request"]
+      self.assertEqual((req["ok"], req["text"]), (False, "can't reach server"))
+      self.runner.probe_result = TD._ok()
+      self.tunnel(True)
+      self.tick(dm, 10)
+      self.assertIn("transfer", self.runner.calls)
+      again = self.params.d[D.STATE_KEY]["request"]
+      self.assertEqual((again["seq"], again["ok"], again["text"]), (req["seq"], True, "sending over cellular"))
+    finally:
+      self.done()
+
+  def test_each_other_way_a_press_ends_is_told_too(self):
+    timed_out = T.RunResult(255, f"ssh: connect to host {TD.HOST} port 22: Connection timed out", False, 5.0)
+    denied = T.RunResult(255, "archive@server: Permission denied (publickey).", False, 1.0)
+    for result, change, text in ((timed_out, lambda: self.tunnel(False), "home tunnel down"),
+                                 (timed_out, lambda: setattr(self.env, "net", ("wifi", "wlan0")), "on Wi-Fi: goes by itself"),
+                                 (denied, lambda: self.tunnel(True), "key not accepted on server")):
+      try:
+        self.ready()
+        self.segment(TD.SEG1)
+        self.on_cell()
+        self.runner.probe_result = result
+        dm = self.daemon()
+        self.press(dm)
+        change()
+        self.tick(dm, 10)
+        req = self.params.d[D.STATE_KEY]["request"]
+        self.assertEqual((req["ok"], req["text"]), (False, text))
+      finally:
+        self.done()
+      self.setUp()
+    self.done()
+
+  def test_a_newer_request_is_never_overwritten(self):
+    try:
+      dm = self.daemon()
+      dm.request = {"seq": 9, "name": "test", "ok": True, "text": "connected"}
+      dm._answer_press(False, "can't reach server")
+      self.assertEqual(dm.request, {"seq": 9, "name": "test", "ok": True, "text": "connected"})
     finally:
       self.done()
 
@@ -437,7 +491,7 @@ class TestPress(_Cell):
       self.tick(dm, 4)
       self.sm.drive()                                                            # the shift to Drive lands in the same second as the press
       req = self.press(dm)
-      self.assertTrue(req["ok"])                                                 # answered from the second before
+      self.assertEqual((req["ok"], req["text"]), (False, "driving"))             # let through from the second before ...
       self.assertIsNone(dm._cell_until)                                          # ... and ended by the same tick's rules pass
       self.assertEqual(self.runner.calls, [])
       self.sm.park()                                                             # parked again a moment later, well inside two minutes
@@ -455,7 +509,8 @@ class TestPress(_Cell):
       self.on_cell()
       self.runner.probe_result = T.RunResult(255, f"ssh: connect to host {TD.HOST} port 22: Connection timed out", False, 5.0)
       dm = self.daemon()
-      self.assertTrue(self.press(dm)["ok"])                                      # in force, the server not answering
+      req = self.press(dm)
+      self.assertEqual((req["ok"], req["text"]), (False, "can't reach server"))  # in force, the server not answering
       self.assertIsNotNone(dm._cell_until)
       self.sm.thermal = "overheated"
       self.tick(dm, 1)
@@ -478,7 +533,8 @@ class TestPress(_Cell):
       self.on_cell()
       self.runner.probe_result = T.RunResult(255, "Permission denied (publickey).", False, 1.0)   # the press is in force, no session starts
       dm = self.daemon()
-      self.assertTrue(self.press(dm)["ok"])
+      self.press(dm)
+      self.assertIsNotNone(dm._cell_until)                                       # taken, and in force
       self.assertIsNotNone(dm._cell_until)
       calls, keyscans = len(self.runner.calls), self.env.keyscans
       self.params.d[D.REQUEST_KEY] = R.REQUEST_TEST
@@ -520,6 +576,8 @@ class TestRun(_Cell):
       self.press(dm, 2)
       self.assertEqual(answers, [True])
       self.assertEqual((dm.mem.phase, dm.mem.reason), (R.Phase.STOPPED, R.Reason.TUNNEL_DOWN))
+      req = self.params.d[D.STATE_KEY]["request"]
+      self.assertEqual((req["ok"], req["text"]), (False, "home tunnel down"))    # the button no longer says it is sending
       self.assertEqual(self.marks.marked, set())
       self.assertEqual(self.runner.calls, ["probe", "transfer"])
       for _ in range(3):                                                         # the tunnel comes back: nothing starts without a press
@@ -745,6 +803,7 @@ class TestWiring(unittest.TestCase):
     self.assertIn("self._test_btn,\n      self._cell_btn,\n", page)
     self.assertIn("self._cell_btn.poll()", page)
     cls = next(n for n in ast.parse(page).body if isinstance(n, ast.ClassDef) and n.name == "_CellButton")
+    self.assertIn("req.get('seq') == self._answered_seq", ast.unparse(cls))      # it follows its own press to the end
     self.assertNotIn("HomeTunnel", ast.unparse(cls))                             # the watcher decides; the page reads nothing of the tunnel
 
   def test_nothing_about_it_is_a_setting(self):

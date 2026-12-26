@@ -220,6 +220,7 @@ class LogArchiveDaemon:
     self._qcam = True            # LogArchiveIncludeQcamera as last read (True = the stricter delete check); the delete paths re-read it
     self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
+    self._cell_failed: str | None = None    # why the press in force has not started a session yet (its last server check)
     self._cell_until: float | None = None   # HL-FEAT(log-archive-cell): a "send over cellular" press is in force until this (monotonic)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
@@ -548,23 +549,47 @@ class LogArchiveDaemon:
     self._read_network(with_ssid=True)
     self._read_pending()
     inp = self._inputs()
-    if self._cell_until is not None and rules.blocker(inp) is not None:
+    if self._cell_until is not None and (rules.blocker(inp) is not None or not inp.cell_ok):
       # HL-FEAT(log-archive-cell): a press is good only while everything a session needs keeps holding. The car left Park, the
-      # tunnel dropped, there is nothing left to send: the press is over, and a later moment needs a new one.
-      self._cell_until = None
-      self._net["cell_ok"] = False
-      inp = self._inputs()
+      # tunnel dropped, there is nothing left to send, Wi-Fi is back: the press is over, and a later moment needs a new one.
+      inp = self._end_press(rules.blocker(inp))
     d = rules.decide(inp, self.mem)
     self.mem = d.mem
     if d.probe:
       self._maybe_write_state(force=True)   # "checking the server"
       code, detail = self._probe(inp, test=False)
       self.mem = rules.on_probe(self.mem, code, self.mono(), detail)
+      if inp.cell_ok and code != Code.ABORTED:   # aborted = something else stopped holding: the next pass says what
+        self._cell_failed = None if code == Code.OK else status_text.cell_failed_text(code, detail)
+        self._answer_press(code == Code.OK, self._cell_failed or status_text.CELL_SENDING)
       if self.mem.armed:
         d = rules.decide(self._inputs(), self.mem)
         self.mem = d.mem
     if d.start:
       self._run_session()
+
+  def _answer_press(self, ok: bool, text: str) -> None:
+    """HL-FEAT(log-archive-cell): what became of the press the button already got an answer to: the same request (same seq) with
+    the new text, which the button keeps showing. A request made since then is never overwritten."""
+    req = self.request
+    if req is None or req.get("name") != rules.REQUEST_SYNC_CELL or (req.get("ok"), req.get("text")) == (ok, text):
+      return
+    self.request = {**req, "ok": ok, "text": text}
+    self._maybe_write_state(force=True)
+
+  def _end_press(self, blocked: tuple[str, str, str | None] | None) -> rules.Inputs:
+    """the press in force is over without a session: say why. Its time ran out: the last server check's answer; else the first
+    thing that no longer holds. -> the inputs without the press"""
+    lapsed = not self._cell_press_live()
+    failed, self._cell_failed = self._cell_failed, None
+    self._cell_until = None
+    self._net["cell_ok"] = False
+    inp = self._inputs()
+    if not (lapsed and failed):
+      why = rules.cell_request_blocker(inp, rules.is_cell(inp.network) and self._tunnel_up()) or (blocked[1:] if blocked else None)
+      failed = status_text.cell_failed_text(*why) if why else "not possible now"
+    self._answer_press(False, failed)
+    return inp
 
   # -- the stop check (while a child runs or between two batches) -------------------------------------------------------------------
 
@@ -727,6 +752,7 @@ class LogArchiveDaemon:
     right now: set up, switched on, parked, not hot, on cellular, the home tunnel up, logs to send. The answer is why it will not
     run, or that it starts (this tick's rules pass, right after, probes the server through the tunnel and begins)."""
     self._cell_until = None                     # a new press never rides on an older one
+    self._cell_failed = None
     self._read_config()
     self._read_network(with_ssid=True)          # no press in force: cell_ok is False here, as cell_request_blocker wants
     self._read_pending()
@@ -741,7 +767,7 @@ class LogArchiveDaemon:
     self._cell_until = self.mono() + rules.CELL_GRANT_S
     self._rules_now = True
     self.log.event("log_archive_cell_press")
-    self._set_request(name, True, "sending over cellular")
+    self._set_request(name, True, status_text.CELL_SENDING)
 
   def _first_contact(self, name: str, dest: rules.Destination) -> None:
     if self._iface is None:
@@ -810,6 +836,8 @@ class LogArchiveDaemon:
         self._inputs()   # the pending count from the pruned queue: the done / stopped write must not show the pre-session count
       except Exception:
         self._log_limited("inputs")
+      if self.mem.ended_cell and self.mem.phase in (Phase.STOPPED, Phase.ERROR):   # HL-FEAT(log-archive-cell)
+        self._answer_press(False, status_text.cell_failed_text(self.mem.reason, self.mem.detail))
       self.log.event("log_archive_session_end", phase=self.mem.phase, reason=self.mem.reason, segments=s.done, bytes=s.done_bytes)
       self._maybe_write_state(force=True)
 

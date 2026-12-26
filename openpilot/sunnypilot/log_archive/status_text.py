@@ -168,6 +168,17 @@ def reason_text(reason, detail=None) -> str:
   return code_text(reason, detail)
 
 
+CELL_SENDING = "sending over cellular"
+CELL_NO_SERVER = "can't reach server"
+
+
+def cell_failed_text(code, detail=None) -> str:
+  """HL-FEAT(log-archive-cell): why a "send over cellular" press came to nothing, on its button: a Code, a stop or a Reason"""
+  if code == Code.UNREACHABLE:
+    return CELL_NO_SERVER
+  return _STOPS[code][0] if code in _STOPS else reason_text(code, detail)
+
+
 def code_text(code, detail=None) -> str:
   """a probe result as the test button shows it (2.4.8 'Status text' column)"""
   if code == Code.OK:

@@ -179,17 +179,19 @@ class _TestButton(BigButton):
 
 class _CellButton(BigButton):
   """HL-FEAT(log-archive-cell): 'send over cellular': writes the request and shows the watcher's answer (why not, or that it
-  starts). One press = one run; the watcher only runs it on cellular with the home tunnel up, parked, and never sends HD video."""
+  starts), then keeps showing what became of it (the same request with a new text). One press = one run; the watcher only runs it on cellular with the home tunnel up, parked, and never sends HD video."""
 
   def __init__(self):
     super().__init__("send over cellular", "needs the home tunnel", _texture("icons_mici/settings/device/update.png", 64, 75),
                      description="One archive run over cellular, through the home tunnel. Drive logs, then low-res video; never HD video. Parked only.")
     self._waiting_since: float | None = None
     self._sent_seq = None
+    self._answered_seq = None   # the press whose fate is shown
     self.set_click_callback(self._on_press)
 
   def _on_press(self):
     self._sent_seq = _request_seq(_state())
+    self._answered_seq = None
     ui_state.params.put(REQUEST_PARAM, rules.REQUEST_SYNC_CELL)
     self._waiting_since = time.monotonic()
     self.set_rotate_icon(True)
@@ -204,11 +206,18 @@ class _CellButton(BigButton):
 
   def poll(self):
     """the answer watch (LogArchivePage._update_state calls it every frame, like the test button's)"""
-    if self._waiting_since is None:
+    if self._waiting_since is None and self._answered_seq is None:
       return
     state = _state()
     req = state.get("request") if isinstance(state, dict) else None
+    if self._waiting_since is None:
+      if isinstance(req, dict) and req.get("name") == rules.REQUEST_SYNC_CELL and req.get("seq") == self._answered_seq:
+        text = str(req.get("text") or "")
+        if text and text != self.value:
+          self.set_value(text)
+      return
     if isinstance(req, dict) and req.get("name") == rules.REQUEST_SYNC_CELL and req.get("seq") != self._sent_seq:
+      self._answered_seq = req.get("seq")
       self._finish(str(req.get("text") or ("sending over cellular" if req.get("ok") else "not possible now")))
     elif time.monotonic() - self._waiting_since > TEST_TIMEOUT_S:
       self._finish(status_text.NOT_RUNNING if status_text.is_stale(state, _wall()) else "no answer, try again")
