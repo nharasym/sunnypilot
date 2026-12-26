@@ -197,10 +197,21 @@ class TestOrder(unittest.TestCase):
   def test_a_cellular_run_sends_logs_then_low_res_and_no_hd(self):
     try:
       self.segment(S1)
+      self.segment(S2)
+      self.env.net = ("cell4G", None)
       dm = self.daemon()
-      dm._read_pending()
-      dm._net["cell_ok"] = True
-      self.assertEqual([b.kind for b in dm._sendable()], [A.KIND_LOGS, A.KIND_LOWRES])
+      self.tick(dm)
+      self.assertEqual(self.sent, [])   # never by itself
+      self.params.d[D.TUNNEL_STATE_KEY] = {"state": "connected", "t": self.clock.mono()}
+      self.params.d[D.REQUEST_KEY] = R.REQUEST_SYNC_CELL
+      self.tick(dm)
+      self.assertEqual(self.sent, [logs(S1), logs(S2), [f"{S1}/{LOW}"], [f"{S2}/{LOW}"]])
+      phases = [st["phase"] for st in self.params.states]
+      self.assertIn(R.Phase.DONE, phases)                     # the run finished ...
+      self.assertNotIn(R.Phase.STOPPED, phases)
+      self.assertNotIn(R.Phase.ERROR, phases)
+      self.tick(dm, 200)
+      self.assertEqual(len(self.sent), 4)                     # ... and one press is one run: HD video waits for Wi-Fi
     finally:
       self.done()
 

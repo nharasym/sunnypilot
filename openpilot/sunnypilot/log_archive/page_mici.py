@@ -183,7 +183,7 @@ class _CellButton(BigButton):
 
   def __init__(self):
     super().__init__("send over cellular", "needs the home tunnel", _texture("icons_mici/settings/device/update.png", 64, 75),
-                     description="One archive run over cellular, through the home tunnel. Logs only, never HD video. Parked only.")
+                     description="One archive run over cellular, through the home tunnel. Drive logs, then low-res video; never HD video. Parked only.")
     self._waiting_since: float | None = None
     self._sent_seq = None
     self.set_click_callback(self._on_press)
