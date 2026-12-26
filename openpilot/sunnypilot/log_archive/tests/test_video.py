@@ -797,7 +797,7 @@ class TestWiring(unittest.TestCase):
     self.assertEqual(yaml_src.count("  - key: LogArchiveIncludeVideo\n"), 1)
     row = yaml_src.split("  - key: LogArchiveIncludeVideo\n", 1)[1].split("\n  - key: ", 1)[0]
     self.assertIn("    title: 'Archive: Include HD Video'\n", row)
-    for phrase in ("Logs always go first", "deleted only once its", "Default off."):
+    for phrase in ("Logs always go first, then the low-res video", "deleted only once its", "Default off."):
       self.assertIn(phrase, " ".join(row.split()))
     self.assertIn("    enablement:\n    - type: param\n      key: LogArchiveEnabled\n      equals: true", row)
 

@@ -117,14 +117,15 @@ class TestPending(_Base):
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
-  def test_marked_logs_never_revisited_no_qcamera_backfill(self):
+  def test_marked_logs_are_not_sent_again_and_their_low_res_video_still_is(self):
     try:
       p = self.mk(S1, ("rlog.zst", "qlog.zst", "qcamera.ts"))
       self.marks.marked |= {os.path.join(p, "rlog.zst"), os.path.join(p, "qlog.zst")}
-      self.assertEqual(self.arch().pending(False, None, True), [])
+      self.assertEqual(self.arch().pending(False, None, False), [])
+      self.assertEqual([[os.path.basename(f) for f in b.files] for b in self.arch().pending(False, None, True)], [["qcamera.ts"]])
       self.marks.marked.discard(os.path.join(p, "qlog.zst"))
       b = self.arch().pending(False, None, True)
-      self.assertEqual([os.path.basename(f) for f in b[0].files], ["qlog.zst", "qcamera.ts"])
+      self.assertEqual([[os.path.basename(f) for f in x.files] for x in b], [["qlog.zst"], ["qcamera.ts"]])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -191,11 +192,11 @@ class TestPayload(_Base):
     try:
       self.mk(S1, ("rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc", "ecamera.hevc", "dcamera.hevc"))
       off = self.arch().pending(False, None, False)[0]
-      on = self.arch().pending(False, None, True)[0]
+      on = self.arch().pending(False, None, True)
       self.assertEqual([os.path.basename(f) for f in off.files], ["rlog.zst", "qlog.zst"])
-      self.assertEqual([os.path.basename(f) for f in on.files], ["rlog.zst", "qlog.zst", "qcamera.ts"])
-      self.assertEqual(dict(on.sizes), {"rlog.zst": 100, "qlog.zst": 100, "qcamera.ts": 100})
-      self.assertEqual(on.bytes, 300)
+      self.assertEqual([[os.path.basename(f) for f in b.files] for b in on], [["rlog.zst", "qlog.zst"], ["qcamera.ts"]])
+      self.assertEqual([dict(b.sizes) for b in on], [{"rlog.zst": 100, "qlog.zst": 100}, {"qcamera.ts": 100}])
+      self.assertEqual([b.bytes for b in on], [200, 100])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -559,16 +560,17 @@ class TestTransferBatch(_Base):
       self.mk(S0)
       self.mk(S1, ("rlog.zst", "qlog.zst", "qcamera.ts"))
       a = self.arch()
-      runner = FakeRunner([_ok(), _ok(), _ok()])
+      runner = FakeRunner([_ok(), _ok(), _ok(), _ok()])
       for b in a.pending(False, None, True):
         A.transfer_batch(a, b, self.cfg(), runner, META, batch_list=self.batch_list())
-      self.assertEqual(len(runner.lists), 3)
+      self.assertEqual(len(runner.lists), 4)
       for lst in runner.lists:
         self.assertEqual(lst[-1], "hihy/log_archive/./archive_index.jsonl")
         self.assertTrue(all(x.startswith("media/0/realdata/./") for x in lst[:-1]))
       self.assertEqual(runner.lists[0][:-1], ["media/0/realdata/./boot/b1", "media/0/realdata/./boot/b2"])
       self.assertEqual(a.pending(False, None, True), [])
-      self.assertEqual([x["route"] for x in A.ArchiveIndex(self.files.index).lines()], ["boot", "0000000f--fedcba9876", "00000010--abcdef0123"])
+      self.assertEqual([x["route"] for x in A.ArchiveIndex(self.files.index).lines()], ["boot", "0000000f--fedcba9876", "00000010--abcdef0123",
+                                                                                          "00000010--abcdef0123"])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -1061,7 +1063,10 @@ class TestDeleteArchived(_DeleteBase):
       self.mk(S2)
       a = self.arch()
       b = a.pending(False, None, True)
-      a.complete(b[0], META)
+      mine = [x for x in b if x.name == S1]
+      a.complete(mine[0], META)
+      self.assertEqual(a.delete_archived(S1, False, None, True).kept, A.Keep.UNMARKED)   # the logs alone are not the whole segment
+      a.complete(mine[1], META)
       scans = a.full_scans
       out = a.delete_archived(S1, False, None, True)
       self.assertEqual((out.deleted, out.bytes, out.kept, out.error), (True, 500, None, None))
@@ -1579,7 +1584,7 @@ class TestSweep(_DeleteBase):
       self.archived("not-a-segment", ("rlog.zst", "qlog.zst"))
       a = self.arch(deleted_before_archive=7)
       before = a.pending(False, None, True)
-      self.assertEqual(self.names(before), [S1])
+      self.assertEqual([(b.name, b.kind) for b in before], [(S1, A.KIND_LOGS), (S2, A.KIND_LOWRES)])
       out = a.sweep_archived(False, None, True, 10, 25)
       self.assertEqual((out.deleted, out.failed), (1, 0))
       self.assertFalse(os.path.lexists(gone[0]))
@@ -1589,7 +1594,7 @@ class TestSweep(_DeleteBase):
       self.assertEqual(a.pending(False, None, True), before)
       self.assertEqual(a.deleted_before_archive, 7)
       self.assertEqual(A.summarize(a.pending(False, None, True), a.deleted_before_archive),
-                       {"segments": 1, "bytes": 200, "deleted_before_archive": 7})
+                       {"segments": 2, "bytes": 200 + before[1].bytes, "deleted_before_archive": 7})
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 

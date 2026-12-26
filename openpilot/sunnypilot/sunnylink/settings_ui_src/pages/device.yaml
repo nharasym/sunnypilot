@@ -86,8 +86,9 @@ sections:
   - key: LogArchiveIncludeQcamera
     widget: toggle
     title: 'Archive: Include Low-Res Dashcam Video'
-    description: Also copy the low-resolution dashcam video (about 110 MB per driving hour) for segments archived from now on. HD video
-      has its own switch below. Default on.
+    description: Also copy the low-resolution dashcam video (about 110 MB per driving hour). It goes after all the logs and before
+      any HD video, which has its own switch below. Segments still on the device whose logs were archived without it get it too. Each
+      segment's low-res video counts as one more item in the progress count. Default on.
     enablement:
     - type: param
       key: LogArchiveEnabled
@@ -97,8 +98,8 @@ sections:
     widget: toggle
     title: 'Archive: Include HD Video'
     description: Also copy the HD camera video the device records (about 2.3 GB per driving hour for each camera; the forward
-      and the wide camera are recorded together). Logs always go first, the oldest first, then the video; logs of segments that
-      finish meanwhile go before more video. With Delete From Device After Archiving on, a segment is deleted only once its
+      and the wide camera are recorded together). Logs always go first, then the low-res video if it is on, then the HD video, each the
+      oldest first; what finishes meanwhile keeps that order. With Delete From Device After Archiving on, a segment is deleted only once its
       video is on the server too. Off, HD video is never copied and is deleted with its segment. There is nothing to copy
       unless the device records HD video. Each segment's video counts as one more item in the progress count. Default off.
     enablement:

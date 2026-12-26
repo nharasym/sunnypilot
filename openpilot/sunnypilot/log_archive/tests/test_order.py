@@ -1,0 +1,209 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+HL-FEAT(log-archive-order): all logs, then all low-res video, then all HD video.
+Plain unittest, instance setUp only, temp dirs removed in each test's finally (the release gate runs no cleanups).
+"""
+import os
+import shutil
+import tempfile
+import unittest
+
+from openpilot.sunnypilot.log_archive import archiver as A
+from openpilot.sunnypilot.log_archive import log_archived as D
+from openpilot.sunnypilot.log_archive import rules as R
+from openpilot.sunnypilot.log_archive.tests import test_daemon as TD
+
+LOGS = ("rlog.zst", "qlog.zst")
+LOW = "qcamera.ts"
+HD = "fcamera.hevc"
+SIZES = {"rlog.zst": 3000, "qlog.zst": 1000, LOW: 500, HD: 50_000}
+S1, S2 = TD.SEG1, TD.SEG2
+NEW = "000001a7--abcdef0123--5"
+
+
+def logs(name):
+  return [f"{name}/{n}" for n in LOGS]
+
+
+class TestOrder(unittest.TestCase):
+  def setUp(self):
+    A.CHUNK_SEGMENTS = 1   # one rsync per batch: the order is what each one held
+    self.tmp = tempfile.mkdtemp()
+    self.clock = TD.Clock()
+    self.log_root = os.path.join(self.tmp, "media", "0", "realdata")
+    os.makedirs(self.log_root)
+    self.files = A.ArchiveFiles(os.path.join(self.tmp, "hihy", "log_archive"))
+    self.files.ensure_dir()
+    self.params = TD.FakeParams({D.ENABLED_KEY: True, D.QCAMERA_KEY: True, D.VIDEO_KEY: True, D.DESTINATION_KEY: TD.DEST,
+                                 "DongleId": "0123456789abcdef", "GitCommit": "dd139d2198aa"})
+    self.env = TD.FakeEnv(self.files)
+    self.runner = TD.FakeRunner()
+    self.marks = A.DictMarkStore()
+    A.write_allowed_networks(self.files.networks, ["home"])
+    A.write_known_hosts(self.files.known_hosts, TD.HOST_LINE)
+    for path, text in ((self.files.key, "private"), (self.files.pub, TD.PUB_LINE)):
+      with open(path, "w") as f:
+        f.write(text + "\n")
+    self.sent = []
+    self.after = {}   # nth rsync -> what happens while it runs
+
+  def done(self):
+    shutil.rmtree(self.tmp, ignore_errors=True)
+    A.CHUNK_SEGMENTS, A.CHUNK_BYTES = TD._CHUNK_DEFAULTS
+
+  def segment(self, name, names=(*LOGS, LOW, HD)):
+    d = os.path.join(self.log_root, name)
+    os.makedirs(d, exist_ok=True)
+    for n in names:
+      self.write(os.path.join(d, n), SIZES[n])
+    return d
+
+  def write(self, path, size):
+    with open(path, "wb") as f:
+      f.write(b"x" * size)
+    t = self.clock.wall() - 100.0
+    os.utime(path, (t, t))
+
+  def daemon(self):
+    batch_list = os.path.join(self.tmp, "shm", "batch.txt")
+
+    def one(should_stop):
+      with open(batch_list) as f:
+        self.sent.append([ln.split("/./", 1)[1] for ln in f.read().splitlines() if "archive_index" not in ln])
+      self.after.get(len(self.sent), lambda: None)()
+      return TD._ok()
+
+    self.runner.transfers = [one] * 50
+    dm = D.LogArchiveDaemon(self.params, TD.FakeSM(self.clock), self.runner, self.env, files=self.files, log_root=self.log_root,
+                            source_root=self.tmp + "/", batch_list=batch_list, marks=self.marks,
+                            mono=self.clock.mono, wall=self.clock.wall, sleep=self.clock.sleep)
+    dm.setup()
+    return dm
+
+  def tick(self, dm, n=10):
+    for _ in range(n):
+      self.clock.t += 1.0
+      dm.tick()
+
+  def test_three_steps_each_oldest_first(self):
+    try:
+      self.segment(S2)
+      self.segment(S1)
+      dm = self.daemon()
+      self.tick(dm)
+      self.assertEqual(self.sent, [logs(S1), logs(S2), [f"{S1}/{LOW}"], [f"{S2}/{LOW}"], [f"{S1}/{HD}"], [f"{S2}/{HD}"]])
+      self.assertEqual(dm.mem.phase, R.Phase.DONE)
+      stats = self.params.d[D.STATS_KEY]
+      # lifetime: segments are counted once, with their logs; the low-res bytes stay in the plain byte count
+      self.assertEqual((stats["segments"], stats["bytes"], stats["video_segments"], stats["video_bytes"]), (2, 9000, 2, 100_000))
+      totals = [s["transfer"]["total"] for s in self.params.states if s["phase"] == "transferring"]
+      self.assertEqual(set(totals), {6})
+      self.tick(dm, 80)
+      self.assertEqual(len(self.sent), 6)
+    finally:
+      self.done()
+
+  def test_an_rsync_never_mixes_the_steps(self):
+    try:
+      A.CHUNK_SEGMENTS = 10
+      self.segment(S1)
+      self.segment(S2)
+      self.tick(self.daemon())
+      self.assertEqual(self.sent, [logs(S1) + logs(S2), [f"{S1}/{LOW}", f"{S2}/{LOW}"], [f"{S1}/{HD}", f"{S2}/{HD}"]])
+    finally:
+      self.done()
+
+  def test_what_finishes_during_low_res_sends_its_logs_first(self):
+    try:
+      self.params.d[D.VIDEO_KEY] = False
+      self.segment(S1)
+      self.segment(S2)
+      self.after = {3: lambda: self.segment(NEW)}
+      dm = self.daemon()
+      self.tick(dm)
+      self.assertEqual(self.sent, [logs(S1), logs(S2), [f"{S1}/{LOW}"], logs(NEW), [f"{S2}/{LOW}"]])
+      self.tick(dm, 30)   # its own low-res video: the next session, never forgotten
+      self.assertEqual(self.sent[5:], [[f"{NEW}/{LOW}"]])
+    finally:
+      self.done()
+
+  def test_what_finishes_during_hd_sends_its_logs_and_low_res_first(self):
+    try:
+      self.segment(S1)
+      self.segment(S2)
+      self.after = {5: lambda: self.segment(NEW)}
+      self.tick(self.daemon())
+      self.assertEqual(self.sent[4:8], [[f"{S1}/{HD}"], logs(NEW), [f"{NEW}/{LOW}"], [f"{S2}/{HD}"]])
+    finally:
+      self.done()
+
+  def test_low_res_that_keeps_growing_does_not_hold_hd_back(self):
+    try:
+      d = self.segment(S1)
+      self.after = {n: (lambda n=n: self.write(os.path.join(d, LOW), 500 + n)) for n in (2, 3)}
+      self.tick(self.daemon())
+      self.assertEqual(self.sent[:4], [logs(S1), [f"{S1}/{LOW}"], [f"{S1}/{LOW}"], [f"{S1}/{HD}"]])
+      self.assertFalse(self.marks.is_marked(os.path.join(d, LOW)))
+    finally:
+      self.done()
+
+  def test_the_low_res_switch_going_off_mid_session_drops_what_is_queued(self):
+    try:
+      self.segment(S1)
+      self.segment(S2)
+      self.after = {3: lambda: self.params.d.update({D.QCAMERA_KEY: False})}
+      dm = self.daemon()
+      self.tick(dm)
+      self.assertEqual(self.sent, [logs(S1), logs(S2), [f"{S1}/{LOW}"], [f"{S1}/{HD}"], [f"{S2}/{HD}"]])
+      self.assertEqual([s["transfer"]["total"] for s in self.params.states if s["phase"] == "transferring"][-1], 5)
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 0)
+    finally:
+      self.done()
+
+  def test_a_segment_is_deleted_only_after_its_last_step(self):
+    for video in (False, True):
+      try:
+        self.params.d.update({D.DELETE_KEY: True, D.VIDEO_KEY: video})
+        d = self.segment(S1)
+        there = []
+        self.after = {n: (lambda: there.append(os.path.isdir(d))) for n in (1, 2, 3)}
+        self.tick(self.daemon())
+        self.assertEqual(there, [True] * (3 if video else 2))   # still on the device while each step goes up
+        self.assertFalse(os.path.exists(d))
+      finally:
+        self.done()
+      self.setUp()
+    self.done()
+
+  def test_low_res_is_sent_for_logs_that_went_earlier_and_switching_it_on_is_seen_at_once(self):
+    try:
+      d = self.segment(S1, (*LOGS, LOW))
+      for n in LOGS:
+        self.marks.mark(os.path.join(d, n))
+      a = A.Archiver(self.log_root, marks=self.marks, wall=self.clock.wall, mono=self.clock.mono)
+      self.assertEqual(a.pending(False, None, False), [])
+      self.assertEqual([(b.name, b.kind) for b in a.pending(False, None, True)], [(S1, A.KIND_LOWRES)])
+      shutil.rmtree(d)   # the stock deleter: low-res video lost is not logs lost
+      a.invalidate()
+      self.assertEqual(a.pending(False, None, True), [])
+      self.assertEqual(a.deleted_before_archive, 0)
+    finally:
+      self.done()
+
+  def test_a_cellular_run_sends_logs_then_low_res_and_no_hd(self):
+    try:
+      self.segment(S1)
+      dm = self.daemon()
+      dm._read_pending()
+      dm._net["cell_ok"] = True
+      self.assertEqual([b.kind for b in dm._sendable()], [A.KIND_LOGS, A.KIND_LOWRES])
+    finally:
+      self.done()
+
+
+if __name__ == "__main__":
+  unittest.main()

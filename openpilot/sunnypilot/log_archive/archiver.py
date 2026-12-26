@@ -9,7 +9,7 @@ HL-FEAT(log-archive): what the log archive watcher sends and what it remembers (
 - the private files under /data/hihy/log_archive (0700 dir, 0600 files, tmp + rename writes): networks.json, saved_networks.json,
   current_network.json, known_hosts, the key paths, archive_index.jsonl;
 - the realdata scan: complete segments only (no *.lock, every payload file quiet for QUIET_S, never the live route's newest segment
-  while started), payload rlog + qlog (+ qcamera.ts when the switch is on), boot/ and crash/ first, oldest first; incremental with a
+  while started), payload rlog + qlog (qcamera.ts by its switch), boot/ and crash/ first, oldest first; incremental with a
   full rescan every FULL_RESCAN_S; the deleted-before-archive counter;
 - MarkStore: the per-file xattr user.hihy.archive = b'1' (system/loggerd/xattr_cache), or a dict for tests;
 - ArchiveIndex: the append-only JSON-lines index (write + fsync BEFORE any mark), torn last line truncated at construction;
@@ -25,8 +25,11 @@ HL-FEAT(log-archive): what the log archive watcher sends and what it remembers (
   a bounded number per call. Neither ever touches the deleted-before-archive counter. A file whose size changed after the scan is
   not marked by complete() (r95). Both take an optional `only` set (segments the index shows were sent to the CURRENT server).
 
+- HL-FEAT(log-archive-order): three steps: every segment's logs, then every segment's low-res video (Batch.kind "lowres", the
+  LogArchiveIncludeQcamera switch), then HD video, each oldest first. The low-res video is also sent for segments whose logs went
+  earlier without it;
 - HL-FEAT(log-archive-video): HD video (the LogArchiveIncludeVideo switch, default off). With it on, a segment's fcamera / ecamera /
-  dcamera .hevc files are a second batch of that segment (Batch.kind "video"). Every video batch comes AFTER every log batch in
+  dcamera .hevc files are a batch of their own (Batch.kind "video"). Every video batch comes AFTER every other batch in
   pending(), a segment is finished only when its logs AND its video are marked, video is also sent for segments whose logs went
   earlier, and the delete checks ask for the video's marks and index lines like they do for the logs. With it off nothing here
   differs from before: video is neither sent nor asked about, and a delete takes it with the segment.
@@ -55,8 +58,10 @@ IMMEDIATE_DIRS = ("boot", "crash")
 LOG_NAMES = ("rlog.zst", "rlog", "qlog.zst", "qlog")
 QCAMERA = "qcamera.ts"
 VIDEO_NAMES = ("fcamera.hevc", "ecamera.hevc", "dcamera.hevc")   # HL-FEAT(log-archive-video): forward, wide and cabin HD video (loggerd.h)
-KIND_LOGS = "logs"      # a segment's rlog / qlog (+ qcamera.ts), or a boot / crash batch
+KIND_LOGS = "logs"      # a segment's rlog / qlog, or a boot / crash batch
+KIND_LOWRES = "lowres"  # HL-FEAT(log-archive-order): a segment's qcamera.ts
 KIND_VIDEO = "video"    # a segment's HD video files
+KIND_ORDER = (KIND_LOGS, KIND_LOWRES, KIND_VIDEO)   # the send order: all of one kind before any of the next
 EXIT_VANISHED = 24      # rsync: some source files vanished (the deleter took them): benign
 EXIT_PARTIAL = 23       # rsync: some files not transferred; benign only when every error is a missing source (2.4.6)
 CHUNK_SEGMENTS = 10     # r95: segments per rsync (one ssh connection + one rsync start for the lot)
@@ -312,7 +317,7 @@ class Batch:
   files: tuple[str, ...]         # absolute paths, in send order
   sizes: tuple[tuple[str, int], ...]   # (basename, bytes) per file, same order
   dir_mtime: float
-  kind: str = KIND_LOGS          # KIND_VIDEO: the segment's HD video, a batch of its own that goes after every log batch
+  kind: str = KIND_LOGS          # KIND_LOWRES / KIND_VIDEO: the segment's video, batches of their own, sent in KIND_ORDER
 
   @property
   def bytes(self) -> int:
@@ -404,7 +409,7 @@ class Archiver:
     self._quiet_s = quiet_s
     self._full_rescan_s = full_rescan_s
     self._sweep_relist_s = sweep_relist_s
-    self._done: set[str] = set()          # segment dirs whose logs are all marked (never revisited) or that hold nothing to send
+    self._done: set[str] = set()          # segment dirs whose payload is all marked (never revisited) or that hold nothing to send
     self._seen_pending: set[str] = set()  # segment dirs pending at the last full scan (the vanished-unmarked counter)
     self._s = _ScanState()
     self.full_scans = 0
@@ -427,15 +432,15 @@ class Archiver:
 
   def pending(self, started: bool, current_route: str | None, include_qcamera: bool, count_deleted: bool = True,
               include_video: bool = False) -> list[Batch]:
-    """Rule E: the batches to send, boot/ and crash/ first, then segments' logs oldest first, then (include_video) segments' HD
-    video oldest first. count_deleted False (the archive is off or not set up): a pending directory the deleter removes is
-    forgotten without bumping the deleted-before-archive counter."""
+    """Rule E: the batches to send, boot/ and crash/ first, then segments' logs, then (include_qcamera) their low-res video,
+    then (include_video) their HD video, each oldest first. count_deleted False (the archive is off or not set up): a pending
+    directory the deleter removes is forgotten without bumping the deleted-before-archive counter."""
     dirs = self._list_dirs()
     s = self._s
     now_m = self._mono()
     video = bool(include_video)
-    if video != s.include_video:
-      self._done.clear()   # "finished" was judged under the other setting: every directory is looked at again
+    if (bool(include_qcamera), video) != (s.include_qcamera, s.include_video):
+      self._done.clear()   # "finished" was judged under other settings: every directory is looked at again
     due = (now_m - s.last_full >= self._full_rescan_s or len(dirs) != s.dir_count
            or (started, current_route or None, bool(include_qcamera), video) != (s.started, s.current_route, s.include_qcamera, s.include_video)
            or (s.hold_until is not None and self._wall() >= s.hold_until))
@@ -459,12 +464,12 @@ class Archiver:
       self.deleted_before_archive += len(vanished)
     self._done &= present
 
-    batches: list[Batch] = []
+    by_kind: dict[str, list[Batch]] = {k: [] for k in KIND_ORDER}
     for name in IMMEDIATE_DIRS:
       if name in present:
         b, hold = self._scan_immediate(name, now)
         if b is not None:
-          batches.append(b)
+          by_kind[KIND_LOGS].append(b)
         if hold is not None:
           holds.append(hold)
 
@@ -474,26 +479,24 @@ class Archiver:
       live_newest = max(live, key=lambda n: parse_segment_name(n)[1]) if live else None
 
     seen: set[str] = set()
-    videos: list[Batch] = []
     for name in sorted((n for n in dirs if n not in IMMEDIATE_DIRS), key=_dir_sort_key):
       if name in self._done or name == live_newest:
         continue
       try:
-        b, done, hold, v = self._scan_segment(name, include_qcamera, now, include_video)
+        found, done, hold = self._scan_segment(name, include_qcamera, now, include_video)
       except OSError:
         continue   # a file vanished mid-scan (xattr/stat raised): next scan decides
       if done:
         self._done.add(name)
       if hold is not None:
         holds.append(hold)
-      if b is not None:
-        batches.append(b)
-        seen.add(name)   # pending LOGS only: the deleted-before-archive counter and the sweep's skip list are about logs
-      if v is not None:
-        videos.append(v)
+      for b in found:
+        by_kind[b.kind].append(b)
+        if b.kind == KIND_LOGS:
+          seen.add(name)   # pending LOGS only: the deleted-before-archive counter and the sweep's skip list are about logs
     self._seen_pending = seen
     s.hold_until = min(holds) if holds else None
-    s.pending = batches + videos   # HL-FEAT(log-archive-video): every log batch before any video batch
+    s.pending = [b for k in KIND_ORDER for b in by_kind[k]]   # HL-FEAT(log-archive-order)
     self.full_scans += 1
 
   def _payload_names(self, names: set[str], include_qcamera: bool) -> tuple[list[str], list[str]]:
@@ -504,35 +507,35 @@ class Archiver:
   def _video_names(self, names: set[str], include_video: bool) -> list[str]:
     return [n for n in VIDEO_NAMES if n in names] if include_video else []
 
+  def _names_by_kind(self, names: set[str], include_qcamera: bool, include_video: bool) -> dict[str, list[str]]:
+    """what of a segment is sent under these switches, by batch kind"""
+    logs, lowres = self._payload_names(names, include_qcamera)
+    return {KIND_LOGS: logs, KIND_LOWRES: lowres, KIND_VIDEO: self._video_names(names, include_video)}
+
   def _scan_segment(self, name: str, include_qcamera: bool, now: float,
-                    include_video: bool = False) -> tuple[Batch | None, bool, float | None, Batch | None]:
-    """(the log batch or None, finished, hold-until or None, the video batch or None)"""
+                    include_video: bool = False) -> tuple[list[Batch], bool, float | None]:
+    """(a batch per kind with something unmarked, finished, hold-until or None)"""
     parsed = parse_segment_name(name)
     if parsed is None:
-      return None, True, None, None   # not a segment directory: nothing of ours, never revisited
+      return [], True, None   # not a segment directory: nothing of ours, never revisited
     path = os.path.join(self.log_root, name)
     names = set(os.listdir(path))
     if any(n.endswith(".lock") for n in names):
-      return None, False, None, None  # still being written (or a stale lock from a power cut: cleared at the next boot)
-    logs, extra = self._payload_names(names, include_qcamera)
-    if not logs:
-      return None, True, None, None   # no log here: nothing of this directory is sent, its video neither
-    video = self._video_names(names, include_video)
-    unmarked_logs = [n for n in logs if not self.marks.is_marked(os.path.join(path, n))]
-    unmarked_video = [n for n in video if not self.marks.is_marked(os.path.join(path, n))]
-    if not unmarked_logs and not unmarked_video:
-      return None, True, None, None   # rlog + qlog (and the video, when it is sent) archived: never revisited (no qcamera backfill)
-    send = unmarked_logs + [n for n in extra if not self.marks.is_marked(os.path.join(path, n))] if unmarked_logs else []
-    stats = {n: os.stat(os.path.join(path, n)) for n in logs + extra + video}
+      return [], False, None  # still being written (or a stale lock from a power cut: cleared at the next boot)
+    payload = self._names_by_kind(names, include_qcamera, include_video)
+    if not payload[KIND_LOGS]:
+      return [], True, None   # no log here: nothing of this directory is sent, its video neither
+    unmarked = {k: [n for n in ns if not self.marks.is_marked(os.path.join(path, n))] for k, ns in payload.items()}
+    if not any(unmarked.values()):
+      return [], True, None   # everything the switches ask for is archived: never revisited
+    stats = {n: os.stat(os.path.join(path, n)) for ns in payload.values() for n in ns}
     newest = max(st.st_mtime for st in stats.values())
     if now - newest < self._quiet_s:
-      return None, False, newest + self._quiet_s, None
+      return [], False, newest + self._quiet_s
     dir_mtime = os.stat(path).st_mtime
-    batch = Batch(name=name, route=parsed[0], seg=parsed[1], files=tuple(os.path.join(path, n) for n in send),
-                  sizes=tuple((n, stats[n].st_size) for n in send), dir_mtime=dir_mtime) if send else None
-    vbatch = Batch(name=name, route=parsed[0], seg=parsed[1], files=tuple(os.path.join(path, n) for n in unmarked_video),
-                   sizes=tuple((n, stats[n].st_size) for n in unmarked_video), dir_mtime=dir_mtime, kind=KIND_VIDEO) if unmarked_video else None
-    return batch, False, None, vbatch
+    return [Batch(name=name, route=parsed[0], seg=parsed[1], files=tuple(os.path.join(path, n) for n in ns),
+                  sizes=tuple((n, stats[n].st_size) for n in ns), dir_mtime=dir_mtime, kind=k)
+            for k, ns in unmarked.items() if ns], False, None
 
   def _scan_immediate(self, name: str, now: float) -> tuple[Batch | None, float | None]:
     path = os.path.join(self.log_root, name)
@@ -592,30 +595,27 @@ class Archiver:
       except FileNotFoundError:
         pass
     s = self._s
-    s.pending = [b for b in s.pending if (b.name, b.kind) != (batch.name, batch.kind)]   # the segment's other batch stays
+    s.pending = [b for b in s.pending if (b.name, b.kind) != (batch.name, batch.kind)]   # the segment's other batches stay
     if batch.kind == KIND_LOGS:
       self._seen_pending.discard(batch.name)
     if not batch.immediate:
-      logs_ok, video_ok = self._all_marked(batch.name, bool(s.include_video))
-      if logs_ok and video_ok:
+      ok = self._all_marked(batch.name, bool(s.include_qcamera), bool(s.include_video))
+      if all(ok.values()):
         self._done.add(batch.name)
-      elif not (logs_ok if batch.kind == KIND_LOGS else video_ok):
+      elif not ok[batch.kind]:
         self.invalidate()   # a file of THIS batch was not marked (it changed after the scan): looked at again
     elif changed:
       self.invalidate()
     return line
 
-  def _all_marked(self, name: str, include_video: bool) -> tuple[bool, bool]:
-    """(every log of the directory is marked, every HD video file is marked or video is not being sent)"""
+  def _all_marked(self, name: str, include_qcamera: bool, include_video: bool) -> dict[str, bool]:
+    """by batch kind: every file of the directory that is sent under these switches is marked"""
     path = os.path.join(self.log_root, name)
     try:
-      names = set(os.listdir(path))
-      logs = all(self.marks.is_marked(os.path.join(path, n)) for n in LOG_NAMES if n in names)
-      video = all(self.marks.is_marked(os.path.join(path, n)) for n in self._video_names(names, include_video))
-      return logs, video
+      payload = self._names_by_kind(set(os.listdir(path)), include_qcamera, include_video)
+      return {k: all(self.marks.is_marked(os.path.join(path, n)) for n in ns) for k, ns in payload.items()}
     except OSError:
-      return False, False
-
+      return dict.fromkeys(KIND_ORDER, False)
 
   # -- delete after archiving (r91) -------------------------------------------------------------------------------------------------
 
@@ -760,7 +760,7 @@ class Archiver:
 
 def summarize(batches: Sequence[Batch], deleted_before_archive: int) -> dict:
   """The status `pending` block: directories with something to send (boot/crash count as one each; a segment whose logs and
-  video both wait counts once, so the count is still minutes of driving), bytes, the deleted counter."""
+  video all wait counts once, so the count is still minutes of driving), bytes, the deleted counter."""
   return {"segments": len({b.name for b in batches}), "bytes": sum(b.bytes for b in batches),
           "deleted_before_archive": int(deleted_before_archive)}
 
@@ -869,7 +869,7 @@ class ChunkOutcome:
 def make_chunks(batches: Sequence[Batch], max_segments: int | None = None, max_bytes: int | None = None) -> list[list[Batch]]:
   """Order kept. A boot/crash batch is a chunk of its own; segments fill a chunk until `max_segments` or `max_bytes` (a segment
   alone over the cap still forms a chunk by itself). The caps default to CHUNK_SEGMENTS / CHUNK_BYTES as they are now. A chunk
-  holds one kind: the first video batch starts a new chunk (a segment's logs and video never share an rsync)."""
+  holds one kind: the first batch of the next kind starts a new chunk (a segment's logs and video never share an rsync)."""
   max_segments = CHUNK_SEGMENTS if max_segments is None else max_segments
   max_bytes = CHUNK_BYTES if max_bytes is None else max_bytes
   chunks: list[list[Batch]] = []

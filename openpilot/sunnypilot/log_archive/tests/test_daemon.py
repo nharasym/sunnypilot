@@ -1294,10 +1294,11 @@ class TestDeleteAfterUpload(_Base):
           f.write(b"q" * 200)
         t = self.clock.wall() - 100.0
         os.utime(os.path.join(d, "qcamera.ts"), (t, t))
+      self.env.net = ("cell4G", None)                                           # no session: the sweep alone
       dm = self.logged()
       self.tick(dm, 80)
       self.assertEqual(len(self.left()), 2)                                     # clip is payload and unmarked: kept
-      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 0)
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["segments"], 2)    # ... and waits for its turn
       self.params.d[D.QCAMERA_KEY] = False
       self.tick(dm, 80)
       self.assertEqual(self.left(), [])                                         # clip is no payload: the whole folder goes
@@ -1414,8 +1415,10 @@ class TestDeleteAfterUpload(_Base):
       self.assertEqual(dm.mem.phase, R.Phase.DONE)
       self.assertEqual(sorted(os.listdir(d1)), ["qcamera.ts", "qlog.zst", "rlog.zst"])   # not by the batch, not by this tick's sweep
       self.assertEqual(self.log.named("log_archive_deleted"), [])
+      transfers = len(self.index_lines())
       self.tick(dm, 80)
-      self.assertEqual(self.left(), [SEG1])
+      self.assertEqual([sorted(ln["files"]) for ln in self.index_lines()[transfers:]], [["qcamera.ts"]])   # the next session sends it ...
+      self.assertEqual(self.left(), [])                                         # ... and only then the segment goes
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 

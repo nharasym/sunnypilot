@@ -30,9 +30,12 @@ Delete after archiving (LogArchiveDeleteAfterUpload, default off; every delete r
     so the 1 s tick (request read, park counter) keeps its cadence and driving off ends the sweep within a tick;
   - every delete is archiver.delete_archived(): the checks are made on the disk right then. A failed delete is logged (rate
     limited) and never fails or stalls anything; LogArchiveStats gains deleted_after_archive(+_bytes) once something was deleted.
+Send order (HL-FEAT(log-archive-order)): all logs, then all low-res video (LogArchiveIncludeQcamera), then all HD video, each
+  oldest first; before each chunk of video, whatever finished meanwhile and belongs to an earlier step goes first. The low-res
+  video is an item of its own in "n of total", and is also sent for segments whose logs went earlier without it.
 HD video (HL-FEAT(log-archive-video), LogArchiveIncludeVideo, default off; read where the low-res video switch is read):
-  - every session sends all the logs it knows of first, then HD video, oldest first; before each chunk of video it looks for
-    logs that finished meanwhile (the car records on while parked with the engine on) and sends those first;
+  - the last step of the send order: it waits for every log and low-res video, also for those that finish while it is going
+    up (the car records on while parked with the engine on);
   - with delete after archiving on, a segment goes only once its video is on the server too; with the video switch off the
     video is never asked about and goes with the segment, as before;
   - a segment's video is one more item in a session's "n of total"; the pending count stays in segments.
@@ -76,7 +79,7 @@ STATS_VERSION = 1
 SWEEP_MAX_DELETES = 4        # delete after archiving: segment directories removed per idle tick (600 directories = 2.5 minutes)
 SWEEP_MAX_EXAMINED = 25      # ... directories looked at per idle tick (a listing + a few xattr reads each)
 SWEEP_BUDGET_S = 0.5         # ... and no new directory is started once a tick's sweep has run this long
-LOG_TRIES = 2                # HL-FEAT(log-archive-video): a log batch is sent at most this often in one session (once more before video goes on)
+LOG_TRIES = 2                # HL-FEAT(log-archive-order): a log or low-res batch is sent at most this often in one session
 
 _EMPTY_LAST = {"ok_ts": None, "segments": 0, "bytes": 0, "error": None, "error_ts": None}
 
@@ -818,14 +821,14 @@ class LogArchiveDaemon:
     self.transfer = rules.transfer_block(s.started_ts, name, s.handled + s.shown + 1, s.total, done_bytes, s.bytes_total, speed)
 
   def _drop_pending(self, batch: archiver.Batch) -> None:
-    """off the status queue: this batch only (a segment's video batch stays when its log batch is done, and the other way round)"""
+    """off the status queue: this batch only (a segment's video batches stay when its log batch is done, and the other way round)"""
     self._pending = [p for p in self._pending if (p.name, p.kind) != (batch.name, batch.kind)]
 
-  def _new_logs(self, s: _Session, queue: list[list[archiver.Batch]], tries: dict[str, int]) -> list[archiver.Batch]:
-    """HL-FEAT(log-archive-video): the log batches that are pending on the disk right now and not waiting in this session's
-    queue: segments that finished while video was going up, and logs of this session that did not get marked (a file that grew
-    during its send, a file rsync reported vanished). They join the session and are sent before the next chunk of video; a
-    name is taken at most LOG_TRIES times in a session, so logs that keep failing cannot hold the video back for ever. Any
+  def _new_earlier(self, s: _Session, queue: list[list[archiver.Batch]], tries: dict[tuple[str, str], int]) -> list[archiver.Batch]:
+    """HL-FEAT(log-archive-order): the batches of the steps before the queue's next one (logs; before HD video low-res video
+    too) that are pending on the disk right now and not waiting in this session's queue: segments that finished while video
+    was going up, and files of this session that did not get marked (a file that grew during its send, a file rsync reported vanished). They join the session and are sent before the next chunk of video; a
+    batch is taken at most LOG_TRIES times in a session, so files that keep failing cannot hold the video back for ever. Any
     failure = none (the next session finds them)."""
     mine = list(self._pending)         # the status queue as this session left it
     try:
@@ -833,36 +836,38 @@ class LogArchiveDaemon:
         self.archiver.invalidate()     # look at the disk now: a segment that finished a moment ago must not wait a minute behind video
       self._read_pending()             # a scan that failed leaves an empty queue (and has logged it)
       queued = {(b.name, b.kind) for chunk in queue for b in chunk}
-      fresh = [b for b in self._pending if b.kind == archiver.KIND_LOGS and (b.name, b.kind) not in queued
-               and tries.get(b.name, 0) < LOG_TRIES]
+      earlier = archiver.KIND_ORDER[:archiver.KIND_ORDER.index(queue[0][0].kind)]
+      fresh = [b for b in self._pending if b.kind in earlier and (b.name, b.kind) not in queued
+               and tries.get((b.name, b.kind), 0) < LOG_TRIES]
       if not self._pending:
         self._pending = mine           # the session still has video to send: the status must not say "nothing waiting"
       for b in fresh:
-        tries[b.name] = tries.get(b.name, 0) + 1
+        tries[(b.name, b.kind)] = tries.get((b.name, b.kind), 0) + 1
       s.total += len(fresh)
       s.bytes_total += sum(b.bytes for b in fresh)
       return fresh
     except Exception:
       self._pending = mine
-      self._log_limited("new logs")
+      self._log_limited("new earlier batches")
       return []
 
   def _run_chunks(self, s: _Session, batches: list[archiver.Batch], cfg, meta: dict, dest) -> bool:
     """True when every chunk went through (the queue drained); False when the session ended early (stop, failure)."""
-    tries = {b.name: 1 for b in batches if b.kind == archiver.KIND_LOGS}
+    tries = {(b.name, b.kind): 1 for b in batches}
     queue = archiver.make_chunks(batches)
     while queue:
-      if queue[0][0].kind == archiver.KIND_VIDEO:
-        fresh = self._new_logs(s, queue, tries)
-        if not self._video:
-          # the video switch went off (the scan just made read it; a failed read leaves it on): what is queued of video stays here
-          dropped = [b for chunk in queue for b in chunk if b.kind == archiver.KIND_VIDEO]
-          queue = [chunk for chunk in queue if chunk[0].kind != archiver.KIND_VIDEO]
+      if queue[0][0].kind != archiver.KIND_LOGS:
+        fresh = self._new_earlier(s, queue, tries)
+        # a video switch that went off (the scan just made read both; a failed read leaves them on): what is queued of it stays here
+        off = {k for k, on in ((archiver.KIND_LOWRES, self._qcam), (archiver.KIND_VIDEO, self._video)) if not on}
+        if off:
+          dropped = [b for chunk in queue for b in chunk if b.kind in off]
+          queue = [chunk for chunk in queue if chunk[0].kind not in off]
           s.total -= len(dropped)
           s.bytes_total -= sum(b.bytes for b in dropped)
-          self._pending = [p for p in self._pending if p.kind != archiver.KIND_VIDEO]   # ... and is no longer waiting, as the status counts it
+          self._pending = [p for p in self._pending if p.kind not in off]   # ... and is no longer waiting, as the status counts it
         if fresh:
-          queue = archiver.make_chunks(fresh) + queue   # logs before video: the ones that finished meanwhile, the ones not yet marked
+          queue = archiver.make_chunks(fresh) + queue   # in KIND_ORDER: what finished meanwhile, what is not yet marked
         if not queue:
           break
       chunk = queue.pop(0)
@@ -955,7 +960,8 @@ class LogArchiveDaemon:
       self.stats["video_segments"] = int(self.stats.get("video_segments") or 0) + 1
       self.stats["video_bytes"] = int(self.stats.get("video_bytes") or 0) + batch.bytes
     else:
-      self.stats["segments"] = int(self.stats.get("segments") or 0) + 1
+      if batch.kind == archiver.KIND_LOGS:   # low-res video adds bytes only: its segment was counted with its logs
+        self.stats["segments"] = int(self.stats.get("segments") or 0) + 1
       self.stats["bytes"] = int(self.stats.get("bytes") or 0) + batch.bytes
     self.stats["last_ok_ts"] = self.last["ok_ts"]
     self._write_stats()
