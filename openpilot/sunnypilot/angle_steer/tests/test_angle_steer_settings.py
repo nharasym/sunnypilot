@@ -158,7 +158,8 @@ class TestVehicleYamlItems(unittest.TestCase):
     for key in (KEY, FEEL):
       self.assertEqual(1, self.text.count(f"- key: {key}\n"), key)
     # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
-    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL], [k for k, _ in self.items][-4:])
+    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce"], [k for k, _ in self.items][-5:])
 
   def test_toggles_that_need_a_car_restart(self):
     for key, title in ((KEY, "Angle Steering"), (FEEL, "Torque-Like Feel")):
@@ -192,7 +193,8 @@ class TestCompiledSettingsJson(unittest.TestCase):
     for key in (KEY, FEEL):
       self.assertEqual(1, len([item for item in _json_items(self.schema) if item["key"] == key]), key)
     # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
-    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL], self.keys[-4:])
+    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce"], self.keys[-5:])
 
   def test_compiled_items_fields_and_key_order(self):
     for key in (KEY, FEEL):
@@ -315,7 +317,9 @@ class TestSettingsPy(unittest.TestCase):
     i = self.stmts.index("sc.add_widget(home_tunnel_row_mici())")
     self.assertEqual(["sc._items.insert(3, sc._items.pop())", "sc.add_widget(angle_steer_row_mici())", "sc._items.insert(4, sc._items.pop())",
                       "sc.add_widget(torque_feel_row_mici())", "sc._items.insert(5, sc._items.pop())"], self.stmts[i + 1:i + 6])
-    self.assertIn(f"from openpilot.sunnypilot.angle_steer.page_mici import angle_steer_row_mici, torque_feel_row_mici  # {MARKER}", self.src)
+    # HL-FEAT(angle-limit), changed on purpose: its row's factory is imported on the same line
+    rows = "angle_limit_row_mici, angle_steer_row_mici, torque_feel_row_mici"
+    self.assertIn(f"from openpilot.sunnypilot.angle_steer.page_mici import {rows}  # {MARKER}", self.src)
 
   def test_the_rows_before_them_keep_their_places(self):
     i = self.stmts.index("sc = device_panel._scroller")

@@ -9,6 +9,7 @@ from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.sunnypilot.car.toyota.angle_limit import ANGLE_LIMIT_BASE  # HL-FEAT(angle-limit)
 from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE  # HL-FEAT(torque-cap)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -172,6 +173,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "ToyotaGasReleaseNoBrake",  # HL-FIX(handback-permit): no brake permission at the hand-back after the accelerator
     "ToyotaAngleSteering",  # HL-FEAT(angle-steer): steer by angle; off instead unless the panda runs this build (below)
     "ToyotaAngleSteeringTorqueFeel",  # HL-FEAT(angle-steer): its sub-setting, the torque-like hand rule; off with it
+    "ToyotaAngleSteeringForce",  # HL-FEAT(angle-limit): its force limit; 1500 instead unless the panda runs this build (below)
     "ToyotaSteerTorqueMax",  # HL-FEAT(torque-cap): 1500 instead unless the panda runs this build (below)
   ])
 
@@ -191,4 +193,5 @@ def initialize_params(params) -> list[dict[str, Any]]:
                      panda_version=panda_version, git_commit=git_commit)
     values["ToyotaAngleSteering"] = False
     values["ToyotaAngleSteeringTorqueFeel"] = False
+    values["ToyotaAngleSteeringForce"] = ANGLE_LIMIT_BASE  # HL-FEAT(angle-limit)
   return [{k: v} for k, v in values.items()]

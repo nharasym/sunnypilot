@@ -165,7 +165,8 @@ class TestCompiledSettings(unittest.TestCase):
     self.assertEqual(_read(SETTINGS_JSON).count('"' + KEY + '"'), 2)
     self.assertEqual(_read(SETTINGS_JSON).count('"' + ROAD_KEY + '"'), 1)
     # HL-FEAT(angle-steer), changed on purpose: two rows were appended after them (angle_steer/tests/test_angle_steer_settings.py)
-    self.assertEqual(self.keys[-4:], [KEY, ROAD_KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel"])
+    # HL-FEAT(angle-limit), changed on purpose: and a third
+    self.assertEqual(self.keys[-5:], [KEY, ROAD_KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")

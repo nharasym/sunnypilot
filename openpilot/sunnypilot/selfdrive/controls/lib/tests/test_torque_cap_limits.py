@@ -426,7 +426,9 @@ class TestTorqueCapStates(unittest.TestCase):
     self.assertEqual(1, src.count("self.torque_cap.update("))
     with open(os.path.join(OP, "sunnypilot", "selfdrive", "controls", "controlsd_ext.py")) as f:
       ext = f.read()
-    order = ["self.torque_cap = TorqueCap(CP, self.CP_SP, params)", "if self.torque_cap.active:",
+    # HL-FEAT(angle-limit), changed on purpose: on a drive steered by angle the angle force limit's side takes this place
+    order = ["self.torque_cap = AngleLimit(self.CP_SP, params) if angle_steer_by_switch(CP, self.CP_SP) else TorqueCap(CP, self.CP_SP, params)",
+             "if self.torque_cap.active:",
              "self.sm_services_ext.append('carStateSP')", "CC_SP = self.state_control_ext(sm)",
              "CC_SP.torqueCap = self.torque_cap.published()", "self.publish_ext(CC_SP, sm, pm)"]
     positions = [ext.find(s) for s in order]

@@ -14,8 +14,10 @@ from opendbc.sunnypilot.car.toyota.slip_pause import slip_pause_supported  # HL-
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.angle_steer.rules import angle_steer_by_switch  # HL-FEAT(angle-limit)
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
+from openpilot.sunnypilot.selfdrive.controls.lib.angle_limit import AngleLimit  # HL-FEAT(angle-limit)
 from openpilot.sunnypilot.selfdrive.controls.lib.blinker_pause_lateral import BlinkerPauseLateral
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 from openpilot.sunnypilot.selfdrive.controls.lib.torque_cap import TorqueCap  # HL-FEAT(torque-cap)
@@ -37,7 +39,8 @@ class ControlsExt(ModelStateBase):
     cloudlog.info("controlsd_ext got CarParamsSP")
 
     # HL-FEAT(torque-cap): cap 1, latched from CarParamsSP at this start (torque_cap.py); inert at 1500
-    self.torque_cap = TorqueCap(CP, self.CP_SP, params)
+    # HL-FEAT(angle-limit): on a drive steered by angle its place is taken by the angle force limit's side (angle_limit.py)
+    self.torque_cap = AngleLimit(self.CP_SP, params) if angle_steer_by_switch(CP, self.CP_SP) else TorqueCap(CP, self.CP_SP, params)
 
     self.sm_services_ext = ['radarState', 'selfdriveStateSP']
     if self.torque_cap.active:

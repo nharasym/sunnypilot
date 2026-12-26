@@ -795,6 +795,10 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # car only. outsideTempC is a temperature only while outsideTempValid (0.0 otherwise). Read only: nothing acts on it yet
   outsideTempC @18 :Float32;
   outsideTempValid @19 :Bool;
+  # HL-FEAT(angle-limit): why the Toyota car controller ended a raised angle force limit in this drive (opendbc/sunnypilot/car/
+  # toyota/angle_steer.py RAISE_ENDED_*: 1 = EPS fault, 2 = the EPS went to standby from the raised force, 3 = controlsd), 0 = it
+  # did not. controlsd stores the setting back to 1500 on it
+  angleLimitEnded @20 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

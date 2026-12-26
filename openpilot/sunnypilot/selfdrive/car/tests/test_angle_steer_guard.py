@@ -35,6 +35,7 @@ INTERFACES = os.path.join(OPENPILOT, "sunnypilot", "selfdrive", "car", "interfac
 MARKER = "HL-FEAT(angle-steer)"
 
 KEY, FEEL, TORQUE_MAX = "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel", "ToyotaSteerTorqueMax"
+FORCE = "ToyotaAngleSteeringForce"  # HL-FEAT(angle-limit)
 TORQUE_SETTINGS = ["NeuralNetworkLateralControl", "EnforceTorqueControl", "LateralJerkTorqueController"]  # in the order they are removed
 HIGHLANDER = "TOYOTA_HIGHLANDER_TSS2"
 FINGERPRINT = {i: {} for i in range(7)}
@@ -100,7 +101,7 @@ class TestInitializeParams(unittest.TestCase):
     values, _ = initialize()
     keys = list(values)
     self.assertEqual((1, 1), (keys.count(KEY), keys.count(FEEL)))
-    self.assertEqual(["ToyotaGasReleaseNoBrake", KEY, FEEL, TORQUE_MAX], keys[-4:])
+    self.assertEqual(["ToyotaGasReleaseNoBrake", KEY, FEEL, FORCE, TORQUE_MAX], keys[-5:])  # HL-FEAT(angle-limit): FORCE is new
     self.assertIs(False, values[KEY])   # the declared default, not None: the latch does int(value) == 1
     self.assertIs(False, values[FEEL])
 

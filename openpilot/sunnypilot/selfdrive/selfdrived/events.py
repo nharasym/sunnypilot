@@ -14,6 +14,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQ
 from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_label  # HL-FEAT(weather-caution)
 from openpilot.sunnypilot.road_weather import notice as road_weather_notice  # HL-FEAT(road-weather)
+from openpilot.sunnypilot.angle_steer.rules import angle_steer_route  # HL-FEAT(angle-limit)
+from opendbc.sunnypilot.car.toyota.angle_limit import ANGLE_LIMIT_VALIDATED  # HL-FEAT(angle-limit)
 from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
 from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
 
@@ -189,7 +191,8 @@ def torque_cap_armed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Su
                            personality) -> Alert:
   # HL-FEAT(torque-cap): the L cap 1 latched at this start; CarSpecificEventsSP raises this only once cap 1 published it
   limit = sm['carControlSP'].torqueCap.limit
-  untested = " (untested)" if limit > TORQUE_CAP_VALIDATED else ""
+  validated = ANGLE_LIMIT_VALIDATED if angle_steer_route(CP) else TORQUE_CAP_VALIDATED  # HL-FEAT(angle-limit)
+  untested = " (untested)" if limit > validated else ""
   return torque_cap_alert(f"Steering limit {limit} armed{untested}")
 
 
@@ -197,7 +200,9 @@ def torque_cap_held_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Sub
                           personality) -> Alert:
   # HL-FEAT(torque-cap): the setting is above 1500 but this start latched 1500 (the latch acts on one car only, and the
   # old-panda guard holds 1500), or it latched L while cap 1 stays at 1500 for the tune (NNLC on, or a tune other than v0)
-  if not torque_cap_supported(CP):
+  if angle_steer_route(CP):
+    reason = "torque-like feel is on"  # HL-FEAT(angle-limit): the one thing that holds the angle force limit on an angle drive
+  elif not torque_cap_supported(CP):
     reason = "not this car"
   elif sm['carControlSP'].torqueCap.state == 'heldTune':
     reason = "steering tune"

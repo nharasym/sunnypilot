@@ -17,6 +17,11 @@ from opendbc.car import structs
 from opendbc.car.toyota.values import CAR
 from opendbc.sunnypilot.car.toyota.angle_steer import angle_steer_latched
 
+# HL-FEAT(angle-limit): the sideways pull, m/s2, that may be missing in a turn before "turn exceeds limit" is due on the car the
+# switch steers by angle. It stops short of openpilot's angle at its force limit, steadily, and stock's two tests let that pass
+# in silence: 2.5 deg of wheel is 0.54 m/s2 at 69 mph, and a fifth of what the car delivers is 0.35 to 0.52 at the limit
+TURN_SHORT_LAT_ACCEL = 0.25
+
 BRAND = "toyota"
 PLATFORM = CAR.TOYOTA_HIGHLANDER_TSS2  # the one car the latch acts on (opendbc angle_steer.angle_steer_supported)
 
@@ -46,3 +51,10 @@ def keeps_torque_settings(CP, CP_SP) -> bool:
   while card writes them one after the other at the car start, so at the first start with the switch on it can hold the new
   CarParams (angle) next to the old CarParamsSP (no flag yet). CarParams alone answer for that moment."""
   return angle_steer_by_switch(CP, CP_SP) or (CP is not None and angle_steer_route(CP))
+
+
+def turn_falls_short(desired_lat_accel: float, actual_lat_accel: float) -> bool:
+  """HL-FEAT(angle-limit): the car turns less than openpilot asks by more than TURN_SHORT_LAT_ACCEL. selfdrived asks it on the
+  car the switch steers by angle, next to stock's ratio test, for the "turn exceeds limit" alert."""
+  short = desired_lat_accel - actual_lat_accel
+  return (short if desired_lat_accel >= 0. else -short) > TURN_SHORT_LAT_ACCEL

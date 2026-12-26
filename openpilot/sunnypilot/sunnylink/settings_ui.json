@@ -3054,6 +3054,37 @@
               "equals": true
             }
           ]
+        },
+        {
+          "key": "ToyotaAngleSteeringForce",
+          "widget": "option",
+          "needs_onroad_cycle": true,
+          "requires_attestation": true,
+          "title": "Angle Force Limit",
+          "description": "With Angle Steering: 1500 = the standard limit (default). Higher values push harder in curves. Values above 1500 are untested. Not with Torque-Like Feel. Applies at the next start.",
+          "min": 1500,
+          "max": 2250,
+          "step": 50,
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaAngleSteering",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaAngleSteeringTorqueFeel",
+              "equals": false
+            }
+          ]
         }
       ]
     }

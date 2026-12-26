@@ -28,6 +28,7 @@ from openpilot.common.hardware import HARDWARE
 
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot import get_sanitize_int_param
+from openpilot.sunnypilot.angle_steer.rules import angle_steer_by_switch, turn_falls_short  # HL-FEAT(angle-limit)
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
@@ -198,6 +199,7 @@ class SelfdriveD:
 
     self.mads = ModularAssistiveDrivingSystem(self)
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
+    self.angle_steer = angle_steer_by_switch(self.CP, self.CP_SP)  # HL-FEAT(angle-limit)
 
     self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
     self.car_events_sp.attach_selfdrived(self)  # HL-FEAT(brake-hold)
@@ -533,6 +535,8 @@ class SelfdriveD:
       actual_lateral_accel = controlstate.curvature * (clipped_speed**2)
       desired_lateral_accel = self.sm['modelV2'].action.desiredCurvature * (clipped_speed**2)
       undershooting = abs(desired_lateral_accel) / abs(1e-3 + actual_lateral_accel) > 1.2
+      if self.angle_steer:  # HL-FEAT(angle-limit): or short by a fixed amount, which at a high force limit is less than a fifth
+        undershooting = undershooting or turn_falls_short(desired_lateral_accel, actual_lateral_accel)
       turning = abs(desired_lateral_accel) > 1.0
       # TODO: lac.saturated includes speed and other checks, should be pulled out
       if undershooting and turning and lac.saturated:

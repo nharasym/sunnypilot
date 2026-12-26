@@ -111,7 +111,9 @@ class TestCarStart(unittest.TestCase):
     keys = [k for d in params_list for k in d]
     self.assertEqual(1, keys.count(KEY))
     # HL-FEAT(angle-steer), changed on purpose: two keys were added between it and the torque limit
-    self.assertEqual(["ToyotaLowSetSpeedDash", KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel", "ToyotaSteerTorqueMax"], keys[-5:])
+    # HL-FEAT(angle-limit), changed on purpose: and a third
+    self.assertEqual(["ToyotaLowSetSpeedDash", KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce",
+                      "ToyotaSteerTorqueMax"], keys[-6:])
     self.assertIs(False, {k: v for d in params_list for k, v in d.items()}[KEY])  # the declared default, not None
 
   def test_default_is_off(self):

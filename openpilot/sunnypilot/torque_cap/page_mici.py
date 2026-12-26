@@ -10,7 +10,8 @@ picker (selfdrive/ui/mici/layouts/settings/initial_cruise_speed.py: SpeedScrolle
 steps of 50, with "default" or "untested" under the number.
 
 UI-thread rules this file keeps (pinned as SOURCE by tests/test_torque_cap_settings.py: raylib is not importable off the device):
-- the options, texts, read and write come from the pure setting.py;
+- the options, texts, read and write come from the pure setting.py (the picker is handed the module it edits, HL-FEAT(angle-limit):
+  the angle force limit's row in angle_steer/page_mici.py uses the same picker with its own);
 - the param is read in show_event and refresh only (once per open and after a write), never per frame;
 - it is written only by setting.write_value in the scroller's _lock (a release or a tap), and nothing here requests an onroad
   cycle: a new value waits for the next car start or Always Offroad cycle.
@@ -49,9 +50,10 @@ def lerp(start: float, end: float, t: float) -> float:
 class TorqueCapScroller(Widget):
   """SpeedScroller over setting.OPTIONS: it reads the stored value when shown, and writes the value it locks onto."""
 
-  def __init__(self, change_callback: Callable[[], None]):
+  def __init__(self, change_callback: Callable[[], None], rules=setting):
     super().__init__()
     self._change_callback = change_callback
+    self._setting = rules
 
     self._center_font = gui_app.font(FontWeight.BOLD)
     self._side_font = gui_app.font(FontWeight.ROMAN)
@@ -68,8 +70,8 @@ class TorqueCapScroller(Widget):
 
   def show_event(self):
     super().show_event()
-    self._options = list(setting.OPTIONS)
-    self._locked_idx = self._options.index(setting.read_value(ui_state.params))
+    self._options = list(self._setting.OPTIONS)
+    self._locked_idx = self._options.index(self._setting.read_value(ui_state.params))
     self._center_widths = [measure_text_cached(self._center_font, str(option), CENTER_FONT_SIZE,
                                                CENTER_LETTER_SPACING * CENTER_FONT_SIZE * FONT_SCALE).x for option in self._options]
     self._side_widths = [measure_text_cached(self._side_font, str(option), SIDE_FONT_SIZE,
@@ -88,7 +90,7 @@ class TorqueCapScroller(Widget):
 
   def _lock(self, idx: int):
     self._locked_idx = self._clamp_index(idx)
-    setting.write_value(ui_state.params, self._options[self._locked_idx])
+    self._setting.write_value(ui_state.params, self._options[self._locked_idx])
     self._change_callback()
 
   def _update_state(self):
@@ -156,15 +158,16 @@ class TorqueCapScroller(Widget):
 class TorqueCapPicker(BigDialogBase):
   """InitialCruiseSpeedPicker with the value's word ("default" or "untested") where the speed picker shows its unit."""
 
-  def __init__(self, change_callback: Callable[[], None]):
+  def __init__(self, change_callback: Callable[[], None], rules=setting):
     super().__init__()
-    self._scroller = self._child(TorqueCapScroller(change_callback))
+    self._setting = rules
+    self._scroller = self._child(TorqueCapScroller(change_callback, rules))
     self._scroller.set_enabled(lambda: self.enabled and not self.is_dismissing)
     self._status_label = self._child(UnifiedLabel(self._status_text, 36, FontWeight.BOLD, LABEL_COLOR, alignment=TextAlignment.CENTER,
                                                   letter_spacing=-0.03))
 
   def _status_text(self) -> str:
-    return setting.status_text(self._scroller.nearest_value())
+    return self._setting.status_text(self._scroller.nearest_value())
 
   def _render(self, _):
     self._scroller.render(self._rect)

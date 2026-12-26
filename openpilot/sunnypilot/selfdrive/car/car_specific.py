@@ -9,11 +9,13 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 
 from opendbc.car.chrysler.values import RAM_DT
+from opendbc.sunnypilot.car.toyota.angle_limit import angle_limit_code, latched_angle_limit  # HL-FEAT(angle-limit)
 from opendbc.sunnypilot.car.toyota.torque_cap import (TORQUE_CAP_BASE, TORQUE_CAP_ENDED_STATES, torque_cap_code,  # HL-FEAT(torque-cap)
                                                       torque_cap_from_safety_param)
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.sunnypilot.angle_steer.rules import angle_steer_by_switch  # HL-FEAT(angle-limit)
 from openpilot.sunnypilot.selfdrive.car.brake_hold_resume import BrakeHoldResume
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -46,6 +48,14 @@ def stored_torque_cap_code(params) -> int:
     return 0
 
 
+def stored_angle_limit_code(params) -> int:
+  """HL-FEAT(angle-limit): the same for the stored ToyotaAngleSteeringForce"""
+  try:
+    return angle_limit_code(params.get("ToyotaAngleSteeringForce", return_default=True))
+  except Exception:
+    return 0
+
+
 class CarSpecificEventsSP:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params | None = None):
     self.CP = CP
@@ -70,10 +80,15 @@ class CarSpecificEventsSP:
     # the start latched 1500) is one the latch raises to. Inert otherwise: nothing is raised
     self.sd = None
     self.torque_cap_limit = TORQUE_CAP_BASE
+    stored_limit_code = stored_torque_cap_code
     if CP.brand == 'toyota':
       self.torque_cap_limit = torque_cap_from_safety_param(CP_SP.safetyParam)
+      # HL-FEAT(angle-limit): on a drive steered by angle those bits and these notices are the angle force limit's
+      if angle_steer_by_switch(CP, CP_SP):
+        self.torque_cap_limit = latched_angle_limit(CP_SP)
+        stored_limit_code = stored_angle_limit_code
     self.torque_cap_due = CP.brand == 'toyota' and (self.torque_cap_limit > TORQUE_CAP_BASE or
-                                                    stored_torque_cap_code(self.params) > 0)
+                                                    stored_limit_code(self.params) > 0)
     self.torque_cap_start_frames = 0
     self.torque_cap_ended_frames = 0
 

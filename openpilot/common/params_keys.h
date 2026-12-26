@@ -316,6 +316,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // changes what the comma transmits, so a sunnylink restore must never switch it on; default OFF
     {"ToyotaAngleSteering", {PERSISTENT, BOOL, "0"}},
     {"ToyotaAngleSteeringTorqueFeel", {PERSISTENT, BOOL, "0"}},
+    // HL-FEAT(angle-limit): the EPS force limit in angle mode, 1500-2250 in steps of 50 (1500 = the standard one), latched at car
+    // start with the switch above (CarParamsSP.safetyParam bits 7-12). No BACKUP: a sunnylink restore must never raise it
+    {"ToyotaAngleSteeringForce", {PERSISTENT, INT, "1500"}},
     // HL-FEAT(angle-steer): what the car learns differs by steering mode, so each mode keeps its own copy of
     // LiveTorqueParameters, LiveDelay and the CarParamsPrevRoute that validates them, and card swaps them at a car start in
     // the other mode (sunnypilot/selfdrive/car/steer_mode_learned.py). SteerModeLearned names the mode the live keys belong

@@ -496,3 +496,26 @@ sections:
     - type: param
       key: ToyotaAngleSteering
       equals: true
+  - key: ToyotaAngleSteeringForce
+    # HL-FEAT(angle-limit): latched with the switch at car start and only without Torque-Like Feel, so it is only editable
+    # with the car off, Angle Steering on and Torque-Like Feel off. The text is angle_steer/limit_setting.py DESCRIPTION
+    widget: option
+    needs_onroad_cycle: true
+    requires_attestation: true
+    title: Angle Force Limit
+    description: 'With Angle Steering: 1500 = the standard limit (default). Higher values push harder in curves. Values
+      above 1500 are untested. Not with Torque-Like Feel. Applies at the next start.'
+    min: 1500
+    max: 2250
+    step: 50
+    enablement:
+    - $ref: '#/macros/offroad'
+    - type: capability
+      field: toyota_tss2
+      equals: true
+    - type: param
+      key: ToyotaAngleSteering
+      equals: true
+    - type: param
+      key: ToyotaAngleSteeringTorqueFeel
+      equals: false
