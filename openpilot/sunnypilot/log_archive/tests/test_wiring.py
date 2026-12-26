@@ -484,7 +484,7 @@ class TestNoBlockingCalls(unittest.TestCase):
     tree = _tree(PAGE)
     parents = _parents(tree)
     uses = [c for c in _calls(tree) if _is_params_call(c, ("put",)) and c.args and _src(c.args[0]) in ("REQUEST_PARAM", "'LogArchiveRequest'")]
-    self.assertEqual(len(uses), 5)    # test, destination saved (test), trust, keygen, forget_host
+    self.assertEqual(len(uses), 6)    # test, destination saved (test), trust, keygen, forget_host, send over cellular (HL-FEAT(log-archive-cell))
     for call in uses:
       self.assertTrue(_enclosing_function(call, parents).startswith("_on_"))
     self.assertIn('REQUEST_PARAM = "LogArchiveRequest"', _read(PAGE))

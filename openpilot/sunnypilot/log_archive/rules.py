@@ -36,6 +36,8 @@ STATE_VERSION = 1
 
 NET_WIFI = "wifi"
 NET_ETHERNET = "ethernet"
+NET_CELL_PREFIX = "cell"  # 'cell2G' ... 'cell5G'
+CELL_GRANT_S = 120       # HL-FEAT(log-archive-cell): a "send over cellular" press is good for one session that starts within this
 THERMAL_OK = "ok"        # deviceState.thermalStatus: anything else (overheated, critical, unknown) pauses the archive
 
 
@@ -110,12 +112,15 @@ class Reason:
   NO_DATA = "no_data"
   NETWORK_LOST = "network_lost"
   CHECK_FAILED = "check_failed"   # the daemon's stop check raised: stop wins (2.4.3 step 1)
+  # HL-FEAT(log-archive-cell): a cellular run (one per button press) needs the home tunnel up, from the press to its last byte
+  TUNNEL_DOWN = "tunnel_down"
+  ON_WIFI = "on_wifi"             # the answer to a press on Wi-Fi: nothing to force
   # DEVICE_HOT and SWITCH_OFF are reused as stop reasons
 
 
 # reasons whose detail could only ever be network related: detail is forced to None for them (no SSID in the state, 2.2)
 _NO_DETAIL_REASONS = (Reason.NOT_WIFI, Reason.NOT_WIFI_CELL, Reason.NOT_WIFI_WIRED, Reason.WIFI_NOT_CHOSEN, Reason.NO_NETWORK,
-                      Reason.NETWORK_LOST)
+                      Reason.NETWORK_LOST, Reason.TUNNEL_DOWN, Reason.ON_WIFI)
 
 
 # --- destination ---
@@ -367,16 +372,17 @@ REQUEST_TEST = "test"
 REQUEST_TRUST = "trust"
 REQUEST_FORGET_HOST = "forget_host"
 REQUEST_KEYGEN = "keygen"
+REQUEST_SYNC_CELL = "sync_cell"   # HL-FEAT(log-archive-cell): one archive session over cellular, through the home tunnel
 
 
 def parse_request(text) -> tuple[str, str | None] | None:
-  """"test" | "trust:<SHA256:...>" | "forget_host" | "keygen" -> (name, argument); None for anything else"""
+  """"test" | "trust:<SHA256:...>" | "forget_host" | "keygen" | "sync_cell" -> (name, argument); None for anything else"""
   if isinstance(text, bytes):
     text = text.decode("utf-8", errors="replace")
   if not isinstance(text, str):
     return None
   text = text.strip()
-  if text in (REQUEST_TEST, REQUEST_FORGET_HOST, REQUEST_KEYGEN):
+  if text in (REQUEST_TEST, REQUEST_FORGET_HOST, REQUEST_KEYGEN, REQUEST_SYNC_CELL):
     return text, None
   if text.startswith(REQUEST_TRUST + ":"):
     fp = text[len(REQUEST_TRUST) + 1:]
@@ -418,6 +424,7 @@ class Inputs:
   # rule C
   network: str | None = None           # str(NetworkType): 'wifi', 'ethernet', 'none', 'cell4G', ...; None = unreadable
   ssid: str | None = None              # normalized current SSID (never leaves the daemon except current_network.json)
+  cell_ok: bool = False                # HL-FEAT(log-archive-cell): a "send over cellular" press is in force AND the home tunnel is up now
   # rule E
   pending_segments: int = 0
   pending_bytes: int = 0
@@ -438,6 +445,7 @@ class Memory:
   probe_ts: float | None = None        # monotonic time of that result
   armed: bool = False                  # a probe passed: the next decide() starts the session
   session_started: bool | None = None  # deviceState.started when the running session began
+  session_cell: bool = False           # HL-FEAT(log-archive-cell): the running session began on cellular (it needs the tunnel to its end)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -478,6 +486,10 @@ def parked(inp: Inputs) -> bool:
 
 def ssid_allowed(inp: Inputs) -> bool:
   return bool(inp.ssid) and inp.ssid in inp.allowed
+
+
+def is_cell(network) -> bool:
+  return isinstance(network, str) and network.startswith(NET_CELL_PREFIX)
 
 
 def config_blocker(inp: Inputs) -> tuple[str, str | None] | None:
@@ -527,12 +539,13 @@ def park_blocker(inp: Inputs) -> str | None:
 
 
 def network_blocker(inp: Inputs) -> str | None:
-  """rule C: the waiting reason, None when the default route is Wi-Fi and the SSID is allowed"""
+  """rule C: the waiting reason, None when the default route is Wi-Fi and the SSID is allowed. HL-FEAT(log-archive-cell): or when it
+  is cellular and a "send over cellular" press is in force with the home tunnel up (Inputs.cell_ok; never by itself)."""
   net = inp.network
   if net == NET_WIFI:
     return None if ssid_allowed(inp) else Reason.WIFI_NOT_CHOSEN
-  if isinstance(net, str) and net.startswith("cell"):
-    return Reason.NOT_WIFI_CELL
+  if is_cell(net):
+    return None if inp.cell_ok else Reason.NOT_WIFI_CELL
   if net == NET_ETHERNET:
     return Reason.NOT_WIFI_WIRED
   return Reason.NOT_WIFI
@@ -568,6 +581,29 @@ def request_blocker(inp: Inputs) -> tuple[str, str | None] | None:
   return None
 
 
+def cell_request_blocker(inp: Inputs, tunnel_up: bool) -> tuple[str, str | None] | None:
+  """HL-FEAT(log-archive-cell): what keeps a "send over cellular" press from starting a session, in the order it is said: the
+  archive's own setup and switch (rule A), a hot device, not parked (rule B), not on cellular, the home tunnel not up, nothing to
+  send. None = the press is good. inp is read WITHOUT the press in force (cell_ok False), so nothing here depends on it."""
+  a = config_blocker(inp)
+  if a is not None:
+    return a
+  if inp.thermal != THERMAL_OK:
+    return Reason.DEVICE_HOT, None
+  b = park_blocker(inp)
+  if b is not None:
+    return b, None
+  if inp.network == NET_WIFI:
+    return Reason.ON_WIFI, None
+  if not is_cell(inp.network):
+    return network_blocker(inp), None
+  if not tunnel_up:
+    return Reason.TUNNEL_DOWN, None
+  if inp.pending_segments <= 0:
+    return Reason.NOTHING_PENDING, None
+  return None
+
+
 def stop_reason(inp: Inputs, mem: Memory) -> str | None:
   """the 1 s stop check of a running session (2.4.3 step 1, 2.4.4): a Reason, or None to keep going. Only the stop facts are
   read (started, ignition, the instant park state, network, SSID vs allowed, thermal, the switch); D and E never stop."""
@@ -582,7 +618,14 @@ def stop_reason(inp: Inputs, mem: Memory) -> str | None:
       return Reason.CAR_MOVING
   elif inp.ignition is not False:
     return Reason.CAR_STARTED
-  if inp.network != NET_WIFI or not ssid_allowed(inp):
+  if mem.session_cell:
+    # HL-FEAT(log-archive-cell): a session that began on cellular goes on only on cellular with the tunnel up. On any other network
+    # its connection (tied to the tunnel) is gone anyway, and the next rules pass starts a normal one if a chosen Wi-Fi is there.
+    if not is_cell(inp.network):
+      return Reason.NETWORK_LOST
+    if not inp.cell_ok:
+      return Reason.TUNNEL_DOWN
+  elif inp.network != NET_WIFI or not ssid_allowed(inp):
     return Reason.NETWORK_LOST
   if inp.thermal != THERMAL_OK:
     return Reason.DEVICE_HOT
@@ -627,7 +670,7 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
     why = stop_reason(inp, mem)
     if why is None:
       return _decision(mem, mem)
-    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None)
+    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False)
     return _decision(mem, new, stop=True)
   if mem.phase in HOLD_PHASES and now < mem.hold_until:
     return _decision(mem, mem)
@@ -638,7 +681,8 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
   dest = parse_destination(inp.destination)
   host = dest.host if dest is not None else None
   if mem.armed:
-    new = dataclasses.replace(enter(mem, Phase.TRANSFERRING, now, None, host), armed=False, session_started=inp.started)
+    new = dataclasses.replace(enter(mem, Phase.TRANSFERRING, now, None, host), armed=False, session_started=inp.started,
+                              session_cell=is_cell(inp.network))
     return _decision(mem, new, start=True)
   if probe_due(mem, now):
     return _decision(mem, enter(mem, Phase.PROBING, now, None, host), probe=True)
@@ -659,18 +703,18 @@ def on_failure(mem: Memory, code: str, now: float, detail: str | None = None) ->
   moved mem to stopped; anything else ends the session in error (held HOLD_S, one failure line) and sets the retry tier."""
   if code in (Code.SOURCE_VANISHED, Code.ABORTED, Code.OK):
     return mem
-  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None)
+  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False)
   return enter(mem, Phase.ERROR, now, code, detail)
 
 
 def on_done(mem: Memory, now: float) -> Memory:
   """the queue is empty and the final index push ran: done, held HOLD_S"""
-  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None)
+  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False)
 
 
 def on_stopped(mem: Memory, reason: str, now: float) -> Memory:
   """the daemon stopped a session on its own (for example the stop check raised: Reason.CHECK_FAILED)"""
-  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None)
+  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False)
 
 
 # --- progress and the status param ---
@@ -721,4 +765,5 @@ def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = 
     "networks": {"allowed": len(inp.allowed), "saved": max(0, int(saved_networks))},
     "binaries_ok": bool(inp.binaries_ok),
     "request": request,
+    "cell": bool(mem.session_cell),   # HL-FEAT(log-archive-cell): the running session goes over cellular through the home tunnel
   }

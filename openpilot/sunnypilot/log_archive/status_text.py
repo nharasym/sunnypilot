@@ -41,6 +41,9 @@ _REASONS = {
   Reason.NOT_WIFI_WIRED: ("waiting", "not on Wi-Fi (wired)"),
   Reason.WIFI_NOT_CHOSEN: ("waiting", "not on a chosen Wi-Fi"),
   Reason.NOTHING_PENDING: ("idle", "nothing to archive"),
+  # HL-FEAT(log-archive-cell): the answers to a "send over cellular" press
+  Reason.TUNNEL_DOWN: ("waiting", "home tunnel not up"),
+  Reason.ON_WIFI: ("waiting", "on Wi-Fi: goes by itself"),
 }
 
 # a failed probe or batch (rules.Code) -> the short phrase of the row and the failure line
@@ -67,6 +70,7 @@ _STOPS = {
   Reason.DEVICE_HOT: ("device hot", "resumes when cool"),
   Reason.SWITCH_OFF: ("archive switch off", None),
   Reason.CHECK_FAILED: ("check failed", "retries in 10 s"),
+  Reason.TUNNEL_DOWN: ("home tunnel down", None),   # HL-FEAT(log-archive-cell): a cellular run does not resume by itself
 }
 
 
@@ -202,7 +206,8 @@ def banner_text(state) -> str:
     total, size = _int(last, "segments"), _int(last, "bytes")
   host = state.get("host") if isinstance(state, dict) else None
   text = f"archiving {plural(total, 'segment')}, {fmt_bytes(size)}"
-  return f"{text} to {host}" if host else text
+  text = f"{text} to {host}" if host else text
+  return f"{text} over cellular" if isinstance(state, dict) and state.get("cell") is True else text   # HL-FEAT(log-archive-cell)
 
 
 def done_text(state) -> str:
