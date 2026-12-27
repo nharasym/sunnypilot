@@ -167,7 +167,7 @@ class HudRendererSP(HudRenderer):
     self._tunnel_tracker = tunnel_text.IconTracker()  # HL-FEAT(home-tunnel): the tunnel's item, only once it has been down a while
     self._tunnel_down = False
     self._weather_paused = False  # HL-FEAT(road-weather): the drum's third item
-    self._max_speed = msb.MaxSpeedView()  # HL-FEAT(max-speed-badge) + HL-FEAT(low-set-speed): the box's text and its red state
+    self._max_speed_text: str | None = None  # HL-FEAT(max-speed-badge)
     self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
     self._stop_caption: str | None = None  # HL-FEAT(stop-sign): the hold caption at the top centre
 
@@ -182,13 +182,10 @@ class HudRendererSP(HudRenderer):
 
     sm = ui_state.sm
     # HL-FEAT(max-speed-badge): ACC main off = no box, armed = dash, engaged = the max speed (upstream's engaged test)
-    # HL-FEAT(low-set-speed): engaged with the comma holding its own lower speed = that speed on red. carStateSP counts only while
-    # alive and valid; in every other case the box is the car's, as before (max_speed_badge.max_speed_view decides)
     car_state = sm['carState']
-    self._max_speed = (msb.max_speed_view(car_state.cruiseState.available, sm['selfdriveState'].enabled,
-                                          car_state.vCruiseCluster, ui_state.is_metric,
-                                          sm['carStateSP'].cruiseLowSpeedCluster, sm.alive['carStateSP'] and sm.valid['carStateSP'])
-                       if ui_state.received_since_started("carState") else msb.MaxSpeedView())
+    self._max_speed_text = (msb.max_speed_text(car_state.cruiseState.available, sm['selfdriveState'].enabled,
+                                               car_state.vCruiseCluster, ui_state.is_metric)
+                            if ui_state.received_since_started("carState") else None)
 
     # HL-FEAT(stop-sign): hollow while the car camera reports a stop sign, solid while the car stops or holds for it
     self._stop_sign = (ssi.icon_state(sm.alive['carStateSP'] and sm.valid['carStateSP'], sm['carStateSP'].stopSignCam,
@@ -324,24 +321,23 @@ class HudRendererSP(HudRenderer):
 
   def _draw_max_speed(self, rect: rl.Rectangle) -> None:
     """HL-FEAT(max-speed-badge): the always-on box on the left edge, "MAX" over the number (or a dash while armed); hidden with
-    ACC main off and while an alert owns the screen, like upstream's box. HL-FEAT(low-set-speed): every colour comes from
-    max_speed_badge's pinned styles: armed and set as they always were, solid red while the number is the comma's own lower speed."""
-    view = self._max_speed
-    text = view.text
+    ACC main off and while an alert owns the screen, like upstream's box."""
+    text = self._max_speed_text
     if text is None or not self._can_draw_top_icons:
       return
     x, y, w, h = rect.x + msb.X, rect.y + msb.Y, msb.W, msb.H
-    style = msb.box_style(view)
+    armed = text == msb.DASH
     box = rl.Rectangle(x, y, w, h)
     roundness = 2 * msb.RADIUS / min(w, h)
-    rl.draw_rectangle_rounded(box, roundness, 10, rl.Color(*style.fill))
-    rl.draw_rectangle_rounded_lines_ex(box, roundness, 10, 2, rl.Color(*style.ring))
+    rl.draw_rectangle_rounded(box, roundness, 10, rl.Color(0, 0, 0, 110 if armed else 150))
+    rl.draw_rectangle_rounded_lines_ex(box, roundness, 10, 2, rl.Color(255, 255, 255, 45 if armed else 70))
+    label_a, number_a = (110, 120) if armed else (170, 255)
     cx = x + w / 2
     lw = measure_text_cached(self._font_semi_bold, "MAX", msb.LABEL_SIZE).x
-    rl.draw_text_ex(self._font_semi_bold, "MAX", rl.Vector2(cx - lw / 2, y + 9), msb.LABEL_SIZE, 0, rl.Color(255, 255, 255, style.label_alpha))
+    rl.draw_text_ex(self._font_semi_bold, "MAX", rl.Vector2(cx - lw / 2, y + 9), msb.LABEL_SIZE, 0, rl.Color(255, 255, 255, label_a))
     nsize = measure_text_cached(self._font_bold, text, msb.NUMBER_SIZE)
     rl.draw_text_ex(self._font_bold, text, rl.Vector2(cx - nsize.x / 2, y + 50 - nsize.y / 2), msb.NUMBER_SIZE, 0,
-                    rl.Color(255, 255, 255, style.number_alpha))
+                    rl.Color(255, 255, 255, number_a))
 
   def _draw_stop_sign(self, rect: rl.Rectangle) -> None:
     """HL-FEAT(stop-sign): the octagon right of the MAX box; hidden while an alert owns the screen, like the box. Each triangle

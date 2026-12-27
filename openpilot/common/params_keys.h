@@ -316,16 +316,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(torque-cap): pandad's panda version read after its flash (DEV-<8 hex>-DEBUG); the start latch holds 1500
     // unless it matches GitCommit, so a raised value is never driven on an older panda build
     {"PandaFwVersion", {CLEAR_ON_MANAGER_START, STRING}},
-    // HL-FEAT(low-set-speed): "Cruise Below 18". The car's cruise takes no set speed below 18 mph; with the switch on the comma
-    // keeps its own lower ceiling under the car's number, down to the floor (5-17 mph), and from r93 keeps it above 18 too
-    // until the car's number is not above it (no jump at 18). Both are latched once at car start
-    // (opendbc sunnypilot/car/interfaces.py; the rule itself is toyota/low_set_speed.py); default OFF, floor 5
-    {"ToyotaLowSetSpeed", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"ToyotaLowSetSpeedFloor", {PERSISTENT | BACKUP, INT, "5"}},
-    // HL-FEAT(low-set-speed): the experiment: the dash shows the comma's number (the comma sends the car's own 0x399 dash frame
-    // with only the set speed changed), also read at car start. No BACKUP: it makes the comma transmit a frame, so a sunnylink
-    // restore must never switch it on; default OFF
-    {"ToyotaLowSetSpeedDash", {PERSISTENT, BOOL, "0"}},
     // HL-FEAT(slip-pause): "Slip Pause". While the car's slip indicator light is on (and it is not a pull-away), openpilot's
     // steering pauses; a light that lasts or repeats cancels cruise (opendbc sunnypilot/car/toyota/slip_pause.py). Read by card
     // while driving, so it takes effect at once; default ON

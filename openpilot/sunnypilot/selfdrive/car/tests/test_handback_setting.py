@@ -110,7 +110,7 @@ class TestCarStart(unittest.TestCase):
     params_list, _, _, _ = car_start()
     keys = [k for d in params_list for k in d]
     self.assertEqual(1, keys.count(KEY))
-    self.assertEqual(["ToyotaLowSetSpeedDash", KEY, "ToyotaSteerTorqueMax"], keys[-3:])
+    self.assertEqual(["DisengageOnAccelerator", KEY, "ToyotaSteerTorqueMax"], keys[-3:])
     self.assertIs(False, {k: v for d in params_list for k, v in d.items()}[KEY])  # the declared default, not None
 
   def test_default_is_off(self):
@@ -138,7 +138,7 @@ class TestCarStart(unittest.TestCase):
 
   def test_no_other_switch_sets_it(self):
     others = {"ToyotaStandstillBrakeHold": True, "ToyotaStopAndGoHack": True, "ToyotaEnhancedBsm": True, "ToyotaTSS2Smooth": True,
-              "ToyotaLowSetSpeed": True, "ToyotaLowSetSpeedDash": True, "ToyotaStockHudLatOff": True}
+              "ToyotaStockHudLatOff": True}
     _, _, CP_SP, CI = car_start(**others)
     self.assertEqual(0, CP_SP.flags & BIT)
     self.assertIsNone(CI.CC.handback)

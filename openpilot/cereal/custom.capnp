@@ -762,23 +762,13 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # HL-FEAT(torque-cap): Toyota EPS_STATUS LKA_STATE as received (1 = standby, which is not a fault flag), for controlsd's
   # standby latch and the drive analysis
   epsLkaState @4 :UInt8;
-  # HL-FEAT(low-set-speed): Toyota 0x361 (DBC CLUTCH) byte0 bit4 SET/- and bit5 RES/+ as received: the cruise computer's own
-  # report of the lever (it also carries main-on and cruise-active), no checksum or counter, ~15.5 Hz. Filled only while
-  # Cruise Below 18 is latched on (False otherwise, and 0.3 s after the last 0x361 frame)
-  cruiseLeverMinus @5 :Bool;
-  cruiseLeverPlus @6 :Bool;
-  # HL-FEAT(low-set-speed): the comma's own cruise ceiling while it holds a speed of its own under the car's number (below the
-  # car's lowest set speed, and from r93 above it too until the car's number is not above it): as the true speed (m/s, like
-  # cruiseState.speed) and as the number to show (m/s in the dash's units, like cruiseState.speedCluster). Both are 0 unless
-  # a speed is held with the car's cruise active
-  cruiseLowSpeed @7 :Float32;
-  cruiseLowSpeedCluster @8 :Float32;
-  # HL-FEAT(low-set-speed): r90-r92 only, the comma's own "-" press after a driver "+" (removed in r93: proven inert on the
-  # car). Never filled from r93
+  # @5 to @10: Cruise Below 18 (r90 to r119), retired with the feature; never reuse the numbers
+  cruiseLeverMinusDEPRECATED @5 :Bool;
+  cruiseLeverPlusDEPRECATED @6 :Bool;
+  cruiseLowSpeedDEPRECATED @7 :Float32;
+  cruiseLowSpeedClusterDEPRECATED @8 :Float32;
   cruiseLowMinusPressDEPRECATED @9 :UInt8;
-  # HL-FEAT(low-set-speed): the experiment "the dash shows the comma's number": the whole-mph set speed the comma is putting
-  # on the dash in the car's 0x399 frame (byte 3), 0 = not sending (the dash shows the car's own number)
-  cruiseLowDash @10 :UInt8;
+  cruiseLowDashDEPRECATED @10 :UInt8;
   # HL-FEAT(stop-sign): the car camera reports a stop sign (0x36D byte 3 == 0x71, under 2.5 s old) and that byte while fresh
   stopSignCam @11 :Bool;
   roadSignCode @12 :UInt8;
