@@ -323,16 +323,6 @@ class TestMiciPageSource(unittest.TestCase):
     self.page = _tree(PAGE)
     self.functions = _enclosing_functions(self.page)
 
-  def _handed_over(self):
-    """(class, the default of its `rules` argument) for the two widgets that take the setting module they edit"""
-    out = []
-    for name in ("TorqueCapScroller", "TorqueCapPicker"):
-      init = _method(_class(self.page, name), "__init__")
-      self.assertEqual([a.arg for a in init.args.args], ["self", "change_callback", "rules"])
-      out.append((name, _src(init.args.defaults[-1])))
-    self.assertIn("self._picker = TorqueCapPicker(self.refresh)", _read(PAGE))   # this row keeps the default: its own module
-    return out
-
   def test_row_enters_after_the_log_archive_row_through_add_widget(self):
     init = _method(_class(_tree(SETTINGS_PY), "SettingsLayoutSP"), "__init__")
     stmts = [_src(s) for s in init.body]
@@ -342,10 +332,9 @@ class TestMiciPageSource(unittest.TestCase):
     self.assertIn(f"from openpilot.sunnypilot.torque_cap.page_mici import torque_cap_row_mici  # {MARKER}", _read(SETTINGS_PY))
 
   def test_page_writes_only_through_the_setter_when_a_value_locks(self):
-    writes = _calls_to(self.page, "self._setting.write_value")  # HL-FEAT(angle-limit): the module the picker was handed
-    self.assertEqual(self._handed_over(), [("TorqueCapScroller", "setting"), ("TorqueCapPicker", "setting")])
+    writes = _calls_to(self.page, "setting.write_value")
     self.assertEqual([self.functions[c] for c in writes], ["_lock"])
-    self.assertEqual(_src(writes[0]), "self._setting.write_value(ui_state.params, self._options[self._locked_idx])")
+    self.assertEqual(_src(writes[0]), "setting.write_value(ui_state.params, self._options[self._locked_idx])")
     for node in ast.walk(self.page):
       if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("put", "put_bool", "put_nonblocking",
                                                                                                     "remove"):
@@ -355,13 +344,13 @@ class TestMiciPageSource(unittest.TestCase):
     self.assertNotIn("restart_needed_callback", text)
 
   def test_page_reads_only_on_open_or_after_a_write(self):
-    reads = _calls_to(self.page, "setting.read_value") + _calls_to(self.page, "self._setting.read_value")
+    reads = _calls_to(self.page, "setting.read_value")
     self.assertEqual(sorted(self.functions[c] for c in reads), ["refresh", "show_event"])
     for node in ast.walk(self.page):
       if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "get_bool"):
         self.assertNotIn("params", _src(node.func), _src(node))
     scroller = _class(self.page, "TorqueCapScroller")
-    self.assertIn("self._options = list(self._setting.OPTIONS)", _src(_method(scroller, "show_event")))
+    self.assertIn("self._options = list(setting.OPTIONS)", _src(_method(scroller, "show_event")))
     for name in ("_update_state", "_render"):
       self.assertNotIn("read_value", _src(_method(scroller, name)), name)
     self.assertIn("self.refresh()", _src(_method(_class(self.page, "TorqueCapRow"), "show_event")))

@@ -676,8 +676,9 @@ struct CarControlSP @0xa5cd762cd951a455 {
     limit @1 :Int16;  # L latched at this start (1500 when the setting is not active; 0 = never published)
     left @2 :Float32;  # cap 1's left-side limit in units of 1500 (1.0 = today's limit)
     right @3 :Float32;  # cap 1's right-side limit in units of 1500
-    wheel @4 :UInt8;  # HL-FEAT(wheel-limit): the wheel limit latched at this start, deg (0 on a torque-steered drive)
-    wheelEnded @5 :Bool;  # HL-FEAT(wheel-limit): a raised wheel limit has ended for this drive, 95 again and stored so
+    # @4 and @5: Angle Steering's wheel limit (r116 to r118), retired with the feature; never reuse the numbers
+    wheelDEPRECATED @4 :UInt8;
+    wheelEndedDEPRECATED @5 :Bool;
   }
 
   enum TorqueCapState {
@@ -797,14 +798,10 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # car only. outsideTempC is a temperature only while outsideTempValid (0.0 otherwise). Read only: nothing acts on it yet
   outsideTempC @18 :Float32;
   outsideTempValid @19 :Bool;
-  # HL-FEAT(angle-limit): why the Toyota car controller ended a raised angle force limit in this drive (opendbc/sunnypilot/car/
-  # toyota/angle_steer.py RAISE_ENDED_*: 1 = EPS fault, 2 = the EPS went to standby from the raised force, 3 = controlsd), 0 = it
-  # did not. controlsd stores the setting back to 1500 on it
-  angleLimitEnded @20 :UInt8;
-  # HL-FEAT(wheel-limit): the same for a raised wheel limit, with 4 = the pre-collision system reported a fault (2 is the EPS's
-  # own quit only if the panda refused no frame just before: a refused one looks the same from here). controlsd stores
-  # the setting back to 95 on it
-  angleWheelEnded @21 :UInt8;
+  # @20 and @21: why Angle Steering ended a raised force or wheel limit (r114 to r118), retired with the feature; never reuse
+  # the numbers
+  angleLimitEndedDEPRECATED @20 :UInt8;
+  angleWheelEndedDEPRECATED @21 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

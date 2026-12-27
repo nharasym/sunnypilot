@@ -14,11 +14,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQ
 from openpilot.common.hardware import HARDWARE
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.gap_lock import caution_label  # HL-FEAT(weather-caution)
 from openpilot.sunnypilot.road_weather import notice as road_weather_notice  # HL-FEAT(road-weather)
-from openpilot.sunnypilot.angle_steer.rules import angle_steer_route  # HL-FEAT(angle-limit)
-from opendbc.sunnypilot.car.toyota.angle_limit import ANGLE_LIMIT_VALIDATED  # HL-FEAT(angle-limit)
-from opendbc.sunnypilot.car.toyota.wheel_limit import WHEEL_LIMIT_BASE, WHEEL_LIMIT_VALIDATED  # HL-FEAT(wheel-limit)
 from opendbc.sunnypilot.car.toyota.brake_hold import res_hand_back_supported  # HL-FEAT(brake-hold)
-from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_ENDED_STATES, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
+from opendbc.sunnypilot.car.toyota.torque_cap import TORQUE_CAP_BASE, TORQUE_CAP_VALIDATED, torque_cap_supported  # HL-FEAT(torque-cap)
 
 AlertSize = log.SelfdriveState.AlertSize
 AlertStatus = log.SelfdriveState.AlertStatus
@@ -192,43 +189,23 @@ def torque_cap_armed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.Su
                            personality) -> Alert:
   # HL-FEAT(torque-cap): the L cap 1 latched at this start; CarSpecificEventsSP raises this only once cap 1 published it
   limit = sm['carControlSP'].torqueCap.limit
-  validated = ANGLE_LIMIT_VALIDATED if angle_steer_route(CP) else TORQUE_CAP_VALIDATED  # HL-FEAT(angle-limit)
-  untested = " (untested)" if limit > validated else ""
-  wheel = sm['carControlSP'].torqueCap.wheel if angle_steer_route(CP) else 0  # HL-FEAT(wheel-limit)
-  if wheel > WHEEL_LIMIT_BASE:
-    untested = " (untested)" if wheel > WHEEL_LIMIT_VALIDATED else untested
-    return torque_cap_alert(f"Limits {limit}, {wheel}° armed{untested}" if limit > TORQUE_CAP_BASE else f"Wheel limit {wheel}° armed{untested}")
+  untested = " (untested)" if limit > TORQUE_CAP_VALIDATED else ""
   return torque_cap_alert(f"Steering limit {limit} armed{untested}")
-
-
-def torque_cap_ended_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int,
-                           personality) -> Alert:
-  # HL-FEAT(wheel-limit): on a drive steered by angle the wheel limit may be the one that ended, or both
-  tc = sm['carControlSP'].torqueCap
-  if angle_steer_route(CP) and tc.wheelEnded:
-    if tc.state in TORQUE_CAP_ENDED_STATES:
-      return torque_cap_alert(f"Limits set back to {TORQUE_CAP_BASE}, {WHEEL_LIMIT_BASE}°")
-    return torque_cap_alert(f"Wheel limit set back to {WHEEL_LIMIT_BASE}°")
-  return torque_cap_alert(f"Steering limit set back to {TORQUE_CAP_BASE}")
 
 
 def torque_cap_held_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int,
                           personality) -> Alert:
   # HL-FEAT(torque-cap): the setting is above 1500 but this start latched 1500 (the latch acts on one car only, and the
   # old-panda guard holds 1500), or it latched L while cap 1 stays at 1500 for the tune (NNLC on, or a tune other than v0)
-  held = f"Steering limit held at {TORQUE_CAP_BASE}"
-  if angle_steer_route(CP):
-    reason = "torque-like feel is on"  # HL-FEAT(angle-limit): the one thing that holds the angle force limit on an angle drive
-    held = "Angle limits held"         # HL-FEAT(wheel-limit): and the wheel limit; either may be the one that is set
-  elif not torque_cap_supported(CP):
+  if not torque_cap_supported(CP):
     reason = "not this car"
   elif sm['carControlSP'].torqueCap.state == 'heldTune':
     reason = "steering tune"
   else:
     reason = "panda not updated"
   if IS_MICI:
-    return torque_cap_alert(held, reason)
-  return torque_cap_alert(f"{held}: {reason}")
+    return torque_cap_alert(f"Steering limit held at {TORQUE_CAP_BASE}", reason)
+  return torque_cap_alert(f"Steering limit held at {TORQUE_CAP_BASE}: {reason}")
 
 
 class EventsSP(EventsBase):
@@ -501,7 +478,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventNameSP.torqueCapEnded: {
-    ET.PERMANENT: torque_cap_ended_alert,
+    ET.PERMANENT: torque_cap_alert(f"Steering limit set back to {TORQUE_CAP_BASE}"),
   },
 
   # HL-FEAT(slip-pause): the car's slip indicator paused steering or cancelled cruise (opendbc

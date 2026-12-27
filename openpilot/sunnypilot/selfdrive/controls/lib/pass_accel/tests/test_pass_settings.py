@@ -147,11 +147,8 @@ class TestCompiledSettings(unittest.TestCase):
     # HL-FEAT(weather-caution), changed on purpose: one row was appended after it (weather_caution/tests/test_weather_settings.py)
     # HL-FIX(handback-permit), changed on purpose: one row was put between the two (opendbc test_toyota_handback.py and
     # selfdrive/car/tests/test_handback_setting.py)
-    # HL-FEAT(angle-steer), changed on purpose: two rows were appended after them (angle_steer/tests/test_angle_steer_settings.py)
-    # HL-FEAT(weather-caution), changed on purpose again: its second row, Act on Road Weather, was put under its first
-    # HL-FEAT(angle-limit), changed on purpose: one row was appended after Angle Steering's two; HL-FEAT(wheel-limit): and another
-    self.assertEqual(self.keys[-8:], [KEY, "ToyotaGasReleaseNoBrake", "WeatherCaution", "WeatherCautionRoad", "ToyotaAngleSteering",
-                                      "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce", "ToyotaAngleSteeringWheel"])
+    # HL-FEAT(weather-caution), changed on purpose: its second row, Act on Road Weather, was put under its first
+    self.assertEqual(self.keys[-4:], [KEY, "ToyotaGasReleaseNoBrake", "WeatherCaution", "WeatherCautionRoad"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")

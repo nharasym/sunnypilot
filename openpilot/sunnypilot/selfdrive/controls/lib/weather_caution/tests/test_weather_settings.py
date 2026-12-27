@@ -116,7 +116,7 @@ class TestVehicleYaml(unittest.TestCase):
   def setUp(self):
     self.text = _read(VEHICLE_YAML)
     self.start = self.text.index(f"- key: {KEY}\n")
-    # HL-FEAT(angle-steer), changed on purpose: the item is no longer the last one in the file, so its block ends at the next
+    # the item is not the last one in the file, so its block ends at the next
     self.block = self.text[self.start:self.text.index("\n  - key: ", self.start)]
 
   def test_item_sits_in_the_toyota_section_once(self):
@@ -139,9 +139,10 @@ class TestVehicleYaml(unittest.TestCase):
     self.assertEqual(self.text.count(f"- key: {ROAD_KEY}\n"), 1)
     following = re.findall(r"^ *- key: (\w+)$", self.text[self.start:], re.M)
     self.assertEqual(following[:2], [KEY, ROAD_KEY])
-    # its block ends at the next item as well: the two Angle Steering rows follow it
+    # it is the last item of the file
     i = self.text.index(f"- key: {ROAD_KEY}\n")
-    block = self.text[i:self.text.index("\n  - key: ", i)]
+    block = self.text[i:]
+    self.assertNotIn("\n  - key: ", block)
     self.assertIn("widget: toggle", block)
     self.assertIn("title: Act on Road Weather", block)
     self.assertIn("# HL-FEAT(weather-caution)", block)
@@ -164,10 +165,7 @@ class TestCompiledSettings(unittest.TestCase):
     # its own row, and the condition on the row under it
     self.assertEqual(_read(SETTINGS_JSON).count('"' + KEY + '"'), 2)
     self.assertEqual(_read(SETTINGS_JSON).count('"' + ROAD_KEY + '"'), 1)
-    # HL-FEAT(angle-steer), changed on purpose: two rows were appended after them (angle_steer/tests/test_angle_steer_settings.py)
-    # HL-FEAT(angle-limit), changed on purpose: and a third; HL-FEAT(wheel-limit): and a fourth
-    self.assertEqual(self.keys[-6:], [KEY, ROAD_KEY, "ToyotaAngleSteering", "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce",
-                                      "ToyotaAngleSteeringWheel"])
+    self.assertEqual(self.keys[-2:], [KEY, ROAD_KEY])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")
