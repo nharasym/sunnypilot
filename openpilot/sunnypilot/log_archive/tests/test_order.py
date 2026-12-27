@@ -173,7 +173,7 @@ class TestOrder(unittest.TestCase):
         self.after = {n: (lambda: there.append(os.path.isdir(d))) for n in (1, 2, 3)}
         self.tick(self.daemon())
         self.assertEqual(there, [True] * (3 if video else 2))   # still on the device while each step goes up
-        self.assertFalse(os.path.exists(d))
+        self.assertEqual(os.path.exists(d), not video)          # HL-FEAT(hd-keep): off, it stays for its unsent HD video
       finally:
         self.done()
       self.setUp()

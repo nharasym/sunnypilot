@@ -1052,7 +1052,7 @@ class StaleCacheMarks(A.DictMarkStore):
 
 class _DeleteBase(_Base):
   """HL-FEAT(log-archive): delete after archiving (r91). `archived()` makes a segment directory whose payload is marked."""
-  def archived(self, d, names=("rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc"), marked=("rlog.zst", "qlog.zst", "qcamera.ts"),
+  def archived(self, d, names=("rlog.zst", "qlog.zst", "qcamera.ts", "extra.jpg"), marked=("rlog.zst", "qlog.zst", "qcamera.ts"),
                age=60.0):
     path = self.mk(d, names, age=age)
     self.marks.marked |= {os.path.join(path, n) for n in marked if n in names}
@@ -1074,7 +1074,7 @@ class _DeleteBase(_Base):
 class TestDeleteArchived(_DeleteBase):
   def test_whole_folder_deleted_after_complete(self):
     try:
-      p = self.mk(S1, ("rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc", "ecamera.hevc"))
+      p = self.mk(S1, ("rlog.zst", "qlog.zst", "qcamera.ts", "extra.jpg", "extra2.jpg"))
       self.mk(S2)
       a = self.arch()
       b = a.pending(False, None, True)
@@ -1102,7 +1102,7 @@ class TestDeleteArchived(_DeleteBase):
       a = self.arch()
       out = a.delete_archived(S1, False, None, False)
       self.assertEqual((out.deleted, out.kept, out.bytes), (False, A.Keep.UNMARKED, 0))
-      self.assertEqual(sorted(os.listdir(p)), ["fcamera.hevc", "qcamera.ts", "qlog.zst", "rlog.zst"])
+      self.assertEqual(sorted(os.listdir(p)), ["extra.jpg", "qcamera.ts", "qlog.zst", "rlog.zst"])
       b = a.pending(False, None, False)                                         # the normal scan treats it as pending
       self.assertEqual([os.path.basename(f) for f in b[0].files], ["qlog.zst"])
     finally:
@@ -1171,7 +1171,7 @@ class TestDeleteArchived(_DeleteBase):
   def test_young_folder_kept_until_quiet(self):
     try:
       p = self.archived(S1)
-      os.utime(os.path.join(p, "fcamera.hevc"), (self.now - 3, self.now - 3))   # any file, not only the payload
+      os.utime(os.path.join(p, "extra.jpg"), (self.now - 3, self.now - 3))   # any file, not only the payload
       a = self.arch()
       self.assertEqual(a.delete_archived(S1, False, None, True).kept, A.Keep.YOUNG)
       self.assertEqual(len(os.listdir(p)), 4)
@@ -1258,8 +1258,8 @@ class TestDeleteArchived(_DeleteBase):
     try:
       p1 = self.archived(S1)
       os.makedirs(os.path.join(p1, "sub"))
-      p2 = self.archived(S2, ("fcamera.hevc", "qcamera.ts"))                    # never held a log: nothing proves an archive
-      p0 = self.archived(S0, ("qlog.zst", "fcamera.hevc"))
+      p2 = self.archived(S2, ("extra.jpg", "qcamera.ts"))                    # never held a log: nothing proves an archive
+      p0 = self.archived(S0, ("qlog.zst", "extra.jpg"))
       os.unlink(os.path.join(p0, "qlog.zst"))
       os.symlink(os.path.join(p1, "qlog.zst"), os.path.join(p0, "qlog.zst"))    # a payload name that is not a regular file
       a = self.arch()
@@ -1273,7 +1273,7 @@ class TestDeleteArchived(_DeleteBase):
 
   def test_marked_logs_are_removed_last(self):
     try:
-      self.archived(S1, ("rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc", "dcamera.hevc"))
+      self.archived(S1, ("rlog.zst", "qlog.zst", "qcamera.ts", "extra.jpg", "aux.jpg"))
       a = self.arch()
       order = []
       real = os.unlink
@@ -1284,7 +1284,7 @@ class TestDeleteArchived(_DeleteBase):
 
       with mock.patch.object(A.os, "unlink", spy):
         self.assertTrue(a.delete_archived(S1, False, None, True).deleted)
-      self.assertEqual(order, ["dcamera.hevc", "fcamera.hevc", "qcamera.ts", "rlog.zst", "qlog.zst"])
+      self.assertEqual(order, ["aux.jpg", "extra.jpg", "qcamera.ts", "rlog.zst", "qlog.zst"])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -1567,7 +1567,7 @@ class TestSweep(_DeleteBase):
     try:
       names = self.segs(8)
       for d in names[:6]:
-        self.archived(d, ("fcamera.hevc",))                                     # six folders the sweep must refuse
+        self.archived(d, ("extra.jpg",))                                     # six folders the sweep must refuse
       for d in names[6:]:
         self.archived(d)
       a = self.arch()

@@ -358,6 +358,7 @@ class Keep:
   YOUNG = "young"               # a file changed within the quiet period
   GONE = "gone"                 # already removed by someone else (the stock deleter)
   NOT_COVERED = "not_covered"   # r97: a payload file the index does not show (at this size) was sent to the CURRENT destination
+  HD_KEPT = "hd_kept"           # HL-FEAT(hd-keep): the HD video switch is off and an HD file here is not on the CURRENT destination
   OTHER_SERVER = "other_server"  # not in the caller's `only` set: the index does not show it was sent to the CURRENT server (r95, DL-3)
 
 
@@ -410,6 +411,7 @@ class Archiver:
     self._full_rescan_s = full_rescan_s
     self._sweep_relist_s = sweep_relist_s
     self._done: set[str] = set()          # segment dirs whose payload is all marked (never revisited) or that hold nothing to send
+    self._hd_kept: set[str] = set()       # HL-FEAT(hd-keep): finished segment dirs that hold unsent HD video (its switch is off)
     self._seen_pending: set[str] = set()  # segment dirs pending at the last full scan (the vanished-unmarked counter)
     self._s = _ScanState()
     self.full_scans = 0
@@ -441,6 +443,7 @@ class Archiver:
     video = bool(include_video)
     if (bool(include_qcamera), video) != (s.include_qcamera, s.include_video):
       self._done.clear()   # "finished" was judged under other settings: every directory is looked at again
+      self._hd_kept.clear()
     due = (now_m - s.last_full >= self._full_rescan_s or len(dirs) != s.dir_count
            or (started, current_route or None, bool(include_qcamera), video) != (s.started, s.current_route, s.include_qcamera, s.include_video)
            or (s.hold_until is not None and self._wall() >= s.hold_until))
@@ -463,6 +466,7 @@ class Archiver:
     if count_deleted:
       self.deleted_before_archive += len(vanished)
     self._done &= present
+    self._hd_kept &= present
 
     by_kind: dict[str, list[Batch]] = {k: [] for k in KIND_ORDER}
     for name in IMMEDIATE_DIRS:
@@ -488,6 +492,7 @@ class Archiver:
         continue   # a file vanished mid-scan (xattr/stat raised): next scan decides
       if done:
         self._done.add(name)
+        self._note_hd_kept(name, include_video)
       if hold is not None:
         holds.append(hold)
       for b in found:
@@ -498,6 +503,23 @@ class Archiver:
     s.hold_until = min(holds) if holds else None
     s.pending = [b for k in KIND_ORDER for b in by_kind[k]]   # HL-FEAT(log-archive-order)
     self.full_scans += 1
+
+  def _note_hd_kept(self, name: str, include_video: bool) -> None:
+    """HL-FEAT(hd-keep): remember a finished segment whose HD video stays behind because its switch is off (for the status only)"""
+    if include_video:
+      return
+    path = os.path.join(self.log_root, name)
+    try:
+      names = set(os.listdir(path))
+      if any(n in names for n in LOG_NAMES) and any(not self.marks.is_marked(os.path.join(path, n)) for n in self._video_names(names, True)):
+        self._hd_kept.add(name)
+    except OSError:
+      pass
+
+  @property
+  def hd_kept(self) -> int:
+    """segments (minutes of driving) whose HD video was not sent and waits for its switch"""
+    return len(self._hd_kept)
 
   def _payload_names(self, names: set[str], include_qcamera: bool) -> tuple[list[str], list[str]]:
     logs = [n for n in LOG_NAMES if n in names]
@@ -602,6 +624,7 @@ class Archiver:
       ok = self._all_marked(batch.name, bool(s.include_qcamera), bool(s.include_video))
       if all(ok.values()):
         self._done.add(batch.name)
+        self._note_hd_kept(batch.name, bool(s.include_video))
       elif not ok[batch.kind]:
         self.invalidate()   # a file of THIS batch was not marked (it changed after the scan): looked at again
     elif changed:
@@ -664,6 +687,12 @@ class Archiver:
         return Keep.NOT_COVERED, []
     if self._wall() - max(st.st_mtime for st in stats.values()) < self._quiet_s:
       return Keep.YOUNG, []
+    # HL-FEAT(hd-keep): HD video that is not on the server is never deleted from here, also with its switch off (nothing is sent then).
+    # Switched on again it is sent and the segment goes. When space runs out the stock deleter removes the oldest segments first
+    if not include_video and any(not self.marks.is_marked_fresh(os.path.join(path, n)) or
+                                 (only is not None and stats[n].st_size not in only[name].get(n, ()))
+                                 for n in self._video_names(set(entries), True)):
+      return Keep.HD_KEPT, []
     # the marked logs go last: until the directory is gone they keep saying "archived", so a delete cut short (power, an error)
     # is finished by a later sweep and is never mistaken for pending work
     last = [n for n in extra + logs if n in entries]
@@ -680,7 +709,8 @@ class Archiver:
     DELETE_RETRY_S. `only`, when given, is what the index shows was sent to the CURRENT destination: {segment name: {file name: sizes
     sent}} (see log_archived._sent_proof). A name not in it is kept (Keep.OTHER_SERVER); so is one with a payload file that is not in
     it at its current size (Keep.NOT_COVERED, r97). include_video: the segment's HD video files count as payload too (marked and
-    covered, or the directory is kept); False = they go with the directory unasked, as before the video switch existed."""
+    covered, or the directory is kept); False = nothing of it is sent, and a directory with HD video that is not on the current
+    destination is kept (Keep.HD_KEPT)."""
     path = os.path.join(self.log_root, name)
     try:
       kept, plan = self._delete_plan(name, self._list_dirs() if dirs is None else dirs, started, current_route or None,
@@ -715,6 +745,7 @@ class Archiver:
     """Our own delete: not pending, not "deleted before archiving", and no full rescan just because the count went down."""
     s = self._s
     self._done.discard(name)
+    self._hd_kept.discard(name)
     self._seen_pending.discard(name)
     self._delete_failed.pop(name, None)
     s.pending = [b for b in s.pending if b.name != name]

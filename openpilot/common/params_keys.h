@@ -352,7 +352,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LogArchiveState", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"LogArchiveRequest", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
     // HL-FEAT(log-archive-video): also copy HD video (fcamera / ecamera / dcamera .hevc) to the archive server, after the logs,
-    // and with delete after archiving keep a segment until its video is there too. Read with the other archive switches; default OFF
+    // and with delete after archiving keep a segment until its video is there too (off: nothing is sent, the segment stays). Read with the other archive switches; default OFF
     {"LogArchiveIncludeVideo", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(home-tunnel): all traffic through the owner's home gateway when not on a trusted Wi-Fi network
     {"HomeTunnel", {PERSISTENT | BACKUP, BOOL, "0"}},

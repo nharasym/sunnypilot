@@ -36,8 +36,9 @@ Send order (HL-FEAT(log-archive-order)): all logs, then all low-res video (LogAr
 HD video (HL-FEAT(log-archive-video), LogArchiveIncludeVideo, default off; read where the low-res video switch is read):
   - the last step of the send order: it waits for every log and low-res video, also for those that finish while it is going
     up (the car records on while parked with the engine on);
-  - with delete after archiving on, a segment goes only once its video is on the server too; with the video switch off the
-    video is never asked about and goes with the segment, as before;
+  - with delete after archiving on, a segment goes only once its video is on the server too; with the video switch off
+    nothing of it is sent and a segment whose video is not on the server stays (HL-FEAT(hd-keep)) until the switch is on again, or
+    until the stock deleter needs the space (oldest first, below 10 % free);
   - a segment's video is one more item in a session's "n of total"; the pending count stays in segments.
 Send over cellular (HL-FEAT(log-archive-cell); the request "sync_cell" from the device page's button):
   - nothing ever goes over cellular by itself. One press allows ONE session, which must start within rules.CELL_GRANT_S, and only
@@ -1164,7 +1165,8 @@ class LogArchiveDaemon:
     trust = {"fingerprint": self.pending_trust["fingerprint"]} if self.pending_trust else None
     return rules.build_state(self.mem, self.inp, ts=self.wall(), transfer=self.transfer, last=dict(self.last),
                              deleted_before_archive=deleted, saved_networks=self.saved_count, key_fingerprint=self.key_fp,
-                             host_fingerprint=self.host_fp, pending_trust=trust, request=self.request)
+                             host_fingerprint=self.host_fp, pending_trust=trust, request=self.request,
+                             hd_kept=self.archiver.hd_kept if self.archiver is not None and self._delete_after else 0)   # HL-FEAT(hd-keep)
 
   def _maybe_write_state(self, force: bool = False) -> None:
     """Every phase change (seq), every request, forced after a batch, and the HEARTBEAT_S heartbeat (2.4.10)."""

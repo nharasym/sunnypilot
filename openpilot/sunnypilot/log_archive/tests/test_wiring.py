@@ -346,15 +346,15 @@ class TestDeleteSwitch(unittest.TestCase):
     for phrase in ("deleted from the device", "previews", "comma connect", "only on the server"):
       self.assertIn(phrase, text)
 
-  def test_descriptions_say_that_uncopied_video_goes_too(self):
+  def test_descriptions_say_what_goes_and_that_uncopied_hd_video_stays(self):   # HL-FEAT(hd-keep), changed on purpose
     rows = [node for k, _, node in _json_holders(json.loads(_read(SETTINGS_JSON))) if k == self.KEY]
     for phrase in ("never copied", "HD video", "low-res video", "that is set now", "Default off."):
       self.assertIn(phrase, rows[0]["description"])
     yaml_text = _yaml_items(_yaml_section(_read(DEVICE_YAML), "log_archive"))[self.KEY].replace("\n      ", " ")
-    for phrase in ("never copied", "HD video", "low-res video"):
+    for phrase in ("never copied", "low-res video", "A segment with HD video stays until that video is copied", "oldest drives first"):
       self.assertIn(phrase, yaml_text)
     page = " ".join(re.search(r'DELETE_DESCRIPTION = \((.*?)\)\n', _read(PAGE), re.S).group(1).replace('"', "").replace("+", "").split())
-    for phrase in ("HD video whose switch is off is never copied and is deleted too", "and so is the low-res video when its switch is off"):
+    for phrase in ("low-res video whose switch is off is deleted too", "HD video not copied yet stays until space runs out"):
       self.assertIn(phrase, page)
 
   def test_main_takes_the_single_instance_lock_before_the_daemon(self):

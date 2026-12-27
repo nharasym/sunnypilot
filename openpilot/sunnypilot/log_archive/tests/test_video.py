@@ -5,7 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(log-archive-video): HD video in the log archive (the LogArchiveIncludeVideo switch).
-- off: nothing differs from before (video is not sent, not asked about, and goes with a deleted segment);
+- off: video is not sent, and a segment whose video is not on the server stays (HL-FEAT(hd-keep)) until the switch is on again or
+  the stock deleter needs the space;
 - on: every log batch before any video batch, also the logs that finish while video is going up; video is sent for segments
   whose logs went earlier; a segment is finished, and may be deleted, only once its video is marked and in the index too.
 Plain unittest, instance setUp only, temp dirs removed in each test's finally (the release gate runs no cleanups).
@@ -17,13 +18,16 @@ import shutil
 import time
 import tempfile
 import unittest
+from unittest import mock
 
 from openpilot.sunnypilot.log_archive import archiver as A
 from openpilot.sunnypilot.log_archive import log_archived as D
 from openpilot.sunnypilot.log_archive import rules as R
+from openpilot.sunnypilot.log_archive import status_text as ST
 from openpilot.sunnypilot.log_archive import transport as T
 from openpilot.sunnypilot.log_archive.tests import test_archiver as TA
 from openpilot.sunnypilot.log_archive.tests import test_daemon as TD
+from openpilot.system.loggerd import deleter
 
 S0, S1, S2, META = TA.S0, TA.S1, TA.S2, TA.META
 LOGS = ("rlog.zst", "qlog.zst")
@@ -314,14 +318,80 @@ class TestDelete(_ArchiverBase):
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
-  def test_off_the_video_goes_with_the_segment_unasked_as_before(self):
+  def test_off_a_segment_with_unsent_video_is_kept(self):   # HL-FEAT(hd-keep), changed on purpose: it went with the segment
     try:
       path = self.mk(S0, LOGS + HD)
       for n in LOGS:
         self.marks.mark(os.path.join(path, n))
-      out = self.arch().delete_archived(S0, False, None, True, only=self.proof(S0, LOGS))
-      self.assertEqual((out.deleted, out.bytes), (True, 400))
-      self.assertFalse(os.path.exists(path))
+      a = self.arch()
+      for files, marked in ((LOGS, ()), (LOGS, HD), (LOGS + HD[:1], HD), (LOGS + HD, HD[:1])):   # each file marked AND shown on THIS server
+        self.marks.marked -= {os.path.join(path, n) for n in HD}
+        for n in marked:
+          self.marks.mark(os.path.join(path, n))
+        out = a.delete_archived(S0, False, None, True, only=self.proof(S0, files))
+        self.assertEqual((out.deleted, out.kept), (False, A.Keep.HD_KEPT), (files, marked))
+      self.assertEqual(sorted(os.listdir(path)), sorted(LOGS + HD))
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_off_a_segment_goes_when_its_video_is_on_the_server_or_it_has_none(self):
+    try:
+      path = self.mk(S0, LOGS + HD)
+      for n in LOGS + HD:
+        self.marks.mark(os.path.join(path, n))
+      p1 = self.mk(S1, LOGS)
+      for n in LOGS:
+        self.marks.mark(os.path.join(p1, n))
+      a = self.arch()
+      self.assertTrue(a.delete_archived(S0, False, None, True, only=self.proof(S0, LOGS + HD)).deleted)
+      self.assertTrue(a.delete_archived(S1, False, None, True, only=self.proof(S1, LOGS)).deleted)
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_off_kept_segments_are_counted_and_the_sweep_gets_past_them(self):
+    try:
+      for name, files in ((S0, LOGS + HD), (S1, LOGS + HD), (S2, LOGS)):
+        path = self.mk(name, files)
+        for n in LOGS:
+          self.marks.mark(os.path.join(path, n))
+      a = self.arch()
+      self.assertEqual(a.pending(False, None, True), [])
+      self.assertEqual(a.hd_kept, 2)
+      only = {n: {f: frozenset({100}) for f in LOGS} for n in (S0, S1, S2)}
+      self.assertEqual(a.sweep_archived(False, None, True, 5, 50, only=only).deleted, 1)
+      self.assertEqual(sorted(os.listdir(self.log_root)), sorted((S0, S1)))
+      self.assertEqual(len(a.pending(False, None, True, include_video=True)), 2)   # on again: both videos are sent
+      self.assertEqual(a.hd_kept, 0)
+      a.pending(False, None, True)
+      self.assertEqual(a.hd_kept, 2)
+      shutil.rmtree(os.path.join(self.log_root, S0))                               # the stock deleter took one
+      a.pending(False, None, True)
+      self.assertEqual((a.hd_kept, a.deleted_before_archive), (1, 0))
+    finally:
+      shutil.rmtree(self.tmp, ignore_errors=True)
+
+  def test_the_stock_deleter_still_frees_space_oldest_first_with_kept_video(self):
+    """HL-FEAT(hd-keep) leans on it: below 10 % (or 5 GB) free it removes the oldest segment, kept HD video included, until there is room;
+    a bookmarked one goes last. The archive's marks and switches are nothing to it."""
+    try:
+      names = [f"000001a{r}--abcdef0123--{s}" for r in (1, 2) for s in range(5)]
+      for n in names:
+        self.mk(n, LOGS + HD)
+      bookmarked = names[0]
+      room = {"free": 8.0}                                                         # one segment = 1 %
+      with mock.patch.object(deleter.Paths, "log_root", return_value=self.log_root), \
+           mock.patch.object(deleter, "has_preserve_xattr", side_effect=lambda d: d == bookmarked), \
+           mock.patch.object(deleter, "get_available_bytes", side_effect=lambda default: 50 * 1024 ** 3), \
+           mock.patch.object(deleter, "get_available_percent", side_effect=lambda default: room["free"]):
+        gone = []
+        while (step := deleter.deleter_step())[0]:
+          gone.append(os.path.basename(step[1]))
+          room["free"] += 1.0
+        self.assertEqual(gone, names[1:3])                                         # 8 % -> 10 %: two, the oldest that are not bookmarked
+        self.assertEqual(deleter.deleter_step(), (False, None))                    # room enough: it takes nothing
+        room["free"] = 0.0
+        rest = [os.path.basename(deleter.deleter_step()[1]) for _ in range(8)]
+        self.assertEqual(rest, names[3:] + [bookmarked])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -353,9 +423,9 @@ class TestDelete(_ArchiverBase):
       out = self.arch().sweep_archived(False, None, True, 10, 10, only=only, include_video=True)
       self.assertEqual((out.deleted, out.examined), (1, 2))                      # S0's video is not marked: kept
       self.assertEqual(sorted(os.listdir(self.log_root)), [S0])
-      out = self.arch().sweep_archived(False, None, True, 10, 10, only=only)      # off: S0 goes too
-      self.assertEqual(out.deleted, 1)
-      self.assertEqual(os.listdir(self.log_root), [])
+      out = self.arch().sweep_archived(False, None, True, 10, 10, only=only)      # HL-FEAT(hd-keep): off keeps S0 as well
+      self.assertEqual(out.deleted, 0)
+      self.assertEqual(os.listdir(self.log_root), [S0])
     finally:
       shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -482,7 +552,7 @@ class TestSession(_Daemon):
     finally:
       self.done()
 
-  def test_off_nothing_of_the_video_is_sent_and_delete_takes_it_as_before(self):
+  def test_off_nothing_of_the_video_is_sent_and_the_segment_stays_until_it_is_on_again(self):   # HL-FEAT(hd-keep)
     try:
       self.ready(**{D.DELETE_KEY: True})
       self.hd_segment(TD.SEG1)
@@ -490,9 +560,16 @@ class TestSession(_Daemon):
       dm = self.daemon()
       self.tick(dm, 10)
       self.assertEqual(sent, [[f"{TD.SEG1}/rlog.zst", f"{TD.SEG1}/qlog.zst"]])
-      self.assertEqual(os.listdir(self.log_root), [])
+      self.assertEqual(os.listdir(self.log_root), [TD.SEG1])
+      self.assertEqual(self.params.d[D.STATE_KEY]["pending"]["hd_kept"], 1)
+      self.assertIn("HD video kept: 1 min", ST.summary_line(self.params.d[D.STATE_KEY], 0.0))
       self.assertNotIn("video_segments", self.params.d[D.STATS_KEY])
       self.assertEqual(dm.mem.phase, R.Phase.DONE)
+      self.params.d[D.VIDEO_KEY] = True
+      self.tick(dm, 90)
+      self.assertEqual(sent[1:], [[f"{TD.SEG1}/{n}" for n in HD]])                 # only the video is sent, then the segment goes
+      self.assertEqual(os.listdir(self.log_root), [])
+      self.assertNotIn("hd_kept", dm.build_state()["pending"])
     finally:
       self.done()
 
@@ -764,8 +841,12 @@ class TestSession(_Daemon):
       dm = self.daemon()
       self.tick(dm, 12)
       self.assertTrue(os.path.isdir(d))
-      self.params.d[D.VIDEO_KEY] = False                                         # off: the video is not asked about any more
+      self.params.d[D.VIDEO_KEY] = False                                         # HL-FEAT(hd-keep): off keeps it as well
       self.tick(dm, 65)                                                          # the sweep lists the log root again once a minute
+      self.assertTrue(os.path.isdir(d))
+      for n in HD:                                                               # without unsent video it goes
+        os.unlink(os.path.join(d, n))
+      self.tick(dm, 65)
       self.assertFalse(os.path.exists(d))
     finally:
       self.done()

@@ -291,6 +291,9 @@ def summary_line(state, now: float) -> str:
   deleted = _int(pending, "deleted_before_archive")
   if deleted:
     text += f"; {plural(deleted, 'segment')} deleted before archiving"
+  kept = _int(pending, "hd_kept")
+  if kept:
+    text += f"; HD video kept: {fmt_minutes(kept)}"   # HL-FEAT(hd-keep)
   return text
 
 

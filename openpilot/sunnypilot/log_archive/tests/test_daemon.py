@@ -661,10 +661,10 @@ class TestDeleteAfterUpload(_Base):
     dirs = []
     for i in range(n):
       d = self.segment(f"{route}--{i}")
-      with open(os.path.join(d, "fcamera.hevc"), "wb") as f:
+      with open(os.path.join(d, "extra.jpg"), "wb") as f:
         f.write(b"v" * 500)
       t = self.clock.wall() - 100.0
-      os.utime(os.path.join(d, "fcamera.hevc"), (t, t))
+      os.utime(os.path.join(d, "extra.jpg"), (t, t))
       self.marks.marked |= {os.path.join(d, "rlog.zst"), os.path.join(d, "qlog.zst")}
       self.sent(route, i, legacy=legacy)
       dirs.append(d)
@@ -691,10 +691,10 @@ class TestDeleteAfterUpload(_Base):
       self.ready()
       d1 = self.segment(SEG1)
       self.segment(SEG2)
-      with open(os.path.join(d1, "fcamera.hevc"), "wb") as f:
+      with open(os.path.join(d1, "extra.jpg"), "wb") as f:
         f.write(b"v" * 500)
       t = self.clock.wall() - 100.0
-      os.utime(os.path.join(d1, "fcamera.hevc"), (t, t))
+      os.utime(os.path.join(d1, "extra.jpg"), (t, t))
       dm = self.logged()
       self.tick(dm, 10)
       self.assertEqual(self.runner.calls, ["probe", "transfer", "transfer", "probe"])

@@ -759,7 +759,7 @@ def transfer_block(started_ts: float, segment: str | None, n: int, total: int, b
 
 def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = None, last: dict | None = None,
                 deleted_before_archive: int = 0, saved_networks: int = 0, key_fingerprint: str | None = None,
-                host_fingerprint: str | None = None, pending_trust: dict | None = None, request: dict | None = None) -> dict:
+                host_fingerprint: str | None = None, pending_trust: dict | None = None, request: dict | None = None, hd_kept: int = 0) -> dict:
   """The LogArchiveState dict (2.4.10). ts is the wall clock (time.time()): the UI compares it with its own wall clock.
   There is no ssid key, `networks` carries counts only, and detail never carries the SSID (2.2)."""
   dest = parse_destination(inp.destination)
@@ -779,7 +779,8 @@ def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = 
     "port": (dest.port or 22) if dest is not None else None,
     "pending": {"segments": max(0, int(inp.pending_segments) + int(inp.held_segments)),
                 "bytes": max(0, int(inp.pending_bytes) + int(inp.held_bytes)),
-                "deleted_before_archive": max(0, int(deleted_before_archive))},
+                "deleted_before_archive": max(0, int(deleted_before_archive)),
+                **({"hd_kept": int(hd_kept)} if hd_kept > 0 else {})},   # HL-FEAT(hd-keep): segments kept for their unsent HD video
     "transfer": transfer if mem.phase in (Phase.TRANSFERRING, Phase.STOPPED) else None,
     "last": last if last is not None else {"ok_ts": None, "segments": 0, "bytes": 0, "error": None, "error_ts": None},
     "key_fingerprint": key_fingerprint,
