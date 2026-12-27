@@ -873,6 +873,15 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
   execTimeMs @10 :Float32;    # time spent fetching and searching this frame (reading the inputs and sending are not in it)
   skipped @11 :UInt16;        # frames of the driving model passed over since the last reading in this run of looking
   faults @12 :UInt32;         # passes that ended in an error since the program started
+  # HL-FEAT(line-model): which band is the stop line, and where the car would stop for it. LOGGED ONLY, like the rest: nothing acts on
+  # it. The four distances are 0 unless lineState is line. In every message, also while standing (line_track.py)
+  modelVersion @13 :UInt8;    # line_model.VERSION, 0 = the model is not running
+  lineState @14 :LineState;
+  lineDistance @15 :Float32;  # m ahead of the camera on the car's own path; carried on by the car's speed once it is too near to see
+  lineSlant @16 :Float32;     # as Band.slant
+  lineScore @17 :Float32;     # the mean of the model's looks at it
+  lineLooks @18 :UInt8;
+  wouldStopIn @19 :Float32;   # m the car would still roll to stop with its first front corner 0.3 m before the line; negative = past that point
 
   struct Band {
     distance @0 :Float32;     # m ahead of the camera, to the middle of the band
@@ -880,6 +889,8 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
     score @2 :Float32;        # the contrast over the noise estimate; the study counted 3 or more as found
     step @3 :Float32;         # m of road in one step of the search at this distance: the reading cannot be finer than this
     slant @4 :Float32;        # m farther away per m to the left (from version 3; steps of 0.15): negative = the front left corner gets there first
+    looked @5 :Bool;          # HL-FEAT(line-model): the model looked at this band in this frame, with this score:
+    modelScore @6 :Float32;   # line_model.CUT or more on average = a stop line
   }
 
   enum State {
@@ -889,6 +900,14 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
     noCalibration @3;         # the camera calibration is not ready or not a number
     noCamera @4;              # the camera type is not known, its picture stream is not there, or the picture has another size
     noFrame @5;               # nothing to read: no new frame from the driving model, or no camera frame for three passes
+  }
+
+  enum LineState {
+    none @0;                  # no band is held, or the model takes none of them for a line
+    unsure @1;                # a band is held that the model has not looked at yet, or is not sure about
+    line @2;
+    done @3;                  # the front went over the line less than 25 m ago: nothing is taken for the next one yet
+    off @4;                   # the model could not be loaded, or this part failed: off until the next start
   }
 
   enum PitchSource {

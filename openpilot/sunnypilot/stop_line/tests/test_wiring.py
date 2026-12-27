@@ -66,8 +66,16 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertEqual(read(SELFDRIVED).count("stop_line"), 1)        # the ignore line's name only
 
   def test_nothing_else_imports_the_finder(self):
-    self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/stop_lined.py"])
-    self.assertEqual(python_files_mentioning("stop_line.finder"), [])
+    self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/line_track.py", "sunnypilot/stop_line/stop_lined.py"])
+    self.assertEqual(python_files_mentioning("stop_line.finder"), ["sunnypilot/stop_line/line_model.py"])
+
+  def test_the_line_model_and_its_tracker_are_used_by_the_program_alone(self):   # HL-FEAT(line-model): logged only
+    for name in ("line_model", "line_track", "LineWatch", "LineTracker", "wouldStopIn", "lineState"):
+      for path in python_files_mentioning(name):
+        self.assertTrue(path.startswith("sunnypilot/stop_line/"), (name, path))
+    # numpy and nothing else: no messaging, no Params, no graphics chip
+    self.assertEqual(top_imports(os.path.join(PKG, "line_model.py")), ["numpy", "openpilot.sunnypilot.stop_line.finder", "os"])
+    self.assertEqual(top_imports(os.path.join(PKG, "line_track.py")), ["collections", "numpy", "openpilot.sunnypilot.stop_line"])
 
   def test_the_programs_top_loads_nothing_heavy(self):
     # numpy, the camera stream and the messaging are loaded inside the functions that need them, after the priority is lowered
@@ -181,9 +189,10 @@ class TestTheMessage(unittest.TestCase):
     top = re.findall(r"^  (\w+) @(\d+) :", struct, re.M)
     self.assertEqual(top, [("version", "0"), ("state", "1"), ("trigger", "2"), ("frameId", "3"), ("timestampEof", "4"), ("frameLag", "5"),
                            ("pitch", "6"), ("pitchSource", "7"), ("height", "8"), ("bands", "9"), ("execTimeMs", "10"),
-                           ("skipped", "11"), ("faults", "12")])
+                           ("skipped", "11"), ("faults", "12"), ("modelVersion", "13"), ("lineState", "14"), ("lineDistance", "15"),
+                           ("lineSlant", "16"), ("lineScore", "17"), ("lineLooks", "18"), ("wouldStopIn", "19")])
     band = re.findall(r"^    (\w+) @(\d+) :", struct.split("struct Band {", 1)[1].split("}", 1)[0], re.M)
-    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3"), ("slant", "4")])
+    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3"), ("slant", "4"), ("looked", "5"), ("modelScore", "6")])
     for word in ("lat", "lon", "Data", "Text", "road"):
       self.assertFalse(any(word in name for name, _ in top + band), word)
 
@@ -192,6 +201,8 @@ class TestTheTouchedFilesAreMarked(unittest.TestCase):
   def test_every_change_outside_its_own_folder_carries_the_marker(self):
     for path in (PARAMS_KEYS, PROCESS_CONFIG, SELFDRIVED, SERVICES, LOG_CAPNP, CUSTOM_CAPNP, VEHICLE_YAML):
       self.assertIn(MARKER, read(path), path)
+    for name in ("line_model.py", "line_track.py"):
+      self.assertTrue(read(os.path.join(PKG, name)).startswith('"""HL-FEAT(line-model)'), name)
     for name in ("finder.py", "stop_lined.py"):
       self.assertTrue(read(os.path.join(PKG, name)).startswith('"""' + MARKER), name)
 

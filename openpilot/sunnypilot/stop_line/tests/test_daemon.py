@@ -7,6 +7,7 @@ from openpilot.cereal import custom, log
 import openpilot.cereal.messaging as messaging
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import sign_planned_stop
 from openpilot.sunnypilot.stop_line import finder as F
+from openpilot.sunnypilot.stop_line import line_track as T
 from openpilot.sunnypilot.stop_line import stop_lined as D
 from openpilot.sunnypilot.stop_line.tests import scenes as S
 
@@ -307,6 +308,72 @@ class TestTheMessage(unittest.TestCase):
     out = rig.step()
     self.assertEqual((out["faults"], out["skipped"]), (2 ** 32 - 1, 65535))
     D.fill(messaging.new_message(D.SERVICE).stopLineSP, out)        # fits
+
+
+class Approach(Rig):
+  """the painted line comes nearer as the car rolls; a stand-in for the model that gives the same score to everything"""
+  class Model:
+    def __init__(self, value):
+      self.value, self.calls = value, 0
+
+    def score(self, *_):
+      self.calls += 1
+      if self.value is None:
+        raise RuntimeError("no score")
+      return self.value
+
+  def __init__(self, value=5.0, at=14.0):
+    super().__init__(took=0.001)
+    self.model, self.at = self.Model(value), at
+    self.shadow = D.StopLineShadow(self.get_frame, clock=self.clock, lines=T.LineWatch(model=self.model))
+
+  def roll(self, n, v=8.0, **kw):
+    out = None
+    for _ in range(n):
+      self.at -= v * 0.05
+      self.img = S.render(paints=[S.line(self.at)], noise=2.0, sub=1)
+      out = self.step(v_ego=v, **kw) or out
+    return out
+
+
+class TestWhereItWouldStop(unittest.TestCase):   # HL-FEAT(line-model)
+  def test_the_message_says_how_far_it_is_to_the_stop(self):
+    rig = Approach()
+    out = rig.roll(14)
+    self.assertEqual((out["state"], out["lineState"], out["modelVersion"]), (D.LOOKING, T.LINE, 1))
+    self.assertAlmostEqual(out["lineDistance"], rig.at + 0.225, delta=0.1)
+    self.assertAlmostEqual(out["wouldStopIn"], rig.at + 0.225 - 2.3, delta=0.15)
+
+  def test_standing_right_after_the_approach_the_distance_stays(self):
+    rig = Approach()
+    rig.roll(14)
+    last = [m for m in (rig.step(v_ego=0.0) for _ in range(60)) if m][-1]
+    self.assertEqual((last["state"], last["lineState"]), (D.STANDING, T.LINE))
+    self.assertAlmostEqual(last["wouldStopIn"], rig.at + 0.225 - 2.3, delta=0.15)
+    D.fill(messaging.new_message(D.SERVICE).stopLineSP, last)
+
+  def test_the_score_goes_to_the_band_that_was_looked_at_and_there_only(self):
+    rig = Approach(value=3.25)
+    seen = [b for _ in range(14) for b in (rig.roll(1) or {"bands": []})["bands"]]
+    self.assertEqual({b["modelScore"] for b in seen if b["looked"]}, {3.25})
+    self.assertEqual({b["modelScore"] for b in seen if not b["looked"]}, {0.0})
+    self.assertEqual(sum(b["looked"] for b in seen), rig.model.calls)
+
+  def test_a_failing_model_leaves_the_finders_readings_as_they_are(self):
+    good, bad = Approach(), Approach(value=None)
+    a, b = good.roll(10), bad.roll(10)
+    self.assertEqual((b["lineState"], b["modelVersion"], b["faults"]), (T.OFF, 0, 0))
+    self.assertEqual([x["distance"] for x in a["bands"]], [x["distance"] for x in b["bands"]])
+
+  def test_when_there_is_no_reason_to_look_any_more_everything_is_forgotten(self):
+    rig = Approach()
+    rig.roll(12)
+    out = [m for m in (rig.step(sign=False) for _ in range(80)) if m][-1]
+    self.assertEqual((out["state"], out["lineState"], rig.shadow._lines._tracker.tracks), (D.IDLE, T.NONE, []))
+
+  def test_the_states_are_the_messages_names(self):
+    self.assertEqual(custom.StopLineSP.LineState.schema.enumerants,
+                     {"none": T.NONE, "unsure": T.UNSURE, "line": T.LINE, "done": T.DONE, "off": T.OFF})
 
 
 class TestWhichFrameIsRead(unittest.TestCase):

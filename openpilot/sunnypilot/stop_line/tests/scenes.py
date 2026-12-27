@@ -96,7 +96,8 @@ def reference_bands(x, f, depth=0.30):
     base = max(np.median(far), np.median(near))
     both = np.r_[far, near]
     c = f[a0:a1].mean() - base
-    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base, finder.SLANTS[k] if len(slants) == len(finder.SLANTS) else 0.0, f))
+    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base,
+                 finder.SLANTS[k] if len(slants) == len(finder.SLANTS) else 0.0, f))
   if not rows:
     return np.zeros((0, 5))
   o = np.array([row[:5] for row in rows])

@@ -19,8 +19,10 @@ How it stays out of the way:
 One pass: the driving model's motion estimate for a frame arrives (cameraOdometry) and the camera frame with the same
 number is read; a frame that arrived one early is kept for its own estimate (FramePicker), and no pass ever waits for a
 frame. So the picture and the estimate belong to the same frame (frameLag 0). Its pitch is the calibration plus this
-frame's nose dive (finder.DivePitch) and finder.find() reports the bright bands across the car's path. Everything else about them (which one is the stop line,
-how readings add up over an approach) is left to whoever reads the log.
+frame's nose dive (finder.DivePitch) and finder.find() reports the bright bands across the car's path. How a band
+reads over an approach is worked out next to it, logged only as well (HL-FEAT(line-model)): line_track.py follows the bands along
+the road, a small trained model (line_model.py) says which are stop lines, and the message says where the car would stop for the
+nearest one.
 """
 import time
 from dataclasses import dataclass
@@ -77,9 +79,10 @@ class Frame:
 class StopLineShadow:
   """the decisions of one pass, without any messaging: step() returns the fields of a message to send, or None."""
 
-  def __init__(self, get_frame, clock=time.perf_counter):
-    from openpilot.sunnypilot.stop_line import finder
+  def __init__(self, get_frame, clock=time.perf_counter, lines=None):
+    from openpilot.sunnypilot.stop_line import finder, line_track
     self._finder = finder
+    self._lines = lines if lines is not None else line_track.LineWatch()
     self._get_frame = get_frame               # (frame number wanted) -> Frame, None (no frame to read) or NO_STREAM
     self._clock = clock
     self._dive = finder.DivePitch()
@@ -117,6 +120,7 @@ class StopLineShadow:
 
   def _message(self, state: int, trigger: int, **fields) -> dict:
     out = {"version": self._finder.VERSION, "state": state, "trigger": trigger, "faults": min(self.faults, 2 ** 32 - 1)}
+    out.update(self._lines.fields())           # HL-FEAT(line-model): also while standing, where the car is then is the point of it
     out.update(fields)
     return out
 
@@ -138,6 +142,10 @@ class StopLineShadow:
     f = self._finder
     trigger = self._reason(inp)
     state = self._state(inp, trigger)
+    if state == IDLE:
+      self._lines.reset()
+    else:
+      self._lines.advance(inp.now, inp.v_ego)
     if state != LOOKING:
       self._skipped = self._misses = 0         # the counts belong to one run of looking
       if state != NO_FRAME:
@@ -167,13 +175,15 @@ class StopLineShadow:
     lag = int(frame.frame_id) - int(inp.pose_frame_id)
     pitch, source = self._pitch(inp, own_pose if abs(lag) <= LAG_MAX else None)
     found = f.find(frame.y, cam, inp.roll, pitch, inp.yaw, inp.height)
+    scores = self._lines.read(found, frame.y, cam, inp.roll, pitch, inp.yaw, inp.height)
     took = max(0.0, self._clock() - t0)
     self._not_before = inp.now + (1.0 + PACE) * took
     self._last_sent, self._last_state = inp.now, LOOKING
     out = self._message(LOOKING, trigger, frameId=int(frame.frame_id) & 0xFFFFFFFF, timestampEof=int(frame.timestamp_eof),
                         frameLag=max(-128, min(127, lag)), pitch=float(pitch), pitchSource=int(source), height=float(inp.height),
                         execTimeMs=1000.0 * took, skipped=min(self._skipped, 65535),
-                        bands=[{"distance": float(b[0]), "contrast": float(b[1]), "score": float(b[2]), "step": float(b[3]), "slant": float(b[4])} for b in found])
+                        bands=[{"distance": float(b[0]), "contrast": float(b[1]), "score": float(b[2]), "step": float(b[3]), "slant": float(b[4]),
+                                "looked": i in scores, "modelScore": scores.get(i, 0.0)} for i, b in enumerate(found)])
     self._skipped = 0
     return out
 
@@ -375,10 +385,11 @@ def run() -> None:
   import openpilot.cereal.messaging as messaging
   from openpilot.common.swaglog import cloudlog
   from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import sign_planned_stop
+  from openpilot.sunnypilot.stop_line.line_track import LineWatch
 
   sm = messaging.SubMaster(list(SUBSCRIPTIONS), poll="cameraOdometry")
   pm = messaging.PubMaster([SERVICE])
-  shadow = StopLineShadow(frame_source())
+  shadow = StopLineShadow(frame_source(), lines=LineWatch(report=cloudlog.error))
   loop(make_step(sm, pm, shadow, camera_lookup(), sign_planned_stop), cloudlog.error, lambda: time.sleep(0.05))
 
 
