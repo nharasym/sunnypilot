@@ -12,7 +12,7 @@ How it stays out of the way:
 - its own process at normal priority, niced, kept off the cores that controls, the screen, the camera and the driving model
   run on; nothing waits for it and selfdrived ignores it when it is not running;
 - after a frame that took T (fetching it and searching it) it waits PACE x T before the next, so that work never takes
-  more than 40 % of one core; reading its inputs and sending its message come on top (the process log has the whole cost);
+  more than 50 % of one core; reading its inputs and sending its message come on top (the process log has the whole cost);
 - it only reads the camera's picture (the view it gets is made read-only) and sends nothing but its own message;
 - every pass is caught: an error is counted (stopLineSP.faults), named once in the log, and the next pass starts clean.
 
@@ -37,7 +37,7 @@ HOLD_S = 3.0                # keep looking this long after the last reason to (t
 FRESH_S = 0.5               # an input older than this against the model's frame is not used (the stop-sign feature's own limit)
 MOVING_V = 0.3              # m/s: slower is standing; a standing car sees the same picture again
 HEARTBEAT_S = 1.0           # a message this often when no frame is being read
-PACE = 1.5                  # idle time after a frame, as a multiple of the time the frame took
+PACE = 1.0                  # idle time after a frame, as a multiple of the time the frame took
 MISSES_MAX = 3              # passes in a row without a camera frame before that is said (noFrame)
 LAG_MAX = 1                 # frames between the picture and the motion estimate for its pitch to be used
 CONNECT_EVERY_S = 1.0       # how often the camera stream is tried while it is not there
@@ -142,10 +142,7 @@ class StopLineShadow:
     f = self._finder
     trigger = self._reason(inp)
     state = self._state(inp, trigger)
-    if state == IDLE:
-      self._lines.reset()
-    else:
-      self._lines.advance(inp.now, inp.v_ego)
+    self._lines.advance(inp.now, inp.v_ego, state != IDLE)     # on every pass: at a red light the reason to look ends once the car stands
     if state != LOOKING:
       self._skipped = self._misses = 0         # the counts belong to one run of looking
       if state != NO_FRAME:

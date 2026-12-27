@@ -16,14 +16,14 @@ class Drive:
     self.t, self.s, self.k = T.LineTracker(), 0.0, 0
     self.looks = []
 
-  def frame(self, v=None, see=True):
+  def frame(self, v=None, see=True, looking=True):
     v = self.v if v is None else v
     self.k += 1
     self.s += v * 0.05
-    self.t.advance(self.k * 0.05, v)
+    self.t.advance(self.k * 0.05, v, looking)
     if see:
       ahead = sorted(at for at in self.lines if 6.3 <= at - self.s <= self.far)
-      tracks = self.t.read([(at - self.s, 5.0, self.slant) for at in ahead])
+      tracks = self.t.read([(at - self.s + v * T.PICTURE_AGE_S, 5.0, self.slant) for at in ahead])   # the picture is a little old
       i = self.t.to_look(tracks)
       if i is not None:
         self.looks.append((ahead[i], round(ahead[i] - self.s, 2)))
@@ -124,6 +124,25 @@ class TestNearAndAfterTheLine(unittest.TestCase):
     self.assertEqual(d.frame()["lineState"], T.LINE)
 
 
+  def test_a_minute_at_a_red_light_loses_nothing_though_the_reason_to_look_ends(self):
+    d = Drive([30.0, 45.0], lambda at: YES)
+    d.until(27.5, looking=True)
+    for _ in range(1200):
+      r = d.frame(v=0.0, see=False, looking=False)
+    self.assertEqual(r["lineState"], T.LINE)
+    self.assertAlmostEqual(r["lineDistance"], 30.0 - d.s, delta=0.05)
+    d.until(28.6, v=2.0, see=False, looking=False)          # green: over the line without looking
+    self.assertEqual(d.t.result()["lineState"], T.DONE)
+    self.assertEqual(d.until(33.0)["lineState"], T.DONE)    # and the far side of the junction is still not the next line
+
+  def test_what_was_read_is_forgotten_after_driving_on_without_looking(self):
+    d = Drive([30.0], lambda at: YES)
+    d.until(8.0)
+    self.assertEqual(d.until(8.0 + T.FORGET_M - 1.0, see=False, looking=False)["lineState"], T.LINE)
+    d.until(8.0 + T.FORGET_M + 1.0, see=False, looking=False)
+    self.assertEqual((d.t.tracks, d.t.result()), ([], T.NOTHING))
+
+
 class TestTheLooks(unittest.TestCase):
   def test_the_first_when_held_then_every_metre_and_a_half_nearer_and_none_beyond_28_m(self):
     d = Drive([50.0], lambda at: YES, v=10.0, far=45.0)
@@ -165,6 +184,29 @@ class TestReadings(unittest.TestCase):
     d = Drive([30.0, 33.0], lambda at: YES)
     d.until(18.0)
     self.assertEqual(len(d.t.tracks), 2)
+
+  def test_the_age_of_the_picture_is_taken_out(self):
+    t = T.LineTracker()
+    for k in range(8):
+      t.advance(k * 0.05, 10.0)
+      t.read([(20.0 - k * 0.5 + 10.0 * T.PICTURE_AGE_S, 5.0, 0.0)])
+    self.assertAlmostEqual(t.tracks[0].at, 20.0, delta=1e-6)
+
+  def test_one_line_read_in_two_places_ends_as_the_one_read_last(self):
+    for first, second in ((30.0, 30.7), (30.7, 30.0)):
+      d = Drive([first], lambda at: YES)
+      d.until(12.0)
+      looks = len(d.looks)
+      d.lines = [second]
+      r = d.until(20.0)
+      self.assertEqual(sum(t.held for t in d.t.tracks), 1)
+      self.assertAlmostEqual(r["lineDistance"], second - d.s, delta=0.12)
+      self.assertGreaterEqual(r["lineLooks"], looks)
+
+  def test_two_bands_in_the_same_picture_stay_two_however_near(self):
+    d = Drive([30.0, 30.7], lambda at: YES)
+    d.until(18.0)
+    self.assertEqual(sum(t.held for t in d.t.tracks), 2)
 
   def test_a_weak_band_makes_no_track(self):
     t = T.LineTracker()
@@ -224,7 +266,6 @@ class TestItNeverGetsInTheWay(unittest.TestCase):
 
     w = T.LineWatch(load=load, report=said.append)
     self.assertEqual(feed(w), {})
-    w.reset()
     self.assertEqual((w.fields()["lineState"], w.fields()["modelVersion"], said), (T.OFF, 0, ["stop_line: line model off OSError"]))
 
   def test_a_failing_or_senseless_score_switches_it_off(self):

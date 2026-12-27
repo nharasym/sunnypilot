@@ -874,14 +874,15 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
   skipped @11 :UInt16;        # frames of the driving model passed over since the last reading in this run of looking
   faults @12 :UInt32;         # passes that ended in an error since the program started
   # HL-FEAT(line-model): which band is the stop line, and where the car would stop for it. LOGGED ONLY, like the rest: nothing acts on
-  # it. The four distances are 0 unless lineState is line. In every message, also while standing (line_track.py)
+  # it. The four distances are 0 unless lineState is line. In every message, also while
+  # standing and in state idle (line_track.py)
   modelVersion @13 :UInt8;    # line_model.VERSION, 0 = the model is not running
   lineState @14 :LineState;
   lineDistance @15 :Float32;  # m ahead of the camera on the car's own path; carried on by the car's speed once it is too near to see
   lineSlant @16 :Float32;     # as Band.slant
   lineScore @17 :Float32;     # the mean of the model's looks at it
   lineLooks @18 :UInt8;
-  wouldStopIn @19 :Float32;   # m the car would still roll to stop with its first front corner 0.3 m before the line; negative = past that point
+  wouldStopIn @19 :Float32;   # m the car would still roll to stop with its first front corner 0.3 m before the middle of the line; negative = past it
 
   struct Band {
     distance @0 :Float32;     # m ahead of the camera, to the middle of the band

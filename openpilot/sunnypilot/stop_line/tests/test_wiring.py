@@ -75,7 +75,7 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
         self.assertTrue(path.startswith("sunnypilot/stop_line/"), (name, path))
     # numpy and nothing else: no messaging, no Params, no graphics chip
     self.assertEqual(top_imports(os.path.join(PKG, "line_model.py")), ["numpy", "openpilot.sunnypilot.stop_line.finder", "os"])
-    self.assertEqual(top_imports(os.path.join(PKG, "line_track.py")), ["collections", "numpy", "openpilot.sunnypilot.stop_line"])
+    self.assertEqual(top_imports(os.path.join(PKG, "line_track.py")), ["collections", "itertools", "numpy", "openpilot.sunnypilot.stop_line"])
 
   def test_the_programs_top_loads_nothing_heavy(self):
     # numpy, the camera stream and the messaging are loaded inside the functions that need them, after the priority is lowered

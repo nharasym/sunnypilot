@@ -11,8 +11,9 @@ Each goes through three convolutions (8, 16, 24 channels), then 32 numbers, then
 52,529 weights in the order of SHAPES, float32.
 
 Trained 2026-12-27 on 1255 bands of 62 drives in low-resolution video (labelled by eye: 390 stop lines, 319 other painted lines
-left out of the training, 546 not lines) and 114 of them again in full resolution, which is what the comma sees. On drives and
-places that were not in the training: 95 % of the stop lines kept and 5 % of the rest; at full resolution 45 of 45 and 3 of 24.
+left out of the training, 546 not lines) and 114 of them again in full resolution, which is what the comma sees. These weights saw
+all of it. Copies trained the same way, judged at CUT on drives and places they had not seen, kept 382 of 390 stop lines, 35 of the
+546 and nine in ten of the other painted lines; at full resolution 45 of 45 and 3 of 24 (few places: 22 and 10).
 """
 import os
 

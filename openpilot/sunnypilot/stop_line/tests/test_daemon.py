@@ -193,13 +193,13 @@ class TestItsShareOfTheProcessor(unittest.TestCase):
     self.assertEqual(calls, [0.010])                                 # the clock was started before the frame was fetched
     self.assertAlmostEqual(out["execTimeMs"], 10.0, places=6)
 
-  def test_it_never_takes_more_than_40_percent_however_slow_a_frame_is(self):
+  def test_it_never_takes_more_than_half_a_core_however_slow_a_frame_is(self):
     for took in (0.005, 0.020, 0.045, 0.080, 0.200, 0.700):
       rig = Rig(took=took)
       looked = sum(1 for _ in range(400) if rig.step() is not None)   # 20 s of frames, the first of them read
-      self.assertLessEqual((looked - 1) * took / 20.0, 0.40 + 1e-9, took)
+      self.assertLessEqual((looked - 1) * took / 20.0, 0.50 + 1e-9, took)
       self.assertGreaterEqual(looked * took / 20.0, min(0.24, took / 0.05 - 1e-9), took)   # and it does not idle more than it must
-    self.assertEqual(D.PACE, 1.5)
+    self.assertEqual(D.PACE, 1.0)
 
 
 class TestThePitchItUses(unittest.TestCase):
@@ -341,15 +341,16 @@ class TestWhereItWouldStop(unittest.TestCase):   # HL-FEAT(line-model)
     rig = Approach()
     out = rig.roll(14)
     self.assertEqual((out["state"], out["lineState"], out["modelVersion"]), (D.LOOKING, T.LINE, 1))
-    self.assertAlmostEqual(out["lineDistance"], rig.at + 0.225, delta=0.1)
-    self.assertAlmostEqual(out["wouldStopIn"], rig.at + 0.225 - 2.3, delta=0.15)
+    old = 8.0 * T.PICTURE_AGE_S                          # this rig hands over a picture of now; the road says it is a little old
+    self.assertAlmostEqual(out["lineDistance"], rig.at + 0.225 - old, delta=0.1)
+    self.assertAlmostEqual(out["wouldStopIn"], rig.at + 0.225 - old - 2.3, delta=0.15)
 
   def test_standing_right_after_the_approach_the_distance_stays(self):
     rig = Approach()
     rig.roll(14)
     last = [m for m in (rig.step(v_ego=0.0) for _ in range(60)) if m][-1]
     self.assertEqual((last["state"], last["lineState"]), (D.STANDING, T.LINE))
-    self.assertAlmostEqual(last["wouldStopIn"], rig.at + 0.225 - 2.3, delta=0.15)
+    self.assertAlmostEqual(last["wouldStopIn"], rig.at + 0.225 - 8.0 * T.PICTURE_AGE_S - 2.3, delta=0.15)
     D.fill(messaging.new_message(D.SERVICE).stopLineSP, last)
 
   def test_the_score_goes_to_the_band_that_was_looked_at_and_there_only(self):
@@ -365,10 +366,18 @@ class TestWhereItWouldStop(unittest.TestCase):   # HL-FEAT(line-model)
     self.assertEqual((b["lineState"], b["modelVersion"], b["faults"]), (T.OFF, 0, 0))
     self.assertEqual([x["distance"] for x in a["bands"]], [x["distance"] for x in b["bands"]])
 
-  def test_when_there_is_no_reason_to_look_any_more_everything_is_forgotten(self):
+  def test_at_a_red_light_the_reason_ends_but_the_stop_point_stays_in_the_message(self):
     rig = Approach()
+    rig.roll(14, sign=False, plan_stop=True)
+    got = [m for m in (rig.step(sign=False, plan_stop=False, v_ego=0.0) for _ in range(400)) if m]   # 20 s, no planned stop at a standstill
+    self.assertEqual((got[-1]["state"], got[-1]["lineState"]), (D.IDLE, T.LINE))
+    self.assertAlmostEqual(got[-1]["wouldStopIn"], got[0]["wouldStopIn"], delta=1e-6)
+    self.assertAlmostEqual(got[-1]["wouldStopIn"], rig.at + 0.225 - 2.3 - 8.0 * T.PICTURE_AGE_S, delta=0.15)
+
+  def test_driving_on_without_a_reason_to_look_forgets_the_line(self):
+    rig = Approach(at=30.0)
     rig.roll(12)
-    out = [m for m in (rig.step(sign=False) for _ in range(80)) if m][-1]
+    out = [m for m in (rig.step(sign=False, v_ego=2.0) for _ in range(230)) if m][-1]     # 3 s of looking on, then 17 m
     self.assertEqual((out["state"], out["lineState"], rig.shadow._lines._tracker.tracks), (D.IDLE, T.NONE, []))
 
   def test_the_states_are_the_messages_names(self):
