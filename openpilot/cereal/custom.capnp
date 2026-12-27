@@ -879,6 +879,7 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
     contrast @1 :Float32;     # grey levels (0..255) above the road just before and after it
     score @2 :Float32;        # the contrast over the noise estimate; the study counted 3 or more as found
     step @3 :Float32;         # m of road in one step of the search at this distance: the reading cannot be finer than this
+    slant @4 :Float32;        # m farther away per m to the left (from version 3; steps of 0.15): negative = the front left corner gets there first
   }
 
   enum State {

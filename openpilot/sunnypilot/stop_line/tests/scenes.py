@@ -87,7 +87,8 @@ def reference_bands(x, f, depth=0.30):
     a1 = a0 + t
     if a0 - 1 < 0 or a1 + 1 > n:
       continue
-    f = slants[int(np.argmax([s[a0:a1].mean() for s in slants]))]
+    k = int(np.argmax([s[a0:a1].mean() for s in slants]))
+    f = slants[k]
     far = f[a1 + 1:min(n, a1 + 1 + g)]
     near = f[max(0, a0 - 1 - g):max(0, a0 - 1)]
     if len(far) < 1 or len(near) < 1:
@@ -95,10 +96,10 @@ def reference_bands(x, f, depth=0.30):
     base = max(np.median(far), np.median(near))
     both = np.r_[far, near]
     c = f[a0:a1].mean() - base
-    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base, f))
+    rows.append((i, c, c / (2.0 + 0.06 * base + 1.4826 * np.median(np.abs(both - np.median(both)))), base, finder.SLANTS[k] if len(slants) == len(finder.SLANTS) else 0.0, f))
   if not rows:
-    return np.zeros((0, 4))
-  o = np.array([row[:4] for row in rows])
+    return np.zeros((0, 5))
+  o = np.array([row[:5] for row in rows])
   out = []
   for j in range(len(o)):
     if o[j, 2] < 2.0 or o[j, 2] < o[max(0, j - 3):min(len(o), j + 4), 2].max():
@@ -106,6 +107,6 @@ def reference_bands(x, f, depth=0.30):
     i = int(o[j, 0])
     t = int(np.clip(round(depth / r[i]), 1, 9))
     lo, hi = max(0, i - t), min(n, i + t + 1)
-    w = np.clip(rows[j][4][lo:hi] - o[j, 3], 0, None)
-    out.append(((x[lo:hi] * w).sum() / w.sum() if w.sum() > 0 else x[i], o[j, 1], o[j, 2], r[i]))
-  return np.array(out).reshape(-1, 4)
+    w = np.clip(rows[j][5][lo:hi] - o[j, 3], 0, None)
+    out.append(((x[lo:hi] * w).sum() / w.sum() if w.sum() > 0 else x[i], o[j, 1], o[j, 2], r[i], o[j, 4]))
+  return np.array(out).reshape(-1, 5)

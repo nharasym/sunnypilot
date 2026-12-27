@@ -183,7 +183,7 @@ class TestTheMessage(unittest.TestCase):
                            ("pitch", "6"), ("pitchSource", "7"), ("height", "8"), ("bands", "9"), ("execTimeMs", "10"),
                            ("skipped", "11"), ("faults", "12")])
     band = re.findall(r"^    (\w+) @(\d+) :", struct.split("struct Band {", 1)[1].split("}", 1)[0], re.M)
-    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3")])
+    self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3"), ("slant", "4")])
     for word in ("lat", "lon", "Data", "Text", "road"):
       self.assertFalse(any(word in name for name, _ in top + band), word)
 

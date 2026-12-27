@@ -14,7 +14,8 @@ One frame, three steps:
    and just after it (GUARD_M on each side), at every distance on the slant that is brightest there. The score is that
    contrast over a noise estimate.
 
-Every band with a score of SCORE_MIN or more is reported, nearest first, by the distance to its middle on the car's own path.
+Every band with a score of SCORE_MIN or more is reported, nearest first, by the distance to its middle on the car's own path and
+its slant: a front corner of the car reaches a slanted line before the middle does (0.6 m before, at the most slanted one seen).
 Which band is the stop line, and whether anything acts on it, is not decided here: this is a sensor.
 
 Evidence (109 logged stop-sign approaches, 526x330 video, open loop, this code replayed frame by frame with the pitch
@@ -27,14 +28,19 @@ at two of them, which version 1 did not find or lost from 12 m in.
 
 What is reported and is not the line to stop at: turn arrows and painted words, the second line of a crosswalk, the lane
 lines of the cross street and, while turning or parking, kerbs and once a parked truck's grille. A line at more than about
-25 degrees, and worn or dim paint, can still be missed.
+35 degrees, and worn or dim paint, can still be missed.
+
+Version 3 added the slants beyond 0.3 and the slant in the result. At 38 traffic lights (526x330 video, first in line, going
+straight) it held a line at the same 30 as version 2, read no nearer at any distance. Their angles: median 6 degrees, 4 of 30
+over 17, one at 33. From the slants read 7 to 14 m out, the place where the first front corner meets the line was off by a
+median 0.05 m, at worst 0.19 m (0.33 m with version 2's slants).
 """
 from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
 
-VERSION = 2   # in every message; raise it with any change to a number or a rule below
+VERSION = 3   # in every message; raise it with any change to a number or a rule below
 
 # ---- the search area on the road
 X_MIN = 6.3           # m ahead of the camera. Nearer, the windscreen shows the dashboard's reflection and then the bonnet
@@ -44,7 +50,8 @@ N_ACROSS = 21         # brightness samples across the path
 MIN_ACROSS = 11       # a row with fewer samples inside the picture is not used
 ACROSS_PCT = 30.0     # the percentile kept across the path: 70 % of the path must be bright to lift it
 MIN_STEP = 0.05       # m. Image rows nearer together than this are averaged into one cell (full resolution, near field)
-SLANTS = (0.0, -0.3, -0.15, 0.15, 0.3)   # m farther away per m to the left: straight across first, then up to 17 degrees each way
+SLANTS = (0.0, -0.6, -0.45, -0.3, -0.15, 0.15, 0.3, 0.45, 0.6)   # m farther away per m to the left: straight across first, then
+                                                                 # up to 31 degrees each way
 
 # ---- a band
 BAND_M = 0.30         # m, the depth looked for: a crosswalk line is 6 to 12 inches deep, a US stop line 12 to 24
@@ -70,7 +77,7 @@ DIVE_MAX = 0.03       # rad: no dive estimate beyond 1.7 deg either way is belie
 PITCH_CALIB, PITCH_POSE, PITCH_ACCEL = 0, 1, 2   # which source decided (the message's enum)
 
 _VIEW_FROM_DEVICE = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])   # view: x right, y down, z forward
-_EMPTY = np.zeros((0, 4))
+_EMPTY = np.zeros((0, 5))
 
 
 @dataclass(frozen=True)
@@ -197,9 +204,10 @@ def profile(y_plane: np.ndarray, hom: np.ndarray, cam: Camera) -> tuple[np.ndarr
 
 def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   """thin bright bands along the path: rows of (distance m to the band's middle, contrast in grey levels, score, the search
-  step m at that distance), nearest first, at most MAX_BANDS (the best scores when there are more). f: one profile, or one
+  step m at that distance, slant), nearest first, at most MAX_BANDS (the best scores when there are more). f: one profile, or one
   row for each slant (straight first). Each cell is judged on the slant whose band is brightest there, the road around it
-  read along the same slant."""
+  read along the same slant. The slant reported is that one of SLANTS (0 for one profile): m farther away per m to the left, so the
+  band meets the road y m to the left of the path at distance + slant * y, and a negative one is nearest on the left."""
   n = len(x)
   if n < 5:
     return _EMPTY
@@ -235,13 +243,14 @@ def bands(x: np.ndarray, f: np.ndarray) -> np.ndarray:
   z = np.where(np.isnan(score[idx]), -np.inf, score[idx])
   pad = np.full(PEAK_HALF, -np.inf)
   best = np.lib.stride_tricks.sliding_window_view(np.concatenate((pad, z, pad)), 2 * PEAK_HALF + 1).max(axis=1)
+  slopes = SLANTS if len(f) == len(SLANTS) else (0.0,) * len(f)
   out = []
   for j in np.flatnonzero((z >= SCORE_MIN) & (z >= best)):
     c = int(idx[j])
     lo, hi = max(0, c - int(t[c])), min(n, c + int(t[c]) + 1)
     w = np.clip(f[slant[c], lo:hi] - base[c], 0.0, None)
     centre = float((x[lo:hi] * w).sum() / w.sum()) if w.sum() > 0 else float(x[c])
-    out.append((centre, float(contrast[c]), float(z[j]), float(r[c])))
+    out.append((centre, float(contrast[c]), float(z[j]), float(r[c]), slopes[slant[c]]))
   if not out:
     return _EMPTY
   found = np.array(out)

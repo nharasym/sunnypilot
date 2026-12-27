@@ -94,8 +94,8 @@ class TestASlantedLineIsFound(unittest.TestCase):
     self.assertEqual(len(found), 1, (at, found))
     self.assertAlmostEqual(found[0, 0], at, delta=tolerance)
 
-  def test_a_25_cm_line_at_up_to_24_degrees_either_way(self):
-    for slope in (-0.45, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.45):
+  def test_a_25_cm_line_at_up_to_31_degrees_either_way(self):
+    for slope in (-0.6, -0.45, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.45, 0.6):
       for at in (8.0, 12.0, 16.0):
         self.one(S.slanted(at, slope), at, 0.08 if at < 15 else 0.12)
 
@@ -125,6 +125,22 @@ class TestASlantedLineIsFound(unittest.TestCase):
       found = S.locked(S.find(S.render(paints=[S.slanted(12.5, slope), S.slanted(9.5, slope)], noise=2.0)))
       self.assertEqual(len(found), 2, slope)
       np.testing.assert_allclose(found[:, 0], [9.5, 12.5], atol=0.08)
+
+  def test_the_slant_is_reported_and_says_which_front_corner_gets_there_first(self):
+    for slope in (-0.65, -0.6, -0.45, -0.38, -0.2, 0.0, 0.08, 0.3, 0.5, 0.65):
+      for cam, at in ((S.COMMA_FOUR, 10.0), (S.LOW_RES, 9.0)):
+        found = S.locked(S.find(S.render(cam, [S.slanted(at, slope, depth=0.4)], noise=2.0), cam))
+        self.assertEqual(len(found), 1, (slope, cam.width))
+        self.assertLessEqual(abs(found[0, 4] - slope), 0.13, (slope, cam.width))   # the nearest step, or its neighbour in between
+        left, right = (found[0, 0] + found[0, 4] * y for y in (0.93, -0.93))
+        self.assertAlmostEqual(min(left, right), at - 0.93 * abs(slope), delta=0.16)
+        if abs(slope) >= 0.15:
+          self.assertEqual(left < right, slope < 0)
+
+  def test_one_profile_alone_has_no_slant(self):
+    x, f = F.profile(S.render(paints=[S.slanted(10.0, 0.15)], noise=2.0),
+                     F.homography(S.COMMA_FOUR, S.ROLL, S.PITCH, S.YAW, S.HEIGHT), S.COMMA_FOUR)
+    self.assertTrue((F.bands(x, f[0])[:, 4] == 0.0).all())
 
   def test_a_camera_that_leans_to_the_side(self):
     for roll in (-0.02, 0.02):
@@ -281,7 +297,7 @@ class TestTheBandSearchIsTheOneThatWasMeasured(unittest.TestCase):
 
   def test_too_short_a_profile_has_no_bands(self):
     for n in range(5):
-      self.assertEqual(F.bands(np.linspace(7.0, 8.0, n), np.full(n, 60.0)).shape, (0, 4))
+      self.assertEqual(F.bands(np.linspace(7.0, 8.0, n), np.full(n, 60.0)).shape, (0, 5))
 
   def test_no_more_than_eight_bands_the_best_scores_kept_nearest_first(self):
     x = np.linspace(6.3, 45.0, 600)
@@ -354,7 +370,7 @@ class TestTheProfile(unittest.TestCase):
   def test_a_camera_that_sees_no_road_gives_an_empty_profile(self):
     x, f = F.profile(S.render(), F.homography(S.COMMA_FOUR, 0.0, -0.5, 0.0, S.HEIGHT), S.COMMA_FOUR)   # looking at the sky
     self.assertEqual((len(x), f.shape), (0, (len(F.SLANTS), 0)))
-    self.assertEqual(F.bands(x, f).shape, (0, 4))
+    self.assertEqual(F.bands(x, f).shape, (0, 5))
 
   def test_a_path_that_leaves_the_picture_is_not_read(self):
     # yawed 26 degrees: the path's edge is cut off but more than half of every row is in the picture: read, and no gaps
@@ -472,10 +488,10 @@ class TestTheNumbers(unittest.TestCase):
   """Every number the evidence in finder.py was measured with. A change here is a change of the sensor: raise VERSION with it."""
 
   def test_pinned(self):
-    self.assertEqual(F.VERSION, 2)
+    self.assertEqual(F.VERSION, 3)
     self.assertEqual((F.X_MIN, F.X_MAX, F.HALF_WIDTH, F.N_ACROSS, F.MIN_ACROSS, F.ACROSS_PCT, F.MIN_STEP),
                      (6.3, 45.0, 1.0, 21, 11, 30.0, 0.05))
-    self.assertEqual(F.SLANTS, (0.0, -0.3, -0.15, 0.15, 0.3))           # straight first: bands() counts on it
+    self.assertEqual(F.SLANTS, (0.0, -0.6, -0.45, -0.3, -0.15, 0.15, 0.3, 0.45, 0.6))           # straight first: bands() counts on it
     self.assertEqual((F.BAND_M, F.GUARD_M, F.MAX_BAND_CELLS, F.MIN_GUARD_CELLS, F.MAX_GUARD_CELLS), (0.30, 0.7, 9, 2, 24))
     self.assertEqual((F.NOISE_FLOOR, F.NOISE_REL, F.PEAK_HALF, F.SCORE_MIN, F.SCORE_LOCK, F.MAX_BANDS), (2.0, 0.06, 3, 2.0, 3.0, 8))
     self.assertEqual((F.NOSE_DIVE, F.ACCEL_TAU_S, F.POSE_FRAMES, F.POSE_GAP_S, F.POSE_V_LOW, F.POSE_V_HIGH, F.DIVE_MAX),

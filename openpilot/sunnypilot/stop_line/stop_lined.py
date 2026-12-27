@@ -173,7 +173,7 @@ class StopLineShadow:
     out = self._message(LOOKING, trigger, frameId=int(frame.frame_id) & 0xFFFFFFFF, timestampEof=int(frame.timestamp_eof),
                         frameLag=max(-128, min(127, lag)), pitch=float(pitch), pitchSource=int(source), height=float(inp.height),
                         execTimeMs=1000.0 * took, skipped=min(self._skipped, 65535),
-                        bands=[{"distance": float(b[0]), "contrast": float(b[1]), "score": float(b[2]), "step": float(b[3])} for b in found])
+                        bands=[{"distance": float(b[0]), "contrast": float(b[1]), "score": float(b[2]), "step": float(b[3]), "slant": float(b[4])} for b in found])
     self._skipped = 0
     return out
 
