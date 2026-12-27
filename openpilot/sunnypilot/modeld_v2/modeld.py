@@ -506,9 +506,12 @@ def main(demo=False):
     try:
       if turn_clear_due:
         turn_clear_due = False
+        t_clear = time.perf_counter()
         # small model first: it takes over if the chestnut clear raises
         for turn_model in filter(None, (small_model, model)):
           turn_model.clear_turn_desire()
+        # HL-FEAT(turn-clear-log): the eGPU's clear is only queued here, the rest of it shows up in this frame's model time
+        cloudlog.info(f"turn desire cleared in {(time.perf_counter() - t_clear) * 1000:.1f} ms, big {model.chestnut}")
       send_chestnut = (chestnut_state is not None and
                        run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
