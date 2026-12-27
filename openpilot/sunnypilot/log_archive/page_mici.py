@@ -228,7 +228,7 @@ class LogArchivePage(NavScroller):
     super().__init__()
     self._status = _SmallGreyCard(status_text.NOT_RUNNING, "", title_font=STATUS_TITLE_FONT)
     self._enabled_toggle = BigParamControl("archive logs", "LogArchiveEnabled",
-                                           description="Copy finished driving logs to your server while parked on a chosen Wi-Fi.")
+                                           description="Copy finished driving logs to your server while parked on a chosen Wi-Fi. Away from home it needs the home tunnel, and HD video waits.")
     self._qcamera_toggle = BigParamControl("include low-res video", "LogArchiveIncludeQcamera", description=QCAMERA_DESCRIPTION)
     self._video_toggle = BigParamControl("include HD video", "LogArchiveIncludeVideo", description=VIDEO_DESCRIPTION)
     self._delete_toggle = BigParamControl("delete after archiving", "LogArchiveDeleteAfterUpload", description=DELETE_DESCRIPTION)

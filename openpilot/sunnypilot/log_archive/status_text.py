@@ -44,6 +44,7 @@ _REASONS = {
   # HL-FEAT(log-archive-cell): the answers to a "send over cellular" press
   Reason.TUNNEL_DOWN: ("waiting", "home tunnel not up"),
   Reason.ON_WIFI: ("waiting", "on Wi-Fi: goes by itself"),
+  Reason.VIDEO_WAITS: ("waiting", "HD video waits for home Wi-Fi"),   # HL-FEAT(log-archive-away)
 }
 
 # a failed probe or batch (rules.Code) -> the short phrase of the row and the failure line
@@ -70,7 +71,7 @@ _STOPS = {
   Reason.DEVICE_HOT: ("device hot", "resumes when cool"),
   Reason.SWITCH_OFF: ("archive switch off", None),
   Reason.CHECK_FAILED: ("check failed", "retries in 10 s"),
-  Reason.TUNNEL_DOWN: ("home tunnel down", None),   # HL-FEAT(log-archive-cell): a cellular run does not resume by itself
+  Reason.TUNNEL_DOWN: ("home tunnel down", "resumes when it is up"),   # HL-FEAT(log-archive-away); a cellular run says "press again" (stopped_text)
 }
 
 

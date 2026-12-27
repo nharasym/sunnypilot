@@ -46,6 +46,12 @@ Send over cellular (HL-FEAT(log-archive-cell); the request "sync_cell" from the 
   - the connection is tied to the tunnel's interface (BindInterface), so it cannot leave over the bare cellular link; the session
     stops within a tick when the tunnel is no longer up, and does not resume by itself;
   - HD video never goes over cellular: such a session sends logs (and low-res video by its switch) only.
+A chosen Wi-Fi away from home (HL-FEAT(log-archive-away); a phone's hotspot):
+  - the home tunnel's own state says whether this Wi-Fi is one it trusts. On one it does not, the server is reached only through the
+    tunnel: the archive waits until it is connected and ties its connection to the tunnel's interface, by itself, no press;
+  - logs and low-res video (by its switch) only: HD video stays for a trusted Wi-Fi, still counted as pending;
+  - a tunnel that drops stops the session, and it goes on by itself once the tunnel is back;
+  - tunnel switched off, not set up, faulty, or its state old or unreadable: the connection is tied to the Wi-Fi, as at home.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
@@ -66,6 +72,9 @@ REQUEST_KEY = "LogArchiveRequest"
 ENABLED_KEY = "LogArchiveEnabled"
 QCAMERA_KEY = "LogArchiveIncludeQcamera"
 VIDEO_KEY = "LogArchiveIncludeVideo"
+# HL-FEAT(log-archive-away): what the home tunnel says while it is wanted, so on any network it does not trust. Not FAULT: it is
+# also said on a trusted Wi-Fi (leftovers of the guard), where the server must stay reachable directly
+TUNNEL_WANTED = (tunnel_rules.TRYING, tunnel_rules.CONNECTED)
 TUNNEL_STATE_KEY = "HomeTunnelState"   # HL-FEAT(log-archive-cell): the home tunnel's own published state
 DELETE_KEY = "LogArchiveDeleteAfterUpload"
 DESTINATION_KEY = "LogArchiveDestination"
@@ -220,6 +229,7 @@ class LogArchiveDaemon:
     self._qcam = True            # LogArchiveIncludeQcamera as last read (True = the stricter delete check); the delete paths re-read it
     self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
+    self._probe_away = False
     self._cell_failed: str | None = None    # why the press in force has not started a session yet (its last server check)
     self._cell_until: float | None = None   # HL-FEAT(log-archive-cell): a "send over cellular" press is in force until this (monotonic)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
@@ -424,6 +434,12 @@ class LogArchiveDaemon:
       if cell_ok:
         self._iface = tunnel_rules.IFACE   # the connection is tied to the tunnel: it cannot leave over the bare cellular link
     self._net["cell_ok"] = cell_ok
+    # HL-FEAT(log-archive-away): on a Wi-Fi the home tunnel does not trust, the server is behind the tunnel
+    tunnel = self._tunnel_state() if network == rules.NET_WIFI else None
+    self._net["away"] = tunnel in TUNNEL_WANTED
+    self._net["tunnel_up"] = tunnel == tunnel_rules.CONNECTED
+    if self._net["away"]:
+      self._iface = tunnel_rules.IFACE   # never the Wi-Fi itself, also while the tunnel is still down
     if network != rules.NET_WIFI:
       self._net["ssid"] = None
     elif with_ssid:
@@ -439,19 +455,24 @@ class LogArchiveDaemon:
   def _tunnel_up(self) -> bool:
     """HL-FEAT(log-archive-cell): the home tunnel's own state says connected, and said so recently. Anything else, an unreadable
     state included, is down."""
+    return self._tunnel_state() == tunnel_rules.CONNECTED
+
+  def _tunnel_state(self) -> str | None:
+    """what the home tunnel last said about itself; None when that is old, missing or unreadable"""
     try:
       st = self.params.get(TUNNEL_STATE_KEY)
-      if not isinstance(st, dict) or st.get("state") != tunnel_rules.CONNECTED:
-        return False
+      if not isinstance(st, dict) or not isinstance(st.get("state"), str):
+        return None
       t = st.get("t")
-      return isinstance(t, (int, float)) and not isinstance(t, bool) and 0.0 <= self.mono() - t < tunnel_rules.STATE_STALE_S
+      fresh = isinstance(t, (int, float)) and not isinstance(t, bool) and 0.0 <= self.mono() - t < tunnel_rules.STATE_STALE_S
+      return st["state"] if fresh else None
     except Exception:
       self._log_limited("tunnel state")
-      return False
+      return None
 
   def _sendable(self) -> list[archiver.Batch]:
-    """what a session on this tick's network sends: everything, or on a cellular run everything but HD video"""
-    if self._net.get("cell_ok") or self.mem.session_cell:
+    """what a session on this tick's network sends: everything, or on a cellular run or away from home everything but HD video"""
+    if self._net.get("cell_ok") or self.mem.session_cell or self._net.get("away") or self.mem.session_away:
       return [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
     return list(self._pending)
 
@@ -486,6 +507,8 @@ class LogArchiveDaemon:
   def _inputs(self) -> rules.Inputs:
     c, car, net = self._cfg, self._car, self._net
     summary = archiver.summarize(self._sendable(), 0)
+    # HL-FEAT(log-archive-away): what stays behind here is still pending, for the status
+    waiting = archiver.summarize(self._pending, 0) if net.get("away") else summary
     self.inp = rules.Inputs(
       now=self.mono(),
       enabled=c.get("enabled", False), destination=c.get("destination"), allowed=c.get("allowed", ()),
@@ -495,7 +518,9 @@ class LogArchiveDaemon:
       car_fresh=car.get("car_fresh", False), car_valid=car.get("car_valid", False), gear_park=car.get("gear_park", False),
       standstill=car.get("standstill", False), park_ticks=self.park_ticks,
       network=net.get("network"), ssid=net.get("ssid"), cell_ok=bool(net.get("cell_ok", False)),
+      away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)),
       pending_segments=summary["segments"], pending_bytes=summary["bytes"],
+      held_segments=waiting["segments"] - summary["segments"], held_bytes=waiting["bytes"] - summary["bytes"],
       thermal=car.get("thermal"))
     return self.inp
 
@@ -635,6 +660,8 @@ class LogArchiveDaemon:
   def _rules_probe_stop(self, inp: rules.Inputs) -> bool:
     # HL-FEAT(log-archive-cell): the probe before a cellular run is judged like that run (cellular + tunnel up, or it is aborted)
     mem = dataclasses.replace(self.mem, session_cell=True) if rules.is_cell(inp.network) and inp.cell_ok else self.mem
+    if self._probe_away:   # HL-FEAT(log-archive-away): the same for a probe that began through the tunnel on a Wi-Fi
+      mem = dataclasses.replace(mem, session_away=True)
     return rules.stop_reason(inp, mem) is not None
 
   # -- probe (rule D) ---------------------------------------------------------------------------------------------------------------
@@ -653,6 +680,7 @@ class LogArchiveDaemon:
     if self._iface is None:
       return Code.UNREACHABLE, dest.host   # no wlan interface to bind to: never over LTE
     self._probe_stop = self._test_probe_stop if test else self._rules_probe_stop
+    self._probe_away = inp.network == rules.NET_WIFI and inp.away
     try:
       cfg = self._transport_config(dest)
       src = self.env.iface_ipv4(self._iface)

@@ -115,6 +115,8 @@ class Reason:
   # HL-FEAT(log-archive-cell): a cellular run (one per button press) needs the home tunnel up, from the press to its last byte
   TUNNEL_DOWN = "tunnel_down"
   ON_WIFI = "on_wifi"             # the answer to a press on Wi-Fi: nothing to force
+  # HL-FEAT(log-archive-away): on a chosen Wi-Fi away from home everything but HD video went; HD waits for a Wi-Fi the home tunnel trusts
+  VIDEO_WAITS = "video_waits"
   # DEVICE_HOT and SWITCH_OFF are reused as stop reasons
 
 
@@ -425,9 +427,14 @@ class Inputs:
   network: str | None = None           # str(NetworkType): 'wifi', 'ethernet', 'none', 'cell4G', ...; None = unreadable
   ssid: str | None = None              # normalized current SSID (never leaves the daemon except current_network.json)
   cell_ok: bool = False                # HL-FEAT(log-archive-cell): a "send over cellular" press is in force AND the home tunnel is up now
+  # HL-FEAT(log-archive-away): a chosen Wi-Fi the home tunnel does not trust (a phone's hotspot): the server is reached through it only
+  away: bool = False                   # on Wi-Fi, and the home tunnel says it is wanted here (connected or not)
+  tunnel_up: bool = False              # ... and it is connected now
   # rule E
-  pending_segments: int = 0
+  pending_segments: int = 0            # what a session on this network would send
   pending_bytes: int = 0
+  held_segments: int = 0               # away: segments of which only HD video is left, which stays for a Wi-Fi at home
+  held_bytes: int = 0
   # rule F
   thermal: str | None = None           # str(deviceState.thermalStatus)
 
@@ -446,6 +453,7 @@ class Memory:
   armed: bool = False                  # a probe passed: the next decide() starts the session
   session_started: bool | None = None  # deviceState.started when the running session began
   session_cell: bool = False           # HL-FEAT(log-archive-cell): the running session began on cellular (it needs the tunnel to its end)
+  session_away: bool = False           # HL-FEAT(log-archive-away): the running session goes through the home tunnel on a Wi-Fi (it needs both to its end)
   ended_cell: bool = False             # ... and the session that just ended was such a run (for the status text only: it will not resume)
 
 
@@ -541,10 +549,13 @@ def park_blocker(inp: Inputs) -> str | None:
 
 def network_blocker(inp: Inputs) -> str | None:
   """rule C: the waiting reason, None when the default route is Wi-Fi and the SSID is allowed. HL-FEAT(log-archive-cell): or when it
-  is cellular and a "send over cellular" press is in force with the home tunnel up (Inputs.cell_ok; never by itself)."""
+  is cellular and a "send over cellular" press is in force with the home tunnel up (Inputs.cell_ok; never by itself).
+  HL-FEAT(log-archive-away): a chosen Wi-Fi away from home also needs the home tunnel up."""
   net = inp.network
   if net == NET_WIFI:
-    return None if ssid_allowed(inp) else Reason.WIFI_NOT_CHOSEN
+    if not ssid_allowed(inp):
+      return Reason.WIFI_NOT_CHOSEN
+    return Reason.TUNNEL_DOWN if inp.away and not inp.tunnel_up else None
   if is_cell(net):
     return None if inp.cell_ok else Reason.NOT_WIFI_CELL
   if net == NET_ETHERNET:
@@ -566,7 +577,7 @@ def blocker(inp: Inputs) -> tuple[str, str, str | None] | None:
   if c is not None:
     return Phase.WAITING, c, None
   if inp.pending_segments <= 0:
-    return Phase.WAITING, Reason.NOTHING_PENDING, None
+    return Phase.WAITING, (Reason.VIDEO_WAITS if inp.held_segments > 0 else Reason.NOTHING_PENDING), None
   return None
 
 
@@ -630,6 +641,10 @@ def stop_reason(inp: Inputs, mem: Memory) -> str | None:
       return Reason.TUNNEL_DOWN
   elif inp.network != NET_WIFI or not ssid_allowed(inp):
     return Reason.NETWORK_LOST
+  elif mem.session_away and not (inp.away and inp.tunnel_up):
+    return Reason.TUNNEL_DOWN      # HL-FEAT(log-archive-away): its connection is tied to the tunnel
+  elif inp.away and not mem.session_away:
+    return Reason.NETWORK_LOST     # it began on a Wi-Fi at home (tied to the Wi-Fi, HD video included): never carried on away
   if inp.thermal != THERMAL_OK:
     return Reason.DEVICE_HOT
   if not inp.enabled:
@@ -673,7 +688,7 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
     why = stop_reason(inp, mem)
     if why is None:
       return _decision(mem, mem)
-    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False,
+    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False, session_away=False,
                               ended_cell=mem.session_cell)
     return _decision(mem, new, stop=True)
   if mem.phase in HOLD_PHASES and now < mem.hold_until:
@@ -686,7 +701,7 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
   host = dest.host if dest is not None else None
   if mem.armed:
     new = dataclasses.replace(enter(mem, Phase.TRANSFERRING, now, None, host), armed=False, session_started=inp.started,
-                              session_cell=is_cell(inp.network), ended_cell=False)
+                              session_cell=is_cell(inp.network), session_away=inp.network == NET_WIFI and inp.away, ended_cell=False)
     return _decision(mem, new, start=True)
   if probe_due(mem, now):
     return _decision(mem, enter(mem, Phase.PROBING, now, None, host), probe=True)
@@ -707,20 +722,20 @@ def on_failure(mem: Memory, code: str, now: float, detail: str | None = None) ->
   moved mem to stopped; anything else ends the session in error (held HOLD_S, one failure line) and sets the retry tier."""
   if code in (Code.SOURCE_VANISHED, Code.ABORTED, Code.OK):
     return mem
-  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False,
+  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False, session_away=False,
                             ended_cell=mem.session_cell)
   return enter(mem, Phase.ERROR, now, code, detail)
 
 
 def on_done(mem: Memory, now: float) -> Memory:
   """the queue is empty and the final index push ran: done, held HOLD_S"""
-  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False,
+  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False, session_away=False,
                              ended_cell=mem.session_cell)
 
 
 def on_stopped(mem: Memory, reason: str, now: float) -> Memory:
   """the daemon stopped a session on its own (for example the stop check raised: Reason.CHECK_FAILED)"""
-  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False,
+  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False, session_away=False,
                              ended_cell=mem.session_cell)
 
 
@@ -762,7 +777,8 @@ def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = 
     "started": bool(inp.started),
     "host": dest.host if dest is not None else None,
     "port": (dest.port or 22) if dest is not None else None,
-    "pending": {"segments": max(0, int(inp.pending_segments)), "bytes": max(0, int(inp.pending_bytes)),
+    "pending": {"segments": max(0, int(inp.pending_segments) + int(inp.held_segments)),
+                "bytes": max(0, int(inp.pending_bytes) + int(inp.held_bytes)),
                 "deleted_before_archive": max(0, int(deleted_before_archive))},
     "transfer": transfer if mem.phase in (Phase.TRANSFERRING, Phase.STOPPED) else None,
     "last": last if last is not None else {"ok_ts": None, "segments": 0, "bytes": 0, "error": None, "error_ts": None},

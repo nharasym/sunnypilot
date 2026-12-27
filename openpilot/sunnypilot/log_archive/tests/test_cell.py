@@ -136,7 +136,7 @@ class TestRules(unittest.TestCase):
     self.assertIs(R.build_state(R.Memory(phase=R.Phase.TRANSFERRING), inp, ts=1.0)["cell"], False)
     self.assertEqual(ST.reason_text(R.Reason.TUNNEL_DOWN), "home tunnel not up")
     self.assertEqual(ST.reason_text(R.Reason.ON_WIFI), "on Wi-Fi: goes by itself")
-    self.assertEqual(ST._STOPS[R.Reason.TUNNEL_DOWN], ("home tunnel down", None))       # no "resumes": one press, one run
+    self.assertEqual(ST.stopped_text(R.Reason.TUNNEL_DOWN, cell=True), "stopped: home tunnel down; press again for the rest")   # one press, one run
     state = {"transfer": {"total": 3, "bytes_total": 12_000_000}, "host": TD.HOST}
     self.assertEqual(ST.banner_text(state), f"archiving 3 segments, 12 MB to {TD.HOST}")
     self.assertEqual(ST.banner_text({**state, "cell": True}), f"archiving 3 segments, 12 MB to {TD.HOST} over cellular")
@@ -743,6 +743,7 @@ class TestRun(_Cell):
       # the video still waits, and is said to
       self.assertEqual((state["phase"], state["pending"]["segments"], state["pending"]["bytes"]), ("done", 1, 100_000))
       self.env.net = ("wifi", "wlan0")                                           # home: the video goes by itself
+      self.params.d[D.TUNNEL_STATE_KEY] = {"state": tunnel_rules.LOCAL, "t": self.clock.t}   # a Wi-Fi the home tunnel trusts
       self.tick(dm, 20)
       self.assertEqual(sent[1:], [[f"{TD.SEG1}/fcamera.hevc", f"{TD.SEG1}/ecamera.hevc"]])
       self.assertEqual(self.bound_to()[-1], "wlan0")
@@ -796,9 +797,9 @@ class TestWiring(unittest.TestCase):
     body = self.daemon_methods()
     src = self.read("sunnypilot", "log_archive", "log_archived.py")
     self.assertEqual(src.count("self.params.get(TUNNEL_STATE_KEY)"), 1)
-    self.assertIn("self.params.get(TUNNEL_STATE_KEY)", body["_tunnel_up"])
-    self.assertIn("st.get('state') != tunnel_rules.CONNECTED", body["_tunnel_up"])
-    self.assertIn("< tunnel_rules.STATE_STALE_S", body["_tunnel_up"])
+    self.assertIn("self.params.get(TUNNEL_STATE_KEY)", body["_tunnel_state"])
+    self.assertIn("< tunnel_rules.STATE_STALE_S", body["_tunnel_state"])
+    self.assertIn("return self._tunnel_state() == tunnel_rules.CONNECTED", body["_tunnel_up"])
     self.assertEqual((D.TUNNEL_STATE_KEY, tunnel_rules.IFACE, tunnel_rules.CONNECTED), ("HomeTunnelState", "wg0", "connected"))
 
   def test_the_press_is_set_in_one_place_and_cleared_when_any_session_ends(self):
@@ -810,12 +811,15 @@ class TestWiring(unittest.TestCase):
     self.assertIn("self._cell_until = None", finally_part)
     self.assertTrue(body["_sync_cell"].split('"""', 2)[2].lstrip().startswith("self._cell_until = None"))
 
-  def test_the_tunnels_interface_is_used_only_on_cellular_with_the_press_and_the_tunnel(self):
+  def test_the_tunnels_interface_is_used_only_on_cellular_with_a_press_or_on_a_wifi_away(self):
     body = self.daemon_methods()["_read_network"]
     self.assertIn("if rules.is_cell(network) and (self._cell_press_live() or self.mem.session_cell):", body)
     self.assertIn("cell_ok = self._tunnel_up()", body)
     self.assertRegex(body, r"if cell_ok:\n\s+self\._iface = tunnel_rules\.IFACE")
-    self.assertEqual(self.read("sunnypilot", "log_archive", "log_archived.py").count("tunnel_rules.IFACE"), 1)
+    self.assertEqual(self.read("sunnypilot", "log_archive", "log_archived.py").count("tunnel_rules.IFACE"), 2)
+    # HL-FEAT(log-archive-away): the other place, on a Wi-Fi the home tunnel does not trust
+    self.assertIn("tunnel = self._tunnel_state() if network == rules.NET_WIFI else None", body)
+    self.assertRegex(body, r"if self\._net\['away'\]:\n\s+self\._iface = tunnel_rules\.IFACE")
 
   def test_the_device_page_has_the_button_and_it_only_writes_the_request(self):
     page = self.read("sunnypilot", "log_archive", "page_mici.py")
