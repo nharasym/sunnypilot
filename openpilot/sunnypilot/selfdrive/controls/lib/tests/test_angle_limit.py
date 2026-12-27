@@ -41,6 +41,7 @@ KEY, ANGLE, FEEL, TORQUE_MAX = "ToyotaAngleSteeringForce", "ToyotaAngleSteering"
 COMMIT = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"  # a made-up GitCommit
 THIS_PANDA = {"PandaFwVersion": "DEV-1a2b3c4d-DEBUG", "GitCommit": COMMIT}
 State = CarControlSP.TorqueCapState
+WHEEL_95 = {'wheel': 95, 'wheelEnded': False}  # HL-FEAT(wheel-limit): its two fields on a drive at 95
 EXT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "controlsd_ext.py"))
 SELFDRIVED = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 5, "selfdrive", "selfdrived", "selfdrived.py"))
 
@@ -109,13 +110,13 @@ class TestCarStart(unittest.TestCase):
 
 class TestControlsdSide(unittest.TestCase):
   def test_published(self):
-    self.assertEqual({'state': State.inert, 'limit': 1500, 'left': 1.0, 'right': 1.0}, Drive(1500).cap.published())
-    self.assertEqual({'state': State.inert, 'limit': 1500, 'left': 1.0, 'right': 1.0}, Drive(1750, feel=1).cap.published())
-    self.assertEqual({'state': State.raised, 'limit': 1800, 'left': 1.2, 'right': 1.2}, Drive(1800).cap.published())
+    self.assertEqual({'state': State.inert, 'limit': 1500, 'left': 1.0, 'right': 1.0, **WHEEL_95}, Drive(1500).cap.published())
+    self.assertEqual({'state': State.inert, 'limit': 1500, 'left': 1.0, 'right': 1.0, **WHEEL_95}, Drive(1750, feel=1).cap.published())
+    self.assertEqual({'state': State.raised, 'limit': 1800, 'left': 1.2, 'right': 1.2, **WHEEL_95}, Drive(1800).cap.published())
     d = Drive(2250)
     d.run(10)
     d.run(1, temporary=True)
-    self.assertEqual({'state': State.endedFault, 'limit': 2250, 'left': 1.0, 'right': 1.0}, d.cap.published())
+    self.assertEqual({'state': State.endedFault, 'limit': 2250, 'left': 1.0, 'right': 1.0, **WHEEL_95}, d.cap.published())
     # and the message takes each of them
     for cap in (Drive(1500).cap, Drive(1800).cap, d.cap):
       msg = custom.CarControlSP.new_message()
@@ -278,8 +279,8 @@ class TestNotices(unittest.TestCase):
 
   def test_held_by_the_torque_like_feel(self):
     s = self.start("inert", 1500, **{ANGLE: 1, FEEL: 1, KEY: 1750})
-    self.assertEqual([("Steering limit held at 1500", "torque-like feel is on")], s.texts(s.step(), True))
-    self.assertEqual([("Steering limit held at 1500: torque-like feel is on", "")], s.texts(s.step(), False))
+    self.assertEqual([("Angle limits held", "torque-like feel is on")], s.texts(s.step(), True))
+    self.assertEqual([("Angle limits held: torque-like feel is on", "")], s.texts(s.step(), False))
 
   def test_each_mode_speaks_of_its_own_limit_only(self):
     # steered by angle: a stored torque limit says nothing. Steered by torque: a stored angle limit says nothing

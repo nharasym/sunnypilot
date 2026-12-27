@@ -14,17 +14,23 @@ before the log has been read:
   without one, going to standby from a force above 1500 (opendbc angle_steer.py, the watchdog).
 And the car controller ends it when it reads an ended state here. So whichever of the two sees it first, both stop.
 
+HL-FEAT(wheel-limit): the wheel limit (ToyotaAngleSteeringWheel, opendbc wheel_limit.py) goes the same way next to it, in
+torqueCap.wheel and wheelEnded. Only the car controller judges it (carStateSP.angleWheelEnded): whether a fault followed an angle
+beyond 95 deg is something controlsd cannot see. Here 95 is stored as the setting, and wheelEnded holds for the drive.
+
 It stands in TorqueCap's place on a drive latched to Angle Steering, with the same methods, and `inert` for controlsd's own
 hooks: there is no torque to clip and no torque controller to take a limit.
 """
 from opendbc.car.structs import CarControlSP
 from opendbc.sunnypilot.car.toyota.angle_limit import ANGLE_LIMIT_BASE, latched_angle_limit
 from opendbc.sunnypilot.car.toyota.angle_steer import RAISE_ENDED_STANDBY, RAISE_NOT_ENDED
+from opendbc.sunnypilot.car.toyota.wheel_limit import WHEEL_LIMIT_BASE, latched_wheel_limit  # HL-FEAT(wheel-limit)
 from openpilot.common.swaglog import cloudlog
 
 TorqueCapState = CarControlSP.TorqueCapState
 
 ANGLE_LIMIT_PARAM = "ToyotaAngleSteeringForce"
+WHEEL_LIMIT_PARAM = "ToyotaAngleSteeringWheel"  # HL-FEAT(wheel-limit)
 STEERED_FRAMES = 100  # controlsd frames (1 s) after the last one with latActive in which a fault still counts as steering's
 
 
@@ -38,7 +44,10 @@ class AngleLimit:
     self.params = params
     self.limit = latched_angle_limit(CP_SP)
     self.raised = self.limit > ANGLE_LIMIT_BASE
-    self.active = self.raised  # controlsd_ext subscribes carStateSP for it (TorqueCap.active)
+    self.wheel_limit = latched_wheel_limit(CP_SP)  # HL-FEAT(wheel-limit)
+    self.wheel_raised = self.wheel_limit > WHEEL_LIMIT_BASE
+    self.wheel_ended = False
+    self.active = self.raised or self.wheel_raised  # controlsd_ext subscribes carStateSP for it (TorqueCap.active)
     self.ended = None          # the ended state this drive's raise came to
     self._since_steering = STEERED_FRAMES + 1
     self._fault_prev = False
@@ -52,6 +61,10 @@ class AngleLimit:
   def update(self, sm, lat_active: bool) -> None:
     """One controlsd frame. Reads the car's state only while the limit is raised. latActive is already off on the fault's
     own frame, so the fault is judged against the frames before it."""
+    if self.wheel_raised and not self.wheel_ended and (wheel_why := sm['carStateSP'].angleWheelEnded) != RAISE_NOT_ENDED:
+      self.wheel_ended = True  # HL-FEAT(wheel-limit)
+      cloudlog.event("wheel_limit_ended", why=int(wheel_why), limit=self.wheel_limit)
+      self._store(WHEEL_LIMIT_PARAM, WHEEL_LIMIT_BASE)
     if not self.raised or self.ended is not None:
       return
     CS = sm['carState']
@@ -66,15 +79,20 @@ class AngleLimit:
   def _end(self, state) -> None:
     self.ended = state
     cloudlog.event("angle_limit_ended", state=str(state), limit=self.limit)
-    # one write per drive, not blocking. A failed write must not take controlsd down: the drive is already back at 1500
+    self._store(ANGLE_LIMIT_PARAM, ANGLE_LIMIT_BASE)
+
+  def _store(self, param: str, value: int) -> None:
+    """One write per drive and setting, not blocking. A failed write must not take controlsd down: the drive is already back at
+    the standard limit."""
     try:
-      self.params.put(ANGLE_LIMIT_PARAM, ANGLE_LIMIT_BASE)
+      self.params.put(param, value)
     except Exception:
-      cloudlog.exception("angle_limit: storing 1500 failed")
+      cloudlog.exception(f"angle_limit: storing {value} failed")
 
   def published(self) -> dict:
     """CarControlSP.torqueCap, every frame: inert at 1500, as the torque limit is on this drive; raised; or ended."""
+    wheel = {'wheel': self.wheel_limit, 'wheelEnded': self.wheel_ended}  # HL-FEAT(wheel-limit)
     if not self.raised:
-      return {'state': TorqueCapState.inert, 'limit': ANGLE_LIMIT_BASE, 'left': 1.0, 'right': 1.0}
+      return {'state': TorqueCapState.inert, 'limit': ANGLE_LIMIT_BASE, 'left': 1.0, 'right': 1.0, **wheel}
     share = self.limit / ANGLE_LIMIT_BASE if self.ended is None else 1.0
-    return {'state': TorqueCapState.raised if self.ended is None else self.ended, 'limit': self.limit, 'left': share, 'right': share}
+    return {'state': TorqueCapState.raised if self.ended is None else self.ended, 'limit': self.limit, 'left': share, 'right': share, **wheel}

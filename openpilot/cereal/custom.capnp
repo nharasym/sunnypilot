@@ -676,6 +676,8 @@ struct CarControlSP @0xa5cd762cd951a455 {
     limit @1 :Int16;  # L latched at this start (1500 when the setting is not active; 0 = never published)
     left @2 :Float32;  # cap 1's left-side limit in units of 1500 (1.0 = today's limit)
     right @3 :Float32;  # cap 1's right-side limit in units of 1500
+    wheel @4 :UInt8;  # HL-FEAT(wheel-limit): the wheel limit latched at this start, deg (0 on a torque-steered drive)
+    wheelEnded @5 :Bool;  # HL-FEAT(wheel-limit): a raised wheel limit has ended for this drive, 95 again and stored so
   }
 
   enum TorqueCapState {
@@ -799,6 +801,10 @@ struct CarStateSP @0xb86e6369214c01c8 {
   # toyota/angle_steer.py RAISE_ENDED_*: 1 = EPS fault, 2 = the EPS went to standby from the raised force, 3 = controlsd), 0 = it
   # did not. controlsd stores the setting back to 1500 on it
   angleLimitEnded @20 :UInt8;
+  # HL-FEAT(wheel-limit): the same for a raised wheel limit, with 4 = the pre-collision system reported a fault (2 is the EPS's
+  # own quit only if the panda refused no frame just before: a refused one looks the same from here). controlsd stores
+  # the setting back to 95 on it
+  angleWheelEnded @21 :UInt8;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

@@ -12,6 +12,7 @@ from opendbc.car.chrysler.values import RAM_DT
 from opendbc.sunnypilot.car.toyota.angle_limit import angle_limit_code, latched_angle_limit  # HL-FEAT(angle-limit)
 from opendbc.sunnypilot.car.toyota.torque_cap import (TORQUE_CAP_BASE, TORQUE_CAP_ENDED_STATES, torque_cap_code,  # HL-FEAT(torque-cap)
                                                       torque_cap_from_safety_param)
+from opendbc.sunnypilot.car.toyota.wheel_limit import WHEEL_LIMIT_BASE, latched_wheel_limit, wheel_limit_code  # HL-FEAT(wheel-limit)
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import Events
@@ -49,9 +50,11 @@ def stored_torque_cap_code(params) -> int:
 
 
 def stored_angle_limit_code(params) -> int:
-  """HL-FEAT(angle-limit): the same for the stored ToyotaAngleSteeringForce"""
+  """HL-FEAT(angle-limit): the same for the stored ToyotaAngleSteeringForce, and for ToyotaAngleSteeringWheel
+  (HL-FEAT(wheel-limit)): above 0 when either asks for more than the standard limit"""
   try:
-    return angle_limit_code(params.get("ToyotaAngleSteeringForce", return_default=True))
+    return max(angle_limit_code(params.get("ToyotaAngleSteeringForce", return_default=True)),
+               wheel_limit_code(params.get("ToyotaAngleSteeringWheel", return_default=True)))
   except Exception:
     return 0
 
@@ -80,17 +83,20 @@ class CarSpecificEventsSP:
     # the start latched 1500) is one the latch raises to. Inert otherwise: nothing is raised
     self.sd = None
     self.torque_cap_limit = TORQUE_CAP_BASE
+    self.wheel_limit = WHEEL_LIMIT_BASE  # HL-FEAT(wheel-limit): its notices are these too, on a drive steered by angle
     stored_limit_code = stored_torque_cap_code
     if CP.brand == 'toyota':
       self.torque_cap_limit = torque_cap_from_safety_param(CP_SP.safetyParam)
       # HL-FEAT(angle-limit): on a drive steered by angle those bits and these notices are the angle force limit's
       if angle_steer_by_switch(CP, CP_SP):
         self.torque_cap_limit = latched_angle_limit(CP_SP)
+        self.wheel_limit = latched_wheel_limit(CP_SP)  # HL-FEAT(wheel-limit)
         stored_limit_code = stored_angle_limit_code
-    self.torque_cap_due = CP.brand == 'toyota' and (self.torque_cap_limit > TORQUE_CAP_BASE or
+    self.torque_cap_due = CP.brand == 'toyota' and (self.torque_cap_limit > TORQUE_CAP_BASE or self.wheel_limit > WHEEL_LIMIT_BASE or
                                                     stored_limit_code(self.params) > 0)
     self.torque_cap_start_frames = 0
     self.torque_cap_ended_frames = 0
+    self.torque_cap_ended = (False, False)  # HL-FEAT(wheel-limit): which of the two raises has ended, force and wheel
 
   def attach_selfdrived(self, selfdrived) -> None:
     """HL-FEAT(brake-hold): the hand-back reads selfdrived's state (enabled, pandaStates, events_prev, live
@@ -104,7 +110,7 @@ class CarSpecificEventsSP:
     events.py (the number and the held reason from CP and cap 1's limit state)."""
     if not self.torque_cap_due:
       return
-    if self.torque_cap_limit == TORQUE_CAP_BASE:
+    if self.torque_cap_limit == TORQUE_CAP_BASE and self.wheel_limit == WHEEL_LIMIT_BASE:
       # the setting asks for a raise but this start latched 1500 (another car, or the old-panda guard): cap 1 is inert
       if self.torque_cap_start_frames < TORQUE_CAP_START_FRAMES:
         self.torque_cap_start_frames += 1
@@ -114,8 +120,12 @@ class CarSpecificEventsSP:
       return
 
     tc = self.sd.sm['carControlSP'].torqueCap
-    if tc.state in TORQUE_CAP_ENDED_STATES:
+    ended = (tc.state in TORQUE_CAP_ENDED_STATES, bool(getattr(tc, 'wheelEnded', False)))
+    if any(ended):
       self.torque_cap_start_frames = TORQUE_CAP_START_FRAMES  # the raise is over: no armed notice after this
+      if ended != self.torque_cap_ended:  # HL-FEAT(wheel-limit): the other one ends later: said as well
+        self.torque_cap_ended = ended
+        self.torque_cap_ended_frames = 0
       if self.torque_cap_ended_frames < TORQUE_CAP_ENDED_FRAMES:
         self.torque_cap_ended_frames += 1
         events_sp.add(EventNameSP.torqueCapEnded)
@@ -125,7 +135,8 @@ class CarSpecificEventsSP:
       if tc.state == 'heldTune':
         self.torque_cap_start_frames += 1
         events_sp.add(EventNameSP.torqueCapHeld)
-      elif tc.state in ('raised', 'eased') and tc.limit == self.torque_cap_limit:
+      elif (tc.limit == self.torque_cap_limit and (tc.state in ('raised', 'eased') or self.torque_cap_limit == TORQUE_CAP_BASE) and
+            (self.wheel_limit == WHEEL_LIMIT_BASE or tc.wheel == self.wheel_limit)):  # HL-FEAT(wheel-limit): and the same wheel limit
         self.torque_cap_start_frames += 1
         events_sp.add(EventNameSP.torqueCapArmed)
 

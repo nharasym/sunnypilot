@@ -169,7 +169,10 @@ def notice_alerts(mici):
       sm = FakeSM()
       sm.publish(state, limit)
       out.append(ev_sp.EVENTS_SP[HELD][ET.PERMANENT](cp, None, sm, False, 0, None))
-  out.append(ev_sp.EVENTS_SP[ENDED][ET.PERMANENT])
+  # HL-FEAT(wheel-limit), changed on purpose: a callback as well, for the wheel limit of an angle drive (lib/tests/test_wheel_limit.py)
+  sm = FakeSM()
+  sm.publish("endedFault", 2100)
+  out.append(ev_sp.EVENTS_SP[ENDED][ET.PERMANENT](CP, None, sm, False, 0, None))
   return out
 
 

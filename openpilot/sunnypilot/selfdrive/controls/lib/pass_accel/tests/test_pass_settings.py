@@ -149,9 +149,9 @@ class TestCompiledSettings(unittest.TestCase):
     # selfdrive/car/tests/test_handback_setting.py)
     # HL-FEAT(angle-steer), changed on purpose: two rows were appended after them (angle_steer/tests/test_angle_steer_settings.py)
     # HL-FEAT(weather-caution), changed on purpose again: its second row, Act on Road Weather, was put under its first
-    # HL-FEAT(angle-limit), changed on purpose: one row was appended after Angle Steering's two
-    self.assertEqual(self.keys[-7:], [KEY, "ToyotaGasReleaseNoBrake", "WeatherCaution", "WeatherCautionRoad", "ToyotaAngleSteering",
-                                      "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce"])
+    # HL-FEAT(angle-limit), changed on purpose: one row was appended after Angle Steering's two; HL-FEAT(wheel-limit): and another
+    self.assertEqual(self.keys[-8:], [KEY, "ToyotaGasReleaseNoBrake", "WeatherCaution", "WeatherCautionRoad", "ToyotaAngleSteering",
+                                      "ToyotaAngleSteeringTorqueFeel", "ToyotaAngleSteeringForce", "ToyotaAngleSteeringWheel"])
 
   def test_toggle(self):
     self.assertEqual(self.item["widget"], "toggle")

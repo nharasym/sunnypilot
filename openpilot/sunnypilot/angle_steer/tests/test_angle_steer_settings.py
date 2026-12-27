@@ -158,8 +158,10 @@ class TestVehicleYamlItems(unittest.TestCase):
     for key in (KEY, FEEL):
       self.assertEqual(1, self.text.count(f"- key: {key}\n"), key)
     # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
-    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit
-    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce"], [k for k, _ in self.items][-5:])
+    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit; HL-FEAT(wheel-limit): then
+    # its wheel limit
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce", "ToyotaAngleSteeringWheel"],
+                     [k for k, _ in self.items][-6:])
 
   def test_toggles_that_need_a_car_restart(self):
     for key, title in ((KEY, "Angle Steering"), (FEEL, "Torque-Like Feel")):
@@ -193,8 +195,9 @@ class TestCompiledSettingsJson(unittest.TestCase):
     for key in (KEY, FEEL):
       self.assertEqual(1, len([item for item in _json_items(self.schema) if item["key"] == key]), key)
     # HL-FEAT(weather-caution), changed on purpose: the row before them is now Weather Caution's own second row
-    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit
-    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce"], self.keys[-5:])
+    # HL-FEAT(angle-limit), changed on purpose: and the row after them is this feature's own force limit; HL-FEAT(wheel-limit): then
+    # its wheel limit
+    self.assertEqual(["WeatherCaution", "WeatherCautionRoad", KEY, FEEL, "ToyotaAngleSteeringForce", "ToyotaAngleSteeringWheel"], self.keys[-6:])
 
   def test_compiled_items_fields_and_key_order(self):
     for key in (KEY, FEEL):

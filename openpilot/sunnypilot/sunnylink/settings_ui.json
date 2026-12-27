@@ -3085,6 +3085,37 @@
               "equals": false
             }
           ]
+        },
+        {
+          "key": "ToyotaAngleSteeringWheel",
+          "widget": "option",
+          "needs_onroad_cycle": true,
+          "requires_attestation": true,
+          "title": "Angle Wheel Limit",
+          "description": "With Angle Steering: how far the wheel may turn, in degrees. 95 = Toyota's own range (default). Values above 95 are untested and may cause a steering or pre-collision fault. Not with Torque-Like Feel. Applies at the next start.",
+          "min": 95,
+          "max": 165,
+          "step": 10,
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaAngleSteering",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaAngleSteeringTorqueFeel",
+              "equals": false
+            }
+          ]
         }
       ]
     }
