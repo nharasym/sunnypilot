@@ -360,6 +360,31 @@ class TestWhereItWouldStop(unittest.TestCase):   # HL-FEAT(line-model)
     self.assertEqual({b["modelScore"] for b in seen if not b["looked"]}, {0.0})
     self.assertEqual(sum(b["looked"] for b in seen), rig.model.calls)
 
+  def test_the_model_gets_the_frames_own_pitch_and_its_time_counts(self):
+    rig = Rig(took=0.010)
+    asked = []
+
+    class Lines:
+      def advance(self, *_):
+        pass
+
+      def read(self, found, y, cam, roll, pitch, yaw, height):
+        asked.append((roll, pitch, yaw, height))
+        rig._clock += 0.030
+        return {}
+
+      def fields(self):
+        return {}
+
+    rig.shadow._lines = Lines()
+    out = [rig.step(trans_z=0.1) for _ in range(12)]
+    read = [m for m in out if m is not None]
+    self.assertEqual([m["pitch"] for m in read], [a[1] for a in asked])
+    self.assertNotAlmostEqual(asked[-1][1], S.PITCH, places=3)      # this frame's own, not the calibration's
+    self.assertEqual({(a[0], a[2], a[3]) for a in asked}, {(S.ROLL, S.YAW, S.HEIGHT)})
+    self.assertAlmostEqual(read[0]["execTimeMs"], 40.0, places=6)
+    self.assertEqual([m is not None for m in out], [True, False] * 6)   # 40 ms of work, then as much rest
+
   def test_a_failing_model_leaves_the_finders_readings_as_they_are(self):
     good, bad = Approach(), Approach(value=None)
     a, b = good.roll(10), bad.roll(10)

@@ -5,7 +5,7 @@ really stopped. It answers one question, where, and never whether: whether to st
 
 - A band is tied to a road position (the car's speed is summed up between frames; the picture is PICTURE_AGE_S old when it is
   read, which is taken out). HELD = read in HOLD_N of the last HOLD_OF frames. Two held bands within ONE_LINE_M are one line that
-  was read in two places: the one read last, so from nearest, stays.
+  was read in two places: the one read last, so from nearest, stays, with the model's looks at that one alone.
 - The model looks at a held band when it is first held and again each LOOK_EVERY_M nearer, one look per frame at most. The mean of its looks decides.
 - The line is the NEAREST held band the model takes for one. A nearer one that shows up later replaces it, a farther one never does.
 - From X_MIN in, the finder cannot see the road any more: the line is carried on by the car's speed.
@@ -14,7 +14,8 @@ really stopped. It answers one question, where, and never whether: whether to st
 - Standing keeps everything, however long: at a red light the reason to look ends as soon as the car stands. What was read is
   forgotten after FORGET_M of driving without looking.
 - Once the front has gone over the line, nothing is the line for DONE_M: what follows is the junction (the far line of the
-  crosswalk, the lane lines and the kerb of the cross street).
+  crosswalk, the lane lines and the kerb of the cross street). The distances then go on for the line that was passed, so a stop
+  too far forward can be read as well.
 """
 from collections import deque
 from itertools import pairwise
@@ -30,8 +31,9 @@ SAME_M, SAME_REL = 0.5, 0.04       # a reading this near a band's road position 
 LOOK_EVERY_M = 1.5
 LOOK_MAX_M = 28.0                  # farther out a band is a few picture rows high; the training had none beyond
 UNSURE_MIN = 0.0                   # a mean score from here to the model's CUT, or no look yet: unsure. Below: not a line
-PICTURE_AGE_S = 0.057              # from the end of a frame to the pass that reads it (median 56 to 64 ms on five logged drives)
+PICTURE_AGE_S = 0.057              # from the end of a frame to the pass that reads it (median 57 ms on five logged drives, 5 to 95 %: 56 to 64)
 ONE_LINE_M = 0.8
+OUT_OF_SIGHT_M = 0.5
 FORGET_M = 15.0
 BUMPER_M = 2.0                     # camera to front bumper. ASSUMED, not measured: with GAP_M it is the 2.3 m from the camera to the
                                    # middle of the line at which the owner's own full stops end (median of 32)
@@ -84,6 +86,7 @@ class LineTracker:
     self._looked_until = 0.0       # road position up to which there was a reason to look
     self.tracks: list[Track] = []
     self._line = None
+    self._passed = None            # the line the front went over last
     self._done_until = -1.0
 
   def advance(self, now: float, v_ego: float, looking: bool = True) -> None:
@@ -131,8 +134,8 @@ class LineTracker:
       if b.at - a.at > ONE_LINE_M or a.read_at == b.read_at:     # both in the last frame: two bands
         continue
       keep, drop = (a, b) if a.read_at > b.read_at else (b, a)
-      keep.looks, keep.total = keep.looks + drop.looks, keep.total + drop.total
-      keep.looked_at = min(keep.looked_at, drop.looked_at)
+      if not keep.looks or drop.at - self.s < finder.X_MIN + OUT_OF_SIGHT_M:   # not looked at itself yet, or the other one may
+        continue                                                               # only be too near to be read
       self.tracks = [t for t in self.tracks if t is not drop]
       out = [keep if t is drop else t for t in out]
       return self._one_line_once(out)
@@ -154,7 +157,7 @@ class LineTracker:
   def _choose(self) -> None:
     line = self._line
     if line is not None and line.at - self.s <= BUMPER_M - 0.5:       # the front is over it
-      self._done_until = self.s + DONE_M
+      self._done_until, self._passed = self.s + DONE_M, line
       self._line = line = None
     if self.s < self._done_until:
       self._line = None
@@ -163,15 +166,14 @@ class LineTracker:
     self._line = min(lines, key=lambda t: t.at, default=None)
 
   def result(self) -> dict:
-    t = self._line
+    done = self.s < self._done_until
+    t = self._passed if done else self._line
     if t is not None:
       distance = t.at - self.s
-      return {"lineState": LINE, "lineDistance": distance, "lineSlant": t.slant, "lineScore": t.score, "lineLooks": min(t.looks, 255),
+      return {"lineState": DONE if done else LINE, "lineDistance": distance, "lineSlant": t.slant, "lineScore": t.score, "lineLooks": min(t.looks, 255),
               "wouldStopIn": distance - abs(t.slant) * HALF_CAR_M - BUMPER_M - GAP_M}
     state = NONE
-    if self.s < self._done_until:
-      state = DONE
-    elif any(t.held and t.at - self.s > BUMPER_M and (not t.looks or t.score >= UNSURE_MIN) for t in self.tracks):
+    if any(t.held and t.at - self.s > BUMPER_M and (not t.looks or t.score >= UNSURE_MIN) for t in self.tracks):
       state = UNSURE
     return dict(NOTHING, lineState=state)
 

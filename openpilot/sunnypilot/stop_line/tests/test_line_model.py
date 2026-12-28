@@ -115,6 +115,38 @@ class TestThePictures(unittest.TestCase):
         self.assertLess(M.camera_view(img, S.COMMA_FOUR, h, d).max(), 0.6)
 
 
+def training_views(y, hom, d, w, h):
+  """the two pictures as the training script cut them out (80 x 80 cells of 0.1 m, of which the training kept rows 8 to 71)"""
+  xx, yy = np.meshgrid(np.arange(3.95, -4, -.1), np.arange(3.95, -4, -.1), indexing="ij")
+  p = hom @ np.stack(((xx + d).ravel(), yy.ravel(), np.ones(xx.size)))
+  z = np.where(np.abs(p[2]) < 1e-6, 1e-6, p[2])
+  u, v = p[0] / z, p[1] / z
+  ok = (p[2] > 0) & (u > 0) & (u < w - 2) & (v > 0) & (v < h - 2) & ((xx + d).ravel() > 3.5)
+  o = np.zeros(xx.size, np.float32)
+  a, b = u[ok].astype(int), v[ok].astype(int)
+  fu, fv = u[ok] - a, v[ok] - b
+  o[ok] = y[b, a] * (1. - fu) * (1 - fv) + y[b, a + 1] * fu * (1 - fv) + y[b + 1, a] * (1 - fu) * fv + y[b + 1, a + 1] * fu * fv
+  road = (o.reshape(80, 80).astype(np.uint8) / 255.).reshape(40, 2, 40, 2).mean((1, 3))[4:36]
+  (u0, v0), (u1, v1) = [(q[0] / q[2], q[1] / q[2]) for q in (hom @ np.array([d, s, 1.]) for s in (2.4, -2.4))]
+  wd = max(8. * w / 526, u1 - u0)
+  vm, sy = (v0 + v1) / 2, (h / w) / (330 / 526)
+  uu, vv = np.meshgrid(np.linspace(u0, u0 + wd, 48), np.linspace(vm - .65 * wd * sy, vm + .35 * wd * sy, 48))
+  return road, y[np.clip(vv.astype(int), 0, h - 1), np.clip(uu.astype(int), 0, w - 1)] / 255.
+
+
+class TestTheyAreThePicturesOfTheTraining(unittest.TestCase):
+  def test_on_a_noisy_picture_at_every_distance_in_both_resolutions(self):
+    rng = np.random.default_rng(9)
+    for cam in (S.COMMA_FOUR, S.LOW_RES):
+      y = rng.integers(0, 256, (cam.height, cam.width), dtype=np.uint8)
+      for d, yaw in ((6.4, 0.0), (9.0, -0.02), (17.0, 0.03), (27.5, 0.25)):
+        h = F.homography(cam, 0.01, S.PITCH, yaw, S.HEIGHT)
+        road, view = training_views(y, h, d, cam.width, cam.height)
+        np.testing.assert_allclose(M.road_view(y, cam, h, d), road, atol=0.0026)   # a cell in a few hundred rounds the other way (float32)
+        self.assertLess(float(np.abs(M.road_view(y, cam, h, d) - road).mean()), 1e-5)
+        np.testing.assert_allclose(M.camera_view(y, cam, h, d), view, atol=1e-6)
+
+
 class TestWhatItSays(unittest.TestCase):
   def test_a_painted_line_is_one_and_an_empty_road_is_none(self):
     model = M.LineModel()

@@ -4,6 +4,7 @@ from itertools import pairwise
 
 import numpy as np
 
+from openpilot.sunnypilot.stop_line import finder as F
 from openpilot.sunnypilot.stop_line import line_model as M
 from openpilot.sunnypilot.stop_line import line_track as T
 from openpilot.sunnypilot.stop_line.tests import scenes as S
@@ -69,6 +70,27 @@ class TestTheLine(unittest.TestCase):
     self.assertIn(T.NONE, states)
     self.assertEqual(states[-1], T.LINE)
 
+  def test_one_bad_look_at_the_end_does_not_undo_the_good_ones(self):
+    d = Drive([30.0], lambda at: YES if len(d.looks) < 7 else -1.0)
+    d.until(18.0)
+    self.assertGreaterEqual(len(d.looks), 7)
+    self.assertEqual(d.t.result()["lineState"], T.LINE)
+
+  def test_a_held_line_survives_a_wiper(self):
+    d = Drive([30.0], lambda at: YES)
+    d.until(12.0)
+    d.lines = []
+    self.assertEqual(d.until(17.0)["lineState"], T.LINE)
+    d.lines = [30.0]
+    self.assertEqual(d.frame()["lineState"], T.LINE)          # the first reading after it: held all along
+
+  def test_a_speed_below_zero_does_not_run_the_road_backwards(self):
+    d = Drive([30.0], lambda at: YES)
+    d.until(12.0)
+    before = d.t.s
+    d.t.advance(d.k * 0.05 + 0.05, -3.0)
+    self.assertEqual(d.t.s, before)
+
   def test_the_nearest_accepted_one_wins_and_a_kerb_before_it_does_not(self):
     d = Drive([24.0, 28.0, 31.5], lambda at: NO if at == 24.0 else YES)
     r = d.until(14.0)
@@ -112,7 +134,9 @@ class TestNearAndAfterTheLine(unittest.TestCase):
     d = Drive([30.0, 45.0, 70.0], lambda at: YES)
     d.until(28.4)
     r = d.frame()
-    self.assertEqual(r, dict(T.NOTHING, lineState=T.DONE))
+    self.assertEqual(r["lineState"], T.DONE)
+    self.assertAlmostEqual(r["lineDistance"], 30.0 - d.s, delta=0.05)          # still the line that was passed ...
+    self.assertAlmostEqual(d.until(33.0)["wouldStopIn"], 30.0 - d.s - 2.3, delta=0.05)   # ... however far the front went over it
     self.assertEqual(d.until(28.5 + T.DONE_M - 1.0)["lineState"], T.DONE)
     r = d.until(28.5 + T.DONE_M + 4.0)
     self.assertEqual(r["lineState"], T.LINE)
@@ -141,6 +165,18 @@ class TestNearAndAfterTheLine(unittest.TestCase):
     self.assertEqual(d.until(8.0 + T.FORGET_M - 1.0, see=False, looking=False)["lineState"], T.LINE)
     d.until(8.0 + T.FORGET_M + 1.0, see=False, looking=False)
     self.assertEqual((d.t.tracks, d.t.result()), ([], T.NOTHING))
+
+
+class TestTheNumbers(unittest.TestCase):
+  def test_pinned(self):
+    self.assertEqual((T.HOLD_N, T.HOLD_OF, T.SAME_M, T.SAME_REL, T.LOOK_EVERY_M, T.LOOK_MAX_M, T.UNSURE_MIN), (6, 10, 0.5, 0.04, 1.5, 28.0, 0.0))
+    self.assertEqual((T.PICTURE_AGE_S, T.ONE_LINE_M, T.OUT_OF_SIGHT_M, T.FORGET_M, T.DONE_M, T.GONE_M, T.DT_MAX), (0.057, 0.8, 0.5, 15.0, 25.0, -3.0, 0.5))
+    self.assertEqual((T.BUMPER_M, T.HALF_CAR_M, T.GAP_M), (2.0, 0.93, 0.3))
+
+  def test_a_line_leaned_30_cm_a_metre_10_m_ahead_leaves_7_42_m(self):
+    d = Drive([30.0], lambda at: YES, slant=0.3)
+    r = d.until(20.0)
+    self.assertAlmostEqual(r["wouldStopIn"], 30.0 - d.s - 2.0 - 0.3 - 0.279, delta=0.03)
 
 
 class TestTheLooks(unittest.TestCase):
@@ -180,6 +216,25 @@ class TestReadings(unittest.TestCase):
         t.read([(36.0 - s + float(rng.normal(0, 0.012 * (36.0 - s))), 5.0, 0.0)])
     self.assertEqual(sum(x.held for x in t.tracks), 1)
 
+  def test_one_reading_that_is_off_moves_the_line_little(self):
+    d = Drive([30.0], lambda at: YES)
+    d.until(14.0)
+    d.lines = [30.45]
+    r = d.frame()
+    self.assertAlmostEqual(r["lineDistance"], 30.0 - d.s, delta=0.05)
+
+  def test_a_band_a_metre_and_a_half_on_is_another_one(self):
+    d = Drive([20.0, 21.5], lambda at: YES)
+    d.until(8.0)
+    self.assertEqual(len(d.t.tracks), 2)
+
+  def test_far_away_a_reading_may_be_off_by_more(self):
+    d = Drive([40.0], lambda at: YES)
+    d.until(8.0)                                     # 32 m to go: 4 % is 1.3 m
+    d.lines = [41.0]
+    d.frame()
+    self.assertEqual(len(d.t.tracks), 1)
+
   def test_two_lines_three_metres_apart_stay_two(self):
     d = Drive([30.0, 33.0], lambda at: YES)
     d.until(18.0)
@@ -195,13 +250,25 @@ class TestReadings(unittest.TestCase):
   def test_one_line_read_in_two_places_ends_as_the_one_read_last(self):
     for first, second in ((30.0, 30.7), (30.7, 30.0)):
       d = Drive([first], lambda at: YES)
-      d.until(12.0)
-      looks = len(d.looks)
+      d.until(18.0)                                  # near enough that 0.7 m apart is not taken for the same place
       d.lines = [second]
-      r = d.until(20.0)
+      r = d.until(22.0)
       self.assertEqual(sum(t.held for t in d.t.tracks), 1)
       self.assertAlmostEqual(r["lineDistance"], second - d.s, delta=0.12)
-      self.assertGreaterEqual(r["lineLooks"], looks)
+      self.assertEqual(r["lineLooks"], sum(at == second for at, _ in d.looks))   # the looks at the other place do not count
+
+  def test_a_strip_that_was_rejected_does_not_drag_down_the_line_just_beyond_it(self):
+    d = Drive([30.0], lambda at: -4.0 if at == 30.0 else 5.0)
+    d.until(14.0)
+    d.lines = [30.7]
+    r = d.until(20.0)
+    self.assertEqual(r["lineState"], T.LINE)
+    self.assertAlmostEqual(r["lineScore"], 5.0)
+
+  def test_a_line_too_near_to_be_read_is_not_swallowed_by_one_just_beyond_it(self):
+    d = Drive([30.0, 30.7], lambda at: YES)
+    r = d.until(24.3)                                # the nearer one left the picture at 23.7, the other is still read
+    self.assertAlmostEqual(r["lineDistance"], 30.0 - d.s, delta=0.05)
 
   def test_two_bands_in_the_same_picture_stay_two_however_near(self):
     d = Drive([30.0, 30.7], lambda at: YES)
@@ -248,6 +315,29 @@ def feed(watch, n=8):
     watch.advance(k * 0.05, 1.0)
     got.update(watch.read(FOUND - [[k * 0.05, 0, 0, 0, 0]], None, S.COMMA_FOUR, *CAL))
   return got
+
+
+class TestWhatTheModelIsShown(unittest.TestCase):
+  def test_the_band_that_is_due_with_this_frames_geometry(self):
+    shown = []
+
+    class Model:
+      def score(self, y, cam, hom, distance):
+        shown.append((y, cam, hom, distance))
+        return 7.0 + len(shown)
+
+    w = T.LineWatch(model=Model())
+    got = []
+    for k in range(8):                               # a weak band in front, a strong one behind it, and one that shows up late
+      rows = [[9.0, 20.0, 2.4, 0.05, 0.0], [14.0, 40.0, 5.0, 0.05, 0.15]] + ([[25.0, 40.0, 5.0, 0.05, 0.0]] if k > 1 else [])
+      w.advance(k * 0.05, 0.0)
+      got.append(w.read(np.array(rows), "picture", S.COMMA_FOUR, 0.01, 0.06, -0.02, 1.31))
+    self.assertEqual([g for g in got if g], [{1: 8.0}, {2: 9.0}])
+    self.assertEqual([(y, d) for y, _, _, d in shown], [("picture", 14.0), ("picture", 25.0)])
+    for _, cam, hom, _ in shown:
+      self.assertIs(cam, S.COMMA_FOUR)
+      np.testing.assert_allclose(hom, F.homography(S.COMMA_FOUR, 0.01, 0.06, -0.02, 1.31))
+    self.assertEqual({round(t.at): t.score for t in w._tracker.tracks}, {14: 8.0, 25: 9.0})
 
 
 class TestItNeverGetsInTheWay(unittest.TestCase):

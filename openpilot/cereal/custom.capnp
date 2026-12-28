@@ -874,7 +874,8 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
   skipped @11 :UInt16;        # frames of the driving model passed over since the last reading in this run of looking
   faults @12 :UInt32;         # passes that ended in an error since the program started
   # HL-FEAT(line-model): which band is the stop line, and where the car would stop for it. LOGGED ONLY, like the rest: nothing acts on
-  # it. The four distances are 0 unless lineState is line. In every message, also while
+  # it. The five below are 0 unless lineState is line, or done: then they are the
+  # line that was passed (negative distances). In every message, also while
   # standing and in state idle (line_track.py)
   modelVersion @13 :UInt8;    # line_model.VERSION, 0 = the model is not running
   lineState @14 :LineState;
