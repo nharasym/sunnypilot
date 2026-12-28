@@ -105,7 +105,7 @@ class StartupRail(Widget):
     names nothing ("", "", the pre-r76 look): an unknown slot is not a Default slot, so a params failure
     never asserts the built-in names over a bundle that may be driving. (A startup_rail-level test would
     need raylib, so this rule is pinned by the glue check in the build notes, not in the pure test module.)
-    HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched (the owner 2026-12-09):
+    HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched:
     a slot with no bundle used to read as "" and be dropped, so the first r75 boot with the eGPU slot on
     Default named only the small slot's pick ("small Smoked Cheddar"), which was not even running; the
     stock runner had the built-in big model on the card and the built-in small as its standby. The

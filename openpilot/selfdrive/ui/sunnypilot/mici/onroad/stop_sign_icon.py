@@ -7,7 +7,7 @@ HL-FEAT(stop-sign): the stop-sign icon right of the MAX box on the comma four's 
            hold), also after the camera dropped the sign in the last metres: the at-a-glance answer to "is it going to stop?"
 While the car is held at the sign a one-line caption shows at the top centre of the view (where the Blendful box sits while
 driving: that box is gone by then, Blendful lets go below 3 m/s). No alert text is raised for a stop: on the comma four any
-alert takes the top of the screen and hides the MAX box and this icon (the owner picked the icon + caption, 2026-12-19).
+alert takes the top of the screen and hides the MAX box and this icon (the owner picked the icon + caption).
 Pure (no raylib), so the gate tests it directly; hud_renderer.py draws it.
 """
 import math

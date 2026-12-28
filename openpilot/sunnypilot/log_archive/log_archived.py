@@ -13,7 +13,7 @@ runs under the gate shim and on the Mac with fakes (tests/test_daemon.py).
 The 1 s tick (2.4.3):
   - while a session runs (the rsync child's 1 s wait callback, and between two batches): the STOP CHECK FIRST, in its own
     try/except (any exception = stop), then the request param, then the status write;
-  - otherwise: the request param (one small read), the car facts and the park counter (every tick: the owner's 3 s Park wait), the
+  - otherwise: the request param (one small read), the car facts and the park counter (every tick: the 3 s Park wait), the
     rules pass on every 10th tick and at once when the park counter reaches PARK_TICKS (or a done/stopped/error hold ends);
   - every input is read in its own try/except and falls back to the fail-closed default of its rules.Inputs field;
   - the state param is written on every phase change, after every batch, for every request and as a HEARTBEAT_S heartbeat.

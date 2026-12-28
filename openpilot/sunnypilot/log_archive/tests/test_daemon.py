@@ -230,6 +230,7 @@ class _Base(unittest.TestCase):
       with open(p, "wb") as f:
         f.write(b"x" * size)
       os.utime(p, (t, t))
+    os.utime(d, (t, t))   # the folder's own time goes into the index line: the fake clock's, not the second the test ran in
     return d
 
   def daemon(self):

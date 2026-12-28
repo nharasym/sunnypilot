@@ -20,10 +20,10 @@ import re
 
 # --- timing (seconds unless the name says ticks) ---
 TICK_S = 1.0             # the daemon's tick: request read + stop check while a transfer runs + the park counter
-RULES_EVERY_TICKS = 10   # the rules pass runs on every 10th tick (the owner's 10 s cadence) ...
-PARK_TICKS = 3           # ... and at once on the tick the park counter reaches 3 consecutive 1 s ticks (the owner, 2026-12-12)
+RULES_EVERY_TICKS = 10   # the rules pass runs on every 10th tick (the 10 s cadence) ...
+PARK_TICKS = 3           # ... and at once on the tick the park counter reaches 3 consecutive 1 s ticks
 QUIET_S = 10             # a segment is pending only when every payload file is older than this (rotation window, 2.4.6)
-CONNECT_S = 5            # the probe's TCP connect timeout and ssh ConnectTimeout (the owner: 5 s to start)
+CONNECT_S = 5            # the probe's TCP connect timeout and ssh ConnectTimeout (5 s to start)
 BACKOFF_SSH_S = 60       # an ssh- or rsync-level refusal waits this long before the next probe (2.4.8, second tier)
 HOLD_S = 6               # done / stopped / error are held this long so the UI sees them
 HEARTBEAT_S = 20         # the state param is rewritten at least this often; must stay well below STALE_UI_S

@@ -44,7 +44,7 @@ SCRATCH_DIR = os.path.join("/tmp" if sys.platform == "darwin" else "/dev/shm", "
 BATCH_PATH = os.path.join(SCRATCH_DIR, "batch.txt")
 INDEX_NAME = "archive_index.jsonl"
 
-CONNECT_S = 5           # the owner 2026-12-12: the probe's TCP connect and ssh ConnectTimeout
+CONNECT_S = 5           # the probe's TCP connect and ssh ConnectTimeout
 IO_TIMEOUT_S = 30       # rsync --timeout (I/O)
 KEEPALIVE_S = 5         # ssh ServerAliveInterval
 KEEPALIVE_COUNT = 2     # ssh ServerAliveCountMax

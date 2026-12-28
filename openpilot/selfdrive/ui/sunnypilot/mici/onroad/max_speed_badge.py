@@ -13,7 +13,7 @@ SET_SPEED_NA = 255     # upstream's "no max speed" (V_CRUISE_UNSET); mici hud_re
 KM_TO_MILE = 0.621371  # the factor upstream's MAX box uses (mici hud_renderer.KM_TO_MILE)
 DASH = "–"             # upstream's CRUISE_DISABLED_CHAR
 
-# geometry on the 536 x 240 view (the owner picked this spot, badge_states_2x.png): between the driver face (ends y 66) and the wheel
+# geometry on the 536 x 240 view (the owner picked this spot): between the driver face (ends y 66) and the wheel
 # (starts y 178). The left blind-spot glyph (x 20-128, y 100-228) draws after the HUD and can sit against its right edge.
 X, Y, W, H = 10, 84, 72, 78
 RADIUS = 16

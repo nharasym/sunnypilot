@@ -148,7 +148,7 @@ def short_model_name(display_name: str) -> str:
   return re.sub(r"\s+", " ", name).strip()
 
 
-# HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched (the owner 2026-12-09)
+# HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched
 def resolve_model_names(dock: bool, big_bundle_name: str | None, small_bundle_name: str | None,
                         default_big: str, default_small: str) -> tuple[str, str]:
   """(big, small) names for the ready drum, matched to the ONE model runner the manager starts
@@ -161,7 +161,7 @@ def resolve_model_names(dock: bool, big_bundle_name: str | None, small_bundle_na
       up, which loads the built-in big model onto the card and the built-in small model as its fallback
       standby (modeld.py: small_model is always built when CHESTNUT). It never reads the model manager's
       slots, so the small slot's pick (Smoked Cheddar on 2026-12-09) is NOT running and must not be named.
-      This is the boot the owner saw on 2026-12-09: the drum said only "small Smoked Cheddar" and no big name,
+      This is the boot the owner saw: the drum said only "small Smoked Cheddar" and no big name,
       because the empty eGPU slot read as "" and was dropped.
   (b) dock, a big bundle -> (big bundle name, small bundle name or default_small): a sunnypilot bundle on
       the eGPU slot puts the tinygrad runner up with that bundle as the big side and the small slot's

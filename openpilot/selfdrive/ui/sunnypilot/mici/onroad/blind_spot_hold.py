@@ -5,7 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(bsm-hold): keep the blind-spot glyph lit while the car's radar drops its "vehicle" bit for a moment.
-The owner, 2026-12-11: the mirror LED said someone was in the blind spot while the comma's icon had already faded. The Toyota BSM radar
+The owner: the mirror LED said someone was in the blind spot while the comma's icon had already faded. The Toyota BSM radar
 (0x3F6) reports raw 80 ms classification bits with no hold of its own, refreshed every 1 s, and the mici glyph fed them straight
 into a 0.15 s fade: every hole of one radar cycle dimmed the icon and every hole over 0.73 s removed it. On the 2026-12-10/11
 drives 42 of the 150 left drop-outs were shorter than 1 s, every approaching -> alongside handover among them (24 of 24), and 35 of

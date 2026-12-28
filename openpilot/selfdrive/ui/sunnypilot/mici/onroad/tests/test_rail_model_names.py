@@ -4,7 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched (the owner 2026-12-09).
+HL-FEAT(startup-rail) r76: Default slots get their built-in names, runner-matched.
 The ready drum names the models that actually drive. Pure: imports only startup_phases, touches no params.
 """
 import unittest
