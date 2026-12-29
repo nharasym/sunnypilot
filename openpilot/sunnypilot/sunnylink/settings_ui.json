@@ -631,6 +631,19 @@
                   "equals": true
                 }
               ]
+            },
+            {
+              "key": "TruckRoom",
+              "widget": "toggle",
+              "title": "Truck Room",
+              "description": "Beside a semi, keeps the car 6 to 10 inches to the far side of the lane middle instead of pulling it back to the middle. The driving model picks the spot in between. The car eases over in about 2 seconds as you come up on the truck and eases back once you are past it. Works above 45 mph, on either side. It stays in the middle with a turn signal on, with a vehicle on your other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. The truck is found by radar, so box trucks, buses, campers and trucks coming up from behind are often missed. Takes effect within a few seconds, even while driving. Default off.",
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "Blendful",
+                  "equals": true
+                }
+              ]
             }
           ]
         },

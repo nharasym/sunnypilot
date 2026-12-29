@@ -817,11 +817,46 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLeftProb @7 :Float32;
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
+  truckRoom @10 :TruckRoom;  # HL-FEAT(truck-room)
 
   enum TurnDirection {
     none @0;
     turnLeft @1;
     turnRight @2;
+  }
+
+  # HL-FEAT(truck-room): fork-owned telemetry of openpilot/sunnypilot/modeld_v2/truck_room.py, written every model frame
+  struct TruckRoom {
+    reason @0 :Reason;
+    bandLeft @1 :Float32;   # m from the lane centre, + = right: the band Blendful was given, both 0 = none
+    bandRight @2 :Float32;  # m
+    share @3 :Float32;      # 0 to 1, how much of the band is in force
+    left @4 :Side;
+    right @5 :Side;
+
+    struct Side {
+      found @0 :Bool;      # a long vehicle is in the next lane on this side
+      occupied @1 :Bool;   # anything is
+      tail @2 :Float32;    # m ahead of our bumper, carried on by its speed when out of view; 255 = nothing tracked
+      length @3 :Float32;  # m, the part of the body the radar has seen
+      speed @4 :Float32;   # m/s over the ground
+    }
+
+    enum Reason {
+      noTruck @0;
+      active @1;
+      switchedOff @2;
+      noRadar @3;
+      notSteering @4;
+      tooSlow @5;
+      laneChange @6;
+      otherSide @7;
+      laneLines @8;
+      curve @9;
+      narrowLane @10;
+      modelAgainst @11;
+      fault @12;
+    }
   }
 }
 

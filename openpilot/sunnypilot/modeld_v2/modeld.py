@@ -43,6 +43,8 @@ from openpilot.selfdrive.modeld.modeld import ChestnutGpuState
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
 from openpilot.sunnypilot.modeld_v2.parse_model_outputs import Parser
 from openpilot.sunnypilot.modeld_v2.blendful import Blendful
+from openpilot.sunnypilot.modeld_v2.truck_room import TruckRoom, radar_points  # HL-FEAT(truck-room)
+from openpilot.sunnypilot.modeld_v2.long_vehicle import LEFT, RIGHT  # HL-FEAT(truck-room)
 from openpilot.sunnypilot.modeld_v2.constants import ModelConstants, Plan
 from openpilot.sunnypilot.modeld_v2.meta_helper import load_meta_constants
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
@@ -365,7 +367,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+                  "carControl", "controlsState", "lateralDelay", "radarTracks"])  # HL-FEAT(truck-room): radarTracks
 
   publish_state = PublishState()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
@@ -404,6 +406,7 @@ def main(demo=False):
   RELC = RoadEdgeLaneChangeController()
   blendful = Blendful()
   blendful_enabled = False
+  truck_room = TruckRoom()  # HL-FEAT(truck-room)
   turn_clear_pending = False
   turn_clear_due = False
 
@@ -451,6 +454,7 @@ def main(demo=False):
       camera_offset_helper.load_offset(params)
       blendful_enabled = params.get_bool("Blendful")
       blendful.set_low_speed(params.get("BlendfulLowSpeed", return_default=True))  # HL-FEAT(blendful-low-speed): unset = on
+      truck_room.enabled = blendful_enabled and params.get_bool("TruckRoom")  # HL-FEAT(truck-room)
     lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
@@ -538,6 +542,12 @@ def main(demo=False):
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
       blendful_active = desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
+      # HL-FEAT(truck-room): where Blendful may let the car sit this frame; (0, 0), the lane centre, unless a semi is beside us
+      cs = sm['carState']
+      blendful.band = truck_room.update(meta_main.timestamp_eof * 1e-9, radar_points(sm, sm.logMonoTime['carState'] * 1e-9) if truck_room.enabled else None,
+                                        v_ego, sm['carControl'].latActive, not blendful_active or cs.leftBlinker or cs.rightBlinker,
+                                        {LEFT: cs.leftBlindspot, RIGHT: cs.rightBlindspot}, model_output,
+                                        blendful.l_prob * blendful.r_prob > 0.5, blendful.model_curvature)
       action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
                                            partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled))
       prev_action = action
@@ -569,6 +579,7 @@ def main(demo=False):
       mdv2sp_send.modelDataV2SP.blendfulLeftProb = blendful.l_prob
       mdv2sp_send.modelDataV2SP.blendfulRightProb = blendful.r_prob
       mdv2sp_send.modelDataV2SP.blendfulLaneWidth = float(blendful.lane_width.x)
+      truck_room.fill(mdv2sp_send.modelDataV2SP.truckRoom)  # HL-FEAT(truck-room)
       drivingdata_send.drivingModelData.meta.laneChangeState = DH.lane_change_state
       drivingdata_send.drivingModelData.meta.laneChangeDirection = DH.lane_change_direction
 

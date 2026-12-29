@@ -31,6 +31,9 @@ class Blendful:
   # HL-FEAT(blendful-low-speed): the class default keeps the upstream floor on a fresh instance; set_low_speed (the runner's 60-frame params
   # read) writes the instance attribute, which __init__ never touches, so the self.__init__() resets keep the runner's choice
   min_speed = MIN_SPEED
+  # HL-FEAT(truck-room): where the car may sit, in metres from the lane centre (+ = right), smaller value first. (0, 0) is the centre:
+  # Blendful as it was. A class default for the same reason as min_speed: the runner sets it every frame, the resets must not touch it
+  band = (0.0, 0.0)
 
   def __init__(self):
     self.lane_width = FirstOrderFilter(LANE_WIDTH_DEFAULT, 10.0, DT_MDL, initialized=False)
@@ -160,7 +163,10 @@ class Blendful:
     # Fit curvature to place the plant in center: e ~ dk x^2 / 2
     plan_x = np.interp(x, model_output['plan'][0, :, 0], model_output['plan'][0, :, 1])
     plan_share = np.interp(abs(model_curvature) * lookahead ** 2 / 2, [0.5, 2.0], [0.3, 0.5]) # up to 50% plan y vs curvature parabola in sharp curves
-    error = np.clip(center - ((1 - plan_share) * model_curvature * x ** 2 / 2 + plan_share * plan_x), -1.0, 1.0)
+    error = center - ((1 - plan_share) * model_curvature * x ** 2 / 2 + plan_share * plan_x)
+    if self.band != (0.0, 0.0):  # HL-FEAT(truck-room): to the nearest spot of the band; a plan inside it is left alone
+      error = error + np.clip(-error, *self.band)
+    error = np.clip(error, -1.0, 1.0)
     dk = 2.0 * np.sum(weight * error * x ** 2) / np.sum(weight * x ** 4)
 
     # A model planning to end up further from its usual spot in the lane than the plant is now is likely going around something
@@ -178,6 +184,8 @@ class Blendful:
     # frames keep it pending, which can only make a later low-band frame yield, never pull.
     recheck, self.recheck = (False, True) if held else (self.recheck and v_ego < MIN_SPEED, False)
     if recheck and not self.usual_offset.initialized and abs(offset) > GO_AROUND_OFFSET:
+      self.usual_offset.x, self.usual_offset.initialized = 0.0, True
+    if self.band != (0.0, 0.0) and not self.usual_offset.initialized:  # HL-FEAT(truck-room): nothing learned yet, the lane centre stands in
       self.usual_offset.x, self.usual_offset.initialized = 0.0, True
     usual = self.usual_offset.x if self.usual_offset.initialized else offset
     swerve = abs(offset - usual) - 0.25 * abs(model_curvature) * lookahead ** 2 / 2
@@ -200,8 +208,9 @@ class Blendful:
       self.going_around = True
     elif swerve < YIELD[0] / 2:
       self.going_around = False
-    self.usual_offset.update_alpha(20.0 if self.going_around else 10.0)
-    self.usual_offset.update(offset)
+    if self.band == (0.0, 0.0):  # HL-FEAT(truck-room): the spot beside a truck is not the usual one, do not learn it
+      self.usual_offset.update_alpha(20.0 if self.going_around else 10.0)
+      self.usual_offset.update(offset)
 
     if inside_curve and not self.going_around:  # HL-FEAT(blendful-low-speed): a band yield kept through an inside curve is judged by its swerve
       lane_trust *= np.interp(abs(offset) - abs(center_now) - 0.25 * abs(model_curvature) * lookahead ** 2 / 2, (0.5, 1.0), [1.0, 0.0])
