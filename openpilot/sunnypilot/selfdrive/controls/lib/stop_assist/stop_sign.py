@@ -52,6 +52,23 @@ pedals, a disengage, the setting, a model gap, and the car having turned SIGN_TU
 before the stop the dropout clock starts from that frame. Arming is unchanged (camera AND plan): with the turn mode
 already on the plan rarely shows a stop, so such a sign is rarely taken; when it does arm, it is carried like any other.
 
+The painted line (its own switch, ToyotaStopSignStopLine; HL-FEAT(sign-line)). The stop line finder (stop_line/, its own
+program) says how far the car would still roll to stop just before the painted line (stopLineSP). The line decides WHERE the
+law brakes to, never WHETHER there is a stop: the plan's target is tracked as always, and arming, the car ahead, the camera and
+plan rules, FINAL and the hold are all judged against that one. The line only gives the law another point (_line_at,
+_law_target). Usable: fresh, taken for a line by the trained model in at least SIGN_LINE_LOOKS_MIN looks, its stop point within
+SIGN_LINE_FAR_M ahead and within SIGN_LINE_NEAR_M of the plan's, for SIGN_LINE_FRAMES frames in a row. The point then goes to it:
+toward the car at once but never into a stop that needs more than SIGN_LINE_NEED, away from the car slowly. In every frame of the
+approach it stays within SIGN_LINE_NEAR_M before and SIGN_LINE_FWD_M beyond the plan's target of that frame (without the turn
+mode's pull-back, a guess the line does not need). If the line is lost the point stays. FINAL freezes it with the tracker. The
+setting ToyotaStopSignStopLineFt, taken at arm, is how far before the line the front bumper stops (the bumper is taken to be
+2.0 m ahead of the camera: an assumption, so the setting is also how that is corrected). The stop after a car ahead left does
+not use it.
+
+One stop per sign (HL-FIX(sign-rearm)). Where a HOLD ended, or the driver ended FINAL, is kept, and the sign is not armed again
+while the camera's report is still that sign's: the report that was up then, until it drops or the car is SIGN_SAME_END_M on. A
+report that begins after the car has moved off is another sign (the camera side is held 2.5 s, so a drop is no flicker).
+
 Go after the accelerator (go(), no switch of its own). The hold ends on the accelerator, but stopped at the sign the
 model keeps asking to stop, so the planner would brake again the moment the foot lifts. The accelerator pressed at a
 standstill at a sign is the driver's go: until the car has rolled SIGN_GO_TRAVEL_M and reached SIGN_GO_V the model's
@@ -87,12 +104,16 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import 
   SOURCE_E2E, Reason as _Reason, State as _State, StopAssist, _clip, _ns,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import (
-  blocking_lead, median, points_agree, required_decel,
+  blocking_lead, median, onset_stop_distance, points_agree, required_decel,
 )
 
 
 # the stock planner's cruise source as a plain int (as SOURCE_E2E: never long_mpc's enum object)
 SOURCE_CRUISE = int(log.LongitudinalPlan.LongitudinalPlanSource.cruise)
+
+
+# stopLineSP.lineState: the trained model takes a band for a painted line (pinned by test_sign_line)
+LINE_STATE_LINE = 2
 
 
 class State(_State):
@@ -127,6 +148,17 @@ def sign_planned_stop(x, v) -> float | None:
   return d
 
 
+def line_gap_m_from_ft(raw) -> float:
+  """ToyotaStopSignStopLineFt as metres, clamped to its range; unreadable -> the default."""
+  try:
+    ft = float(raw)
+  except (TypeError, ValueError):
+    ft = float(C.SIGN_LINE_FT_DEFAULT)
+  if not math.isfinite(ft):
+    ft = float(C.SIGN_LINE_FT_DEFAULT)
+  return min(max(ft, float(C.SIGN_LINE_FT_MIN)), float(C.SIGN_LINE_FT_MAX)) * C.FT_TO_M
+
+
 class StopSign(StopAssist):
   def __init__(self, CP, events_sp, params=None):
     super().__init__(CP, events_sp, params)
@@ -155,6 +187,18 @@ class StopSign(StopAssist):
     self._turn_yaw = 0.0               # heading change over this episode's kept frames, rad
     self._yaw_rate = 0.0               # this frame's, from the speed and controlsd's curvature
     self._still_prev = False           # the last frame was a standstill
+    # the painted line
+    self._line_on = False              # the ToyotaStopSignStopLine setting
+    self._line_gap_set_m = C.SIGN_LINE_FT_DEFAULT * C.FT_TO_M   # the setting as last read ...
+    self._line_gap_m = self._line_gap_set_m                    # ... and as this episode took it
+    self._line_rem: float | None = None   # this frame's stop point from the line, m ahead (None: no usable line)
+    self._line_n = 0                   # frames in a row with one that fits the plan's point
+    self._line_at: float | None = None # where the law brakes to by the line (road coordinates; None: not taken in this episode)
+    self._turn_pull_m = 0.0            # how far this episode's target was pulled back in the turn mode
+    self._aiming = False               # this frame's law belongs to an approach: the line may move its point
+    # one stop per sign
+    self._taken_s: float | None = None    # odometer where the last HOLD ended, or the driver ended FINAL
+    self._cam_up_s = 0.0               # odometer where the camera's present report began
     # go after the accelerator
     self._f = None             # this frame's inputs (None: nothing was read)
     self._go_on = False
@@ -176,6 +220,9 @@ class StopSign(StopAssist):
     self._setting_on = bool(self.params.get_bool("ToyotaStopSignStop"))
     self._queue_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopQueue"))
     self._turn_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopTurn"))
+    self._line_on = self._setting_on and bool(self.params.get_bool("ToyotaStopSignStopLine"))
+    if self._line_on:
+      self._line_gap_set_m = line_gap_m_from_ft(self.params.get("ToyotaStopSignStopLineFt", return_default=True))
     self._offset_setting_m = C.SIGN_OFFSET_M
 
   def _set_rules(self, more: bool) -> None:
@@ -188,6 +235,8 @@ class StopSign(StopAssist):
     self._cam = False
     self._turn = False
     self._turn_kept = False
+    self._line_rem = None
+    self._taken_s = None
     self._q_reset()
     return super()._off()
 
@@ -212,7 +261,10 @@ class StopSign(StopAssist):
       else:
         f.d_raw = None
     self._plan_stop_m = f.d_raw if f.d_raw is not None else -1.0
-    self._cam = self._read_camera(sm, f.t)
+    cam_prev, self._cam = self._cam, self._read_camera(sm, f.t)
+    if self._cam and not cam_prev:
+      self._cam_up_s = f.s
+    self._line_rem = self._read_line(sm, f.t, f.v) if self._line_on else None
     self._turn = self._turn_on and self._read_turn(sm, f.t)
     self._turn_kept = False
     try:
@@ -259,6 +311,22 @@ class StopSign(StopAssist):
     except Exception:
       return False
 
+  def _read_line(self, sm, t: int, v: float) -> float | None:
+    """How far ahead the car's stop point is by the painted line (m), or None: no line the trained model stands behind, an
+    old message, a read error, a number that is not one, or too far out to be measured well."""
+    try:
+      age_ns = t - int(sm.logMonoTime['stopLineSP'])
+      if int(sm.logMonoTime['stopLineSP']) <= 0 or abs(age_ns) > _ns(C.SIGN_LINE_AGE_S):
+        return None
+      sl = sm['stopLineSP']
+      state = sl.lineState
+      if int(getattr(state, 'raw', state)) != LINE_STATE_LINE or int(sl.lineLooks) < C.SIGN_LINE_LOOKS_MIN:
+        return None
+      rem = float(sl.wouldStopIn) + C.SIGN_LINE_GAP_M - self._line_gap_m - v * max(age_ns, 0) / 1e9
+      return rem + C.SIGN_LINE_REST_M if math.isfinite(rem) and rem <= C.SIGN_LINE_FAR_M else None
+    except Exception:
+      return None
+
   # ---------------------------------------------------------------- planner interface
 
   def fill(self, ss) -> None:
@@ -280,6 +348,9 @@ class StopSign(StopAssist):
       ss.go = bool(self._go_out)
       ss.turnKept = bool(self._turn_kept and not self._faulted)
       ss.turnEnabled = bool(self._turn_on)
+      ss.lineEnabled = bool(self._line_on)
+      ss.lineUsed = bool(self._line_at is not None and not self._faulted)
+      ss.lineM = float(self._line_rem) if self._line_rem is not None else 0.0
     except Exception:
       self._fault("fill")
       try:
@@ -418,6 +489,7 @@ class StopSign(StopAssist):
       self.events_sp.add(event)
 
   def _run(self, f, candidates) -> list:
+    self._aiming = False
     if self._state in (State.FINAL, State.HOLD):
       return self._committed(f, candidates)
     self._stock_min = min((float(c[0]) for c in candidates), default=0.0)
@@ -431,6 +503,8 @@ class StopSign(StopAssist):
     setting (FINAL eases out, a hold stays) and a long model gap in FINAL end the stop."""
     if self._state == State.HOLD and (f.gas or f.brake or not f.long_active or not f.enabled):
       self._q_hold_left_s = f.s  # this sign's stop is done: _queue_watch starts no rolling one for it
+    if f.gas or f.brake or not f.long_active or not f.enabled:
+      self._taken_s = f.s        # HL-FIX(sign-rearm): the driver has this sign now, _arm_check does not take it again
     if f.gas:
       if self._state == State.HOLD and f.standstill:
         self._go_held_s = f.s  # go(): the driver's go at this sign
@@ -454,6 +528,9 @@ class StopSign(StopAssist):
     self._q_v_cap = C.SIGN_Q_V_MAX
     self._turn_pulled = False
     self._turn_yaw = 0.0
+    self._turn_pull_m = 0.0
+    self._line_at = None
+    self._line_n = 0
     self._q_reset()
     return super()._end(state, reason)
 
@@ -466,13 +543,22 @@ class StopSign(StopAssist):
       self._go_arm_block_s = None
     if not (C.ARM_V_MIN <= f.v <= C.ARM_V_MAX) or f.force_decel or f.t < self._arm_block_until:
       return False, Reason.NONE
-    if f.d_raw is None or f.s_raw is None or not self._cam:
+    if f.d_raw is None or f.s_raw is None or not self._cam or self._same_sign(f):
       return False, Reason.NONE
     if blocking_lead(f.lead_present, f.lead_drel, f.lead_vrel, f.d_raw, f.v, self._lead_through):
       return False, Reason.LEAD
     if not required_decel(f.v, f.d_raw - C.SIGN_OFFSET_M) <= self._arm_need:
       return False, Reason.TOO_LATE
     return True, Reason.NONE
+
+  def _same_sign(self, f) -> bool:
+    """HL-FIX(sign-rearm): the camera's present report is of the sign the last stop was at."""
+    if self._taken_s is None:
+      return False
+    if f.s - self._taken_s < C.SIGN_SAME_END_M and self._cam_up_s - self._taken_s < C.SIGN_SAME_START_M:
+      return True
+    self._taken_s = None
+    return False
 
   def _idle(self, f) -> list:
     if self._queue_on and self._queue_watch(f):
@@ -499,6 +585,10 @@ class StopSign(StopAssist):
     self._offset_m = C.SIGN_OFFSET_M
     self._turn_pulled = False
     self._turn_yaw = 0.0
+    self._turn_pull_m = 0.0
+    self._line_at = None
+    self._line_n = 0
+    self._line_gap_m = self._line_gap_set_m
     self._tracker.start(self._window, self._offset_m, f.s)
     self._a_cmd = _clip(stock_min, -C.A_CAP, C.A_MAX)  # start from the planner's current output: the first entry is no step
     self._t_our_stop = f.t
@@ -511,9 +601,39 @@ class StopSign(StopAssist):
       self._cam_t = f.t
     elif f.t - self._cam_t >= _ns(C.SIGN_CAM_LOST_S) and self._tracker.target - f.s > C.FREEZE_M:
       return self._ramp(Reason.CAMERA_LOST, f, stock_min)
+    self._aiming = True          # also in the frame that goes on to FINAL: the point FINAL keeps is within its limits too
     if self._turn and not seeded and not self._ours(f):
       return self._approach_turn(f, stock_min)
     return super()._approach(f, stock_min, seeded)
+
+  def _law(self, f, clamp: bool, deepen: bool = True) -> list:
+    if self._aiming and (self._line_on or self._line_at is not None):
+      self._aim_at_line(f)     # after this frame's tracker update
+    self._aiming = False
+    return super()._law(f, clamp, deepen)
+
+  def _law_target(self) -> float:
+    return self._line_at if self._line_at is not None else self._tracker.target
+
+  def _aim_at_line(self, f) -> None:
+    """HL-FEAT(sign-line): the point the law brakes to goes to the painted line's stop point. Nothing else reads it."""
+    plan = self._tracker.target + (self._turn_pull_m if self._turn_kept else 0.0)   # after the turn mode the plan has the target again
+    want = f.s + self._line_rem if self._line_rem is not None else None
+    if want is not None and abs(want - plan) <= C.SIGN_LINE_NEAR_M:
+      self._line_n += 1
+    else:                      # no line, or some other one: a point the line gave stays (within the limits below)
+      self._line_n, want = 0, None
+    at = self._line_at if self._line_at is not None else self._tracker.target
+    if self._line_n >= C.SIGN_LINE_FRAMES:
+      at = min(want, at + C.SIGN_LINE_FWD_RATE * self._dt(f))     # nearer at once, farther slowly
+    elif self._line_at is None:
+      return
+    # comfort before position: a point nearer than the plan's is never nearer than the shortest stop whose braking builds from this
+    # frame's at JERK_IN and peaks at SIGN_LINE_NEED. In every frame: while the plan loses the stop the law may not brake harder than
+    # the model, and a point that stayed would leave the rest to the last metres (2.5 m/s^2 in simulation)
+    nearest = f.s + onset_stop_distance(f.v, -self._a_cmd, C.SIGN_LINE_NEED) + C.LAT_S * f.v + C.RESERVE_M
+    at = max(at, min(self._tracker.target, nearest))
+    self._line_at = min(max(at, plan - C.SIGN_LINE_NEAR_M), plan + C.SIGN_LINE_FWD_M)
 
   def _approach_turn(self, f, stock_min: float) -> list:
     """APPROACH on a turn-mode frame whose plan does not show our stop (none, or one well beyond it): the plan is the
@@ -536,6 +656,7 @@ class StopSign(StopAssist):
         room = rem - (f.v * f.v / (2.0 * C.SIGN_MAX_NEED) + C.LAT_S * f.v + C.RESERVE_M)
         pull = max(min(pull, room), 0.0) if math.isfinite(room) else 0.0
         tr.target -= pull
+        self._turn_pull_m = pull
         if tr.anchor is not None:
           tr.anchor -= pull
     # the clocks restart from here if the turn mode ends before the stop
@@ -689,4 +810,4 @@ class StopSign(StopAssist):
     return [self._entry(a, f.v < C.STOP_V and v_t < C.STOP_V)]
 
 
-__all__ = ["SOURCE_E2E", "Reason", "State", "StopSign", "sign_planned_stop"]
+__all__ = ["SOURCE_E2E", "Reason", "State", "StopSign", "line_gap_m_from_ft", "sign_planned_stop"]

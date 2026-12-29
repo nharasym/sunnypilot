@@ -28,7 +28,8 @@ def main():
   # HL-FEAT(stop-sign): modelDataV2SP carries the turn the model was given (stop_assist/stop_sign.py reads it with
   # ToyotaStopSignStopTurn on, and judges its age by itself); ignored in every check like the others
   ignore_services = ["liveMapDataSP", "carStateSP", "selfdriveStateSP", gps_location_service, "roadWeatherSP",  # HL-FEAT(weather-caution)
-                     "modelDataV2SP"]  # HL-FEAT(stop-sign)
+                     "modelDataV2SP",  # HL-FEAT(stop-sign)
+                     "stopLineSP"]  # HL-FEAT(sign-line): sent only while its program runs; stop_sign.py judges its age by itself
 
   ldw = LaneDepartureWarning()
   longitudinal_planner = LongitudinalPlanner(CP, CP_SP)
@@ -36,7 +37,8 @@ def main():
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters',
                             'liveMapDataSP', 'carStateSP', 'selfdriveStateSP', gps_location_service,
                             'roadWeatherSP',  # HL-FEAT(weather-caution): the looked-up road state, read with WeatherCautionRoad on
-                            'modelDataV2SP'],  # HL-FEAT(stop-sign): the turn the model was given
+                            'modelDataV2SP',  # HL-FEAT(stop-sign): the turn the model was given
+                            'stopLineSP'],  # HL-FEAT(sign-line): the painted line, read with ToyotaStopSignStopLine on
                            poll='modelV2', ignore_alive=ignore_services, ignore_avg_freq=ignore_services, ignore_valid=ignore_services)
 
   while True:

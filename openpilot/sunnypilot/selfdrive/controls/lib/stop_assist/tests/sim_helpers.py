@@ -33,7 +33,8 @@ class FakeParams:
 
   def __init__(self, lights: bool = True, offset_ft=3, more: bool = False):
     self.d = {"StopAssistLights": lights, "StopAssistLightsOffsetFt": offset_ft, "StopAssistLightsMoreStops": more,
-              "ToyotaStopSignStop": False, "ToyotaStopSignStopQueue": False, "ToyotaStopSignStopTurn": False}  # HL-FEAT(stop-sign): off in every Stop Assist test
+              "ToyotaStopSignStop": False, "ToyotaStopSignStopQueue": False, "ToyotaStopSignStopTurn": False,
+              "ToyotaStopSignStopLine": False}  # HL-FEAT(stop-sign): off in every Stop Assist test
 
   def get_bool(self, key, block=False):
     return bool(self.d[key])

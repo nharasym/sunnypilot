@@ -155,6 +155,32 @@ SIGN_TURN_YAW_MAX = 0.6      # rad (34 deg). A kept stop is given up once the ca
                              # somewhere else (a driveway or side street short of the sign). Without it only the camera
                              # rule is left, 4.5 s after the camera lost the sign (review, 2026-12-25)
 
+# --- the stop at the painted line (ToyotaStopSignStopLine, HL-FEAT(sign-line)). Measured 2026-12-28 on the finder's own log at
+# 26 signs the camera reported (every accepted line was paint): with 0-6 m to go the plan's point (less SIGN_OFFSET_M) sat
+# a median 0.4 m before the point the line gives, 10 to 90 %: 1.2 m before to 3.9 m past it (one junction: 4 m past, both
+# times); with 20 m and more to go the line's own reading was up to 5 m too far, so it is not used out there ---
+SIGN_LINE_AGE_S = 0.5       # stopLineSP older than this at the planner says nothing
+SIGN_LINE_LOOKS_MIN = 2     # the trained model has looked at the line at least this often
+SIGN_LINE_FRAMES = 4        # the line must be usable in this many model frames in a row before it is taken
+SIGN_LINE_FAR_M = 20.0      # ... and its stop point at most this far ahead
+SIGN_LINE_NEAR_M = 5.0      # ... and within this of the plan's: a line farther from it is some other line
+SIGN_LINE_FWD_M = 2.0       # the law's point is never more than this beyond the plan's target of the same frame ...
+SIGN_LINE_FWD_RATE = 1.0    # ... and goes away from the car no faster than this (m/s); toward it at once, but never into a stop that needs ...
+SIGN_LINE_NEED = 1.7        # ... more than this (m/s^2), the time the braking takes to build included
+SIGN_LINE_REST_M = 0.4      # the car comes to rest this much before the law's target (12 of 14 logged holds: 0.41 to 0.52 m): added, so that
+                            # the setting is where the bumper really ends up
+SIGN_LINE_GAP_M = 0.3       # what stopLineSP.wouldStopIn already leaves before the line (line_track.GAP_M, pinned by a test)
+SIGN_LINE_FT_MIN = 0        # the setting ToyotaStopSignStopLineFt: how far before the middle of the line the front bumper stops
+SIGN_LINE_FT_MAX = 6
+SIGN_LINE_FT_DEFAULT = 1    # the owner's own stops: about 1 ft before it
+
+# --- one stop per sign (HL-FIX(sign-rearm)). In simulation a brake tap while pulling away wiped the memory of the stop, and
+# the same sign, still reported, was taken again. Logged: the report ends 2-10 m past the stop, at most 16.3 ---
+SIGN_SAME_START_M = 1.0     # the same sign: a report that was up before the car had moved this far from where the stop ended (seen on
+                            # the road: the next sign's report began 3 m after a railway stop, that sign 25 m on) ...
+SIGN_SAME_END_M = 17.0      # ... until this much travel, just past the longest report logged; a second sign nearer than about 25 m under one
+                            # unbroken report is the driver's
+
 # --- go after the accelerator at a stop sign (StopSign.go). Measured 2026-12: at 3 sign stops the hold was released by
 # the accelerator, but stopped at the sign the model keeps its stop flag up, so the brake came back 0.15-0.25 s after
 # the foot lifted (2-6 taps each). Once rolling the model itself asked to go (+0.4 m/s^2 by 0.7 m/s).

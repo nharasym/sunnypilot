@@ -81,7 +81,8 @@ class TestParamsKeys(unittest.TestCase):
              isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
             read.add(node.args[0].value)
     # HL-FEAT(stop-sign): stop_sign.py lives in this package and reads its own two switches (test_stop_sign.py pins them)
-    assert read == set(KEYS) | {"ToyotaStopSignStop", "ToyotaStopSignStopQueue", "ToyotaStopSignStopTurn"}, read
+    assert read == set(KEYS) | {"ToyotaStopSignStop", "ToyotaStopSignStopQueue", "ToyotaStopSignStopTurn",
+                                "ToyotaStopSignStopLine", "ToyotaStopSignStopLineFt"}, read   # HL-FEAT(sign-line): the last two
     for key in read:
       assert '{"' + key + '",' in self.text, key
 
@@ -159,9 +160,10 @@ class TestCompiledSettings(unittest.TestCase):
   def test_take_more_stops_sits_between_the_offset_and_brake_hold(self):
     keys = list(self.items)
     i = keys.index("StopAssistLightsMoreStops")
-    # HL-FEAT(stop-sign): its three rows follow, then HL-FEAT(stop-line)'s log-only row, then Brake to Hold
-    assert keys[i - 1:i + 6] == ["StopAssistLightsOffsetFt", "StopAssistLightsMoreStops", "ToyotaStopSignStop", "ToyotaStopSignStopQueue",
-                                 "ToyotaStopSignStopTurn", "StopLineLog", "ToyotaStandstillBrakeHold"], keys[i - 1:i + 6]
+    # HL-FEAT(stop-sign): its three rows follow, then HL-FEAT(sign-line)'s two, HL-FEAT(stop-line)'s log-only row, then Brake to Hold
+    assert keys[i - 1:i + 8] == ["StopAssistLightsOffsetFt", "StopAssistLightsMoreStops", "ToyotaStopSignStop", "ToyotaStopSignStopQueue",
+                                 "ToyotaStopSignStopTurn", "ToyotaStopSignStopLine", "ToyotaStopSignStopLineFt", "StopLineLog",
+                                 "ToyotaStandstillBrakeHold"], keys[i - 1:i + 8]
 
   def test_take_more_stops_toggle(self):
     item = self.items["StopAssistLightsMoreStops"]

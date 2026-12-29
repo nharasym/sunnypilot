@@ -73,7 +73,8 @@ def road_weather(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def stop_line(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(stop-line): only while driving, only with the switch on (switched off mid-drive: stopped at once)
-  return started and params.get_bool("StopLineLog")
+  # HL-FEAT(sign-line): or with the switch that makes the stop sign feature use the line
+  return started and (params.get_bool("StopLineLog") or (params.get_bool("ToyotaStopSignStop") and params.get_bool("ToyotaStopSignStopLine")))
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started

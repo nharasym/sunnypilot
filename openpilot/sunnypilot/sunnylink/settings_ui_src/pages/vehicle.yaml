@@ -237,14 +237,40 @@ sections:
     - type: param
       key: ToyotaStopSignStop
       equals: true
+  - key: ToyotaStopSignStopLine
+    # HL-FEAT(sign-line): read every 3 s by the planner like the rows above; the switch also starts the finder's program
+    widget: toggle
+    title: 'Stop Sign: Stop At The Painted Line'
+    description: When the car is already stopping for a stop sign and the device sees the painted stop line, the car stops
+      just before the line instead of at openpilot's own guess, which has been up to 13 ft off. The line only changes where
+      the car stops, never whether it stops. With no clear line, a worn one, or one that doesn't fit, it stops as it does
+      today. It moves the stop nearer only as far as gentle braking allows, and never aims more than 7 ft past openpilot's
+      own point. At a crosswalk it may stop at the crosswalk's line. Your pedals always override. Default off.
+    enablement:
+    - type: param
+      key: ToyotaStopSignStop
+      equals: true
+  - key: ToyotaStopSignStopLineFt
+    widget: option
+    title: 'Stop Sign: Distance Before The Line'
+    description: How far before the painted line the front bumper stops. Go up if the car stops on or over the line, down if
+      it stops too short. A change applies from the next stop. Default 1 ft.
+    min: 0
+    max: 6
+    step: 1
+    unit: ft
+    enablement:
+    - type: param
+      key: ToyotaStopSignStopLine
+      equals: true
   - key: StopLineLog
-    # HL-FEAT(stop-line): starts and stops the finder program (process_config), also while driving; nothing reads its output
+    # HL-FEAT(stop-line): starts and stops the finder program (process_config), also while driving; its output is for the log
     widget: toggle
     title: Stop Line Finder (Log Only)
     description: While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the painted
-      stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it and
-      nothing shows on screen. It is there to measure how well the line can be found before anything uses it. A change
-      applies within a few seconds, also while driving. Default off.
+      stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it
+      unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. It is there to measure how well the
+      line can be found. A change applies within a few seconds, also while driving. Default off.
     enablement:
     - type: capability
       field: toyota_tss2

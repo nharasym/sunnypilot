@@ -221,7 +221,7 @@ class StopAssist:
     self._out = out
     if self._state in (State.APPROACH, State.FINAL):
       self._add_event()
-    self._remaining = self._tracker.target - f.s if self._tracker.target is not None else 0.0
+    self._remaining = self._law_target() - f.s if self._tracker.target is not None else 0.0
     self._hold_s = (f.t - self._hold_t0) / 1e9 if self._state == State.HOLD else 0.0
     return out
 
@@ -545,10 +545,14 @@ class StopAssist:
       return Reason.STOP_LOST
     return None
 
+  def _law_target(self) -> float:
+    """Where the law brakes to: the tracker's target. Every other rule reads the tracker itself."""
+    return self._tracker.target
+
   def _law(self, f: _Frame, clamp: bool, deepen: bool = True) -> list:
     """Brake steadily to the target: a_law = -min(required_decel, A_CAP), slewed JERK_IN in / JERK_OUT out.
     deepen False: the command may ease toward a_law but never brakes harder (a green is pending)."""
-    need = required_decel(f.v, self._tracker.target - f.s)
+    need = required_decel(f.v, self._law_target() - f.s)
     a_law = -min(need, C.A_CAP)
     dt = self._dt(f)
     a = self._a_cmd

@@ -24,8 +24,13 @@ ROLL_V = 1.8
 
 class Params:
   def __init__(self, on=True, queue=False, turn=False):
-    self.d = {"ToyotaStopSignStop": on, "ToyotaStopSignStopQueue": queue, "ToyotaStopSignStopTurn": turn}
+    self.d = {"ToyotaStopSignStop": on, "ToyotaStopSignStopQueue": queue, "ToyotaStopSignStopTurn": turn,
+              "ToyotaStopSignStopLine": False, "ToyotaStopSignStopLineFt": 1}   # HL-FEAT(sign-line)
     self.reads = 0
+
+  def get(self, key, block=False, return_default=False):
+    self.reads += 1
+    return self.d[key]
 
   def get_bool(self, key, block=False):
     self.reads += 1
