@@ -537,6 +537,24 @@ class TestReadingTheInputs(unittest.TestCase):
     np.testing.assert_allclose((inp.roll, inp.pitch, inp.yaw, inp.height), (0.001, 0.058, -0.019, 1.37), rtol=1e-6)
     self.assertEqual(inp.camera, S.COMMA_FOUR)
 
+  def test_what_the_sign_watch_gets(self):      # HL-FEAT(sign-watch)
+    sm = driving()
+    inp = read(sm)                             # no radar message and no turn message at all
+    self.assertEqual((inp.car, inp.signal, inp.plan.v, inp.plan.x, inp.plan.first), (None, False, 0.5, 30.0, False))
+    radar = messaging.new_message("radarState").radarState
+    radar.leadOne.present, radar.leadOne.dRel, radar.leadOne.vLead = True, 12.0, 3.0
+    sm.put("radarState", radar)
+    sm["carState"].leftBlinker = True
+    inp = read(sm)
+    self.assertEqual((inp.car, inp.signal), ((12.0, 3.0), True))
+    sm["carState"].leftBlinker = False
+    turn = custom.ModelDataV2SP.new_message(laneTurnDirection="turnLeft")
+    sm.put("modelDataV2SP", turn)
+    self.assertTrue(read(sm).signal)
+    sm.put("radarState", radar, age=0.6)
+    sm.put("modelDataV2SP", turn, age=0.6)
+    self.assertEqual((read(sm).car, read(sm).signal), (None, False))
+
   def test_an_old_sign_report_is_no_sign_and_an_old_plan_no_stop_and_an_old_speed_is_standing(self):
     inp = read(driving(carStateSP=0.51, modelV2=0.51, carState=0.51))
     self.assertEqual((inp.sign, inp.plan_stop, inp.v_ego, inp.a_ego), (False, False, 0.0, 0.0))

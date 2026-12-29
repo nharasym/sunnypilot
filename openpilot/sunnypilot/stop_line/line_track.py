@@ -1,7 +1,8 @@
 """HL-FEAT(line-model): follows the finder's bands along the road, asks the model about each, and works out where the car would stop.
 
-LOGGED ONLY. Nothing here reaches the planner: the result goes into the finder's message so that a drive can be compared with where the car
-really stopped. It answers one question, where, and never whether: whether to stop stays with the car's camera and openpilot's plan.
+It writes into the finder's message. The stop sign feature, with its own switch on, brakes to the line's stop point (HL-FEAT(sign-line),
+stop_assist/stop_sign.py); the rest is for the log. It answers one question, where, and never whether: whether to stop stays with the
+car's camera and openpilot's plan.
 
 - A band is tied to a road position (the car's speed is summed up between frames; the picture is PICTURE_AGE_S old when it is
   read, which is taken out). HELD = read in HOLD_N of the last HOLD_OF frames. Two held bands within ONE_LINE_M are one line that
@@ -16,6 +17,12 @@ really stopped. It answers one question, where, and never whether: whether to st
 - Once the front has gone over the line, nothing is the line for DONE_M: what follows is the junction (the far line of the
   crosswalk, the lane lines and the kerb of the cross street). The distances then go on for the line that was passed, so a stop
   too far forward can be read as well.
+
+HL-FEAT(faint-line), LOGGED ONLY: a worn line reads below the finder's SCORE_LOCK and the model above never sees it (2026-12-28: 2 of 28
+signs with paint, both read steadily at 2.0 to 3.0 all the way in). A second tracker follows every band the finder reports. A look
+of the model costs time, and the program then waits longer before the next frame, so it asks only where the first tracker has
+nothing: no band followed, none in this frame at its lock, and at most FAINT_LOOK_MAX_M ahead, where a line that reads well has been
+found long since. Its answer has fields of its own (faint...), and an error in it switches off only itself.
 """
 from collections import deque
 from itertools import pairwise
@@ -27,6 +34,8 @@ from openpilot.sunnypilot.stop_line import finder, line_model
 NONE, UNSURE, LINE, DONE, OFF = 0, 1, 2, 3, 4      # the message's LineState
 
 HOLD_N, HOLD_OF = 6, 10
+FAINT_HOLD_N = 7                   # HL-FEAT(faint-line): a faint band has to be there a little more often
+FAINT_LOOK_MAX_M = 14.0
 SAME_M, SAME_REL = 0.5, 0.04       # a reading this near a band's road position belongs to it (the larger of the two; REL: of the distance)
 LOOK_EVERY_M = 1.5
 LOOK_MAX_M = 28.0                  # farther out a band is a few picture rows high; the training had none beyond
@@ -45,8 +54,9 @@ DT_MAX = 0.5                       # s: after a longer pause the road positions 
 
 
 class Track:
-  def __init__(self, at: float):
+  def __init__(self, at: float, hold_n: int = HOLD_N):
     self.at = at                   # road position, m
+    self.hold_n = hold_n
     self.reads: deque = deque(maxlen=7)
     self.slants: deque = deque(maxlen=9)
     self.seen: deque = deque(maxlen=HOLD_OF)
@@ -62,7 +72,7 @@ class Track:
     self.slants.append(slant)
     self.seen.append(True)
     self.at = float(np.median(self.reads))
-    self.held = self.held or sum(self.seen) >= HOLD_N
+    self.held = self.held or sum(self.seen) >= self.hold_n
 
   @property
   def score(self) -> float:
@@ -74,9 +84,10 @@ class Track:
 
 
 class LineTracker:
-  """the bookkeeping alone: no pictures, no messages."""
+  """the bookkeeping alone: no pictures, no messages. lock: the finder's score from which a band is followed."""
 
-  def __init__(self):
+  def __init__(self, lock: float = finder.SCORE_LOCK, hold_n: int = HOLD_N):
+    self.lock, self.hold_n = lock, hold_n
     self.reset()
 
   def reset(self) -> None:
@@ -104,18 +115,18 @@ class LineTracker:
     self._choose()
 
   def read(self, bands) -> list[Track | None]:
-    """one frame's bands, (distance, score, slant) nearest first -> the track of each, None for one below the finder's SCORE_LOCK"""
+    """one frame's bands, (distance, score, slant) nearest first -> the track of each, None for one below the lock"""
     out: list[Track | None] = []
     taken: set = set()
     for distance, score, slant in bands:
-      if score < finder.SCORE_LOCK:
+      if score < self.lock:
         out.append(None)
         continue
       at = self.s + distance - self._v * PICTURE_AGE_S
       free = [t for t in self.tracks if id(t) not in taken]
       track = min(free, key=lambda t: abs(t.at - at), default=None)
       if track is None or abs(track.at - at) > max(SAME_M, SAME_REL * distance):
-        track = Track(at)
+        track = Track(at, self.hold_n)
         self.tracks.append(track)
       taken.add(id(track))
       track.read(at, slant, self.s)
@@ -141,10 +152,10 @@ class LineTracker:
       return self._one_line_once(out)
     return out
 
-  def to_look(self, tracks) -> int | None:
+  def to_look(self, tracks, far: float = LOOK_MAX_M) -> int | None:
     """which of this frame's bands the model should look at: the nearest one that is due"""
     for i, t in enumerate(tracks):
-      if t is not None and t.held and t.looked_at - (t.at - self.s) >= LOOK_EVERY_M and t.at - self.s <= LOOK_MAX_M:
+      if t is not None and t.held and t.looked_at - (t.at - self.s) >= LOOK_EVERY_M and t.at - self.s <= far:
         return i
     return None
 
@@ -187,6 +198,7 @@ class LineWatch:
 
   def __init__(self, model=None, load=line_model.LineModel, report=None):
     self._tracker = LineTracker()
+    self._faint: LineTracker | None = LineTracker(finder.SCORE_MIN, FAINT_HOLD_N)   # HL-FEAT(faint-line); None: failed, off
     self._report = report
     self.version = 0
     self._model = None
@@ -209,26 +221,52 @@ class LineWatch:
       self._tracker.advance(now, v_ego if v_ego == v_ego else 0.0, looking)
     except Exception as e:
       self._fail(e)
+      return
+    if self._faint is not None:
+      try:
+        self._faint.advance(now, v_ego if v_ego == v_ego else 0.0, looking)
+      except Exception as e:
+        self._fail_faint(e)
+
+  def _fail_faint(self, e: Exception) -> None:
+    self._faint = None
+    if self._report is not None:
+      self._report(f"stop_line: faint lines off {type(e).__name__}")
 
   def read(self, found, y_plane, cam, roll: float, pitch: float, yaw: float, height: float) -> dict[int, float]:
     """one frame's bands (finder.find's rows) -> the model's score of the one it looked at, by row"""
     if self.off:
       return {}
     try:
-      tracks = self._tracker.read([(float(b[0]), float(b[2]), float(b[4])) for b in found])
+      bands = [(float(b[0]), float(b[2]), float(b[4])) for b in found]
+      tracks = self._tracker.read(bands)
       i = self._tracker.to_look(tracks)
-      if i is None:
-        return {}
-      score = self._model.score(y_plane, cam, finder.homography(cam, roll, pitch, yaw, height), float(found[i][0]))
-      if not np.isfinite(score):
-        raise ValueError("score")
-      self._tracker.looked(tracks[i], score)
-      return {i: score}
+      if i is not None:
+        score = self._look(found[i], y_plane, cam, roll, pitch, yaw, height)
+        self._tracker.looked(tracks[i], score)
     except Exception as e:
       self._fail(e)
       return {}
+    if self._faint is not None:                  # HL-FEAT(faint-line)
+      try:
+        faint = self._faint.read(bands)
+        if not self._tracker.tracks and self._tracker.result()["lineState"] == NONE:
+          k = self._faint.to_look(faint, FAINT_LOOK_MAX_M)
+          if k is not None:
+            self._faint.looked(faint[k], self._look(found[k], y_plane, cam, roll, pitch, yaw, height))
+      except Exception as e:
+        self._fail_faint(e)
+    return {i: score} if i is not None else {}
+
+  def _look(self, band, y_plane, cam, roll: float, pitch: float, yaw: float, height: float) -> float:
+    score = self._model.score(y_plane, cam, finder.homography(cam, roll, pitch, yaw, height), float(band[0]))
+    if not np.isfinite(score):
+      raise ValueError("score")
+    return score
 
   def fields(self) -> dict:
     if self.off:
-      return dict(NOTHING, lineState=OFF, modelVersion=0)
-    return dict(self._tracker.result(), modelVersion=self.version)
+      return dict(NOTHING, lineState=OFF, modelVersion=0, faintState=OFF, faintDistance=0.0, faintScore=0.0, faintLooks=0)
+    faint = self._faint.result() if self._faint is not None else dict(NOTHING, lineState=OFF)
+    return dict(self._tracker.result(), modelVersion=self.version, faintState=faint["lineState"], faintDistance=faint["lineDistance"],
+                faintScore=faint["lineScore"], faintLooks=faint["lineLooks"])

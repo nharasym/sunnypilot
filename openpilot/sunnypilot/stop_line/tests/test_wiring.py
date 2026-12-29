@@ -11,6 +11,7 @@ from openpilot.sunnypilot.stop_line import stop_lined as D
 
 OP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 PKG = os.path.join(OP, "sunnypilot", "stop_line")
+STOP_SIGN = os.path.join("sunnypilot", "selfdrive", "controls", "lib", "stop_assist", "")
 PARAMS_KEYS = os.path.join(OP, "common", "params_keys.h")
 PROCESS_CONFIG = os.path.join(OP, "system", "manager", "process_config.py")
 SELFDRIVED = os.path.join(OP, "selfdrive", "selfdrived", "selfdrived.py")
@@ -57,11 +58,18 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
   def test_a_finder_that_is_not_running_is_no_reason_to_refuse_to_drive(self):
     self.assertEqual(read(SELFDRIVED).count("self.ignored_processes.add('stop_lined')"), 1)
 
-  def test_nothing_reads_its_message(self):
-    # the program itself (it sends it) and the service table: no planner, no selfdrived, no screen
-    self.assertEqual(python_files_mentioning("stopLineSP"), ["cereal/services.py", "sunnypilot/stop_line/stop_lined.py"])
+  def test_one_feature_reads_its_message_and_only_the_line(self):
+    # the program itself (it sends it), the service table, and HL-FEAT(sign-line): plannerd subscribes, stop_sign.py reads. No
+    # selfdrived, no screen
+    self.assertEqual(python_files_mentioning("stopLineSP"), ["cereal/services.py", "selfdrive/controls/plannerd.py", STOP_SIGN + "constants.py",
+                                                             STOP_SIGN + "stop_sign.py", "sunnypilot/stop_line/stop_lined.py"])
     self.assertEqual(python_files_mentioning("stop_line.stop_lined"), ["system/manager/process_config.py"])
-    self.assertNotIn("stopLine", read(PLANNERD))
+    src = read(os.path.join(OP, STOP_SIGN, "stop_sign.py"))
+    self.assertEqual(src.count("sm['stopLineSP']"), 1)
+    self.assertEqual(sorted(set(re.findall(r"\bsl\.(\w+)", src))), ["lineLooks", "lineState", "wouldStopIn"])
+    for word in ("faint", "miss", "bands"):                       # logged only: HL-FEAT(faint-line), HL-FEAT(sign-watch)
+      self.assertEqual([p for p in python_files_mentioning(word + "State") + python_files_mentioning(word + "Kind")
+                        if not p.startswith("sunnypilot/stop_line/")], [], word)
     self.assertNotIn("stopLine", read(SELFDRIVED))
     self.assertEqual(read(SELFDRIVED).count("stop_line"), 1)        # the ignore line's name only
 
@@ -69,10 +77,12 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/line_track.py", "sunnypilot/stop_line/stop_lined.py"])
     self.assertEqual(python_files_mentioning("stop_line.finder"), ["sunnypilot/stop_line/line_model.py"])
 
-  def test_the_line_model_and_its_tracker_are_used_by_the_program_alone(self):   # HL-FEAT(line-model): logged only
-    for name in ("line_model", "line_track", "LineWatch", "LineTracker", "wouldStopIn", "lineState"):
+  def test_the_line_model_and_its_tracker_are_used_by_the_program_alone(self):   # HL-FEAT(line-model)
+    for name in ("import line_model", "import line_track", "stop_line.line_", "LineWatch", "LineTracker", "SignWatch", "import sign_watch",
+                 "stop_line.sign_watch", "stop_line import"):
       for path in python_files_mentioning(name):
         self.assertTrue(path.startswith("sunnypilot/stop_line/"), (name, path))
+    self.assertEqual(top_imports(os.path.join(PKG, "sign_watch.py")), ["dataclasses"])
     # numpy and nothing else: no messaging, no Params, no graphics chip
     self.assertEqual(top_imports(os.path.join(PKG, "line_model.py")), ["numpy", "openpilot.sunnypilot.stop_line.finder", "os"])
     self.assertEqual(top_imports(os.path.join(PKG, "line_track.py")), ["collections", "itertools", "numpy", "openpilot.sunnypilot.stop_line"])
@@ -114,7 +124,7 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertIn("make_step(sm, pm, shadow, camera_lookup(), sign_planned_stop)", body)
     self.assertIn('messaging.SubMaster(list(SUBSCRIPTIONS), poll="cameraOdometry")', body)
     self.assertEqual(D.SUBSCRIPTIONS, ("cameraOdometry", "extrinsicsCalibration", "carState", "carStateSP", "modelV2",
-                                       "narrowRoadCameraState", "deviceState"))
+                                       "narrowRoadCameraState", "deviceState", "radarState", "modelDataV2SP"))
 
 
 class TestTheSwitch(unittest.TestCase):
@@ -125,7 +135,15 @@ class TestTheSwitch(unittest.TestCase):
 
   def test_the_program_runs_only_while_driving_with_the_switch_on(self):
     cond = function_source(PROCESS_CONFIG, "stop_line")
-    self.assertIn('  return started and params.get_bool("StopLineLog")', cond)
+    self.assertIn('  return started and (params.get_bool("StopLineLog") or (params.get_bool("ToyotaStopSignStop") and '
+                  'params.get_bool("ToyotaStopSignStopLine")))', cond)                                     # HL-FEAT(sign-line)
+    space = {}
+    exec("def stop_line(started, params, CP):\n" + "\n".join(cond.split("\n")[1:]), space)
+    for log_on, sign, at_line in ((a, b, c) for a in (0, 1) for b in (0, 1) for c in (0, 1)):
+      params = {"StopLineLog": log_on, "ToyotaStopSignStop": sign, "ToyotaStopSignStopLine": at_line}
+      p = type("P", (), {"get_bool": staticmethod(lambda k, d=params: bool(d[k]))})
+      self.assertEqual(bool(space["stop_line"](True, p, None)), bool(log_on or (sign and at_line)), params)
+      self.assertFalse(space["stop_line"](False, p, None))
     line = '  PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)\n'
     self.assertEqual(read(PROCESS_CONFIG).count(line), 1)
     self.assertEqual(read(PROCESS_CONFIG).count("stop_lined"), 2)
@@ -190,7 +208,9 @@ class TestTheMessage(unittest.TestCase):
     self.assertEqual(top, [("version", "0"), ("state", "1"), ("trigger", "2"), ("frameId", "3"), ("timestampEof", "4"), ("frameLag", "5"),
                            ("pitch", "6"), ("pitchSource", "7"), ("height", "8"), ("bands", "9"), ("execTimeMs", "10"),
                            ("skipped", "11"), ("faults", "12"), ("modelVersion", "13"), ("lineState", "14"), ("lineDistance", "15"),
-                           ("lineSlant", "16"), ("lineScore", "17"), ("lineLooks", "18"), ("wouldStopIn", "19")])
+                           ("lineSlant", "16"), ("lineScore", "17"), ("lineLooks", "18"), ("wouldStopIn", "19"),
+                           ("faintState", "20"), ("faintDistance", "21"), ("faintScore", "22"), ("faintLooks", "23"),   # HL-FEAT(faint-line)
+                           ("missKind", "24"), ("missEnd", "25"), ("missCount", "26"), ("missNeed", "27"), ("missStopIn", "28")])  # HL-FEAT(sign-watch)
     band = re.findall(r"^    (\w+) @(\d+) :", struct.split("struct Band {", 1)[1].split("}", 1)[0], re.M)
     self.assertEqual(band, [("distance", "0"), ("contrast", "1"), ("score", "2"), ("step", "3"), ("slant", "4"), ("looked", "5"), ("modelScore", "6")])
     for word in ("lat", "lon", "Data", "Text", "road"):
@@ -203,6 +223,7 @@ class TestTheTouchedFilesAreMarked(unittest.TestCase):
       self.assertIn(MARKER, read(path), path)
     for name in ("line_model.py", "line_track.py"):
       self.assertTrue(read(os.path.join(PKG, name)).startswith('"""HL-FEAT(line-model)'), name)
+    self.assertTrue(read(os.path.join(PKG, "sign_watch.py")).startswith('"""HL-FEAT(sign-watch)'))
     for name in ("finder.py", "stop_lined.py"):
       self.assertTrue(read(os.path.join(PKG, name)).startswith('"""' + MARKER), name)
 

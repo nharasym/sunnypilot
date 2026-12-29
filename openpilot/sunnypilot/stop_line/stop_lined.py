@@ -1,9 +1,10 @@
-"""HL-FEAT(stop-line): the stop line finder as a logged-only program.
+"""HL-FEAT(stop-line): the stop line finder as a program of its own.
 
-What it is for: measuring, on the car's own full-resolution camera, how well the painted stop line can be found, before
-anything acts on it. It writes stopLineSP into the drive log and controls nothing: nothing in the fork reads that message.
+What it is for: measuring, on the car's own full-resolution camera, how well the painted stop line can be found. It writes
+stopLineSP and controls nothing itself. One reader: the stop sign feature, with its own switch ToyotaStopSignStopLine on, ends a
+stop it has already started at the line (HL-FEAT(sign-line), stop_assist/stop_sign.py). The rest of the message is for the log.
 
-When it runs: the manager starts it only while driving with the StopLineLog switch on. It then looks at a camera frame only
+When it runs: the manager starts it only while driving with the StopLineLog switch or that one on. It then looks at a camera frame only
 while there is a reason to: the car's own camera reports a stop sign (carStateSP.stopSignCam), or openpilot's plan shows a
 stop (the same test the stop-sign feature uses), and for HOLD_S after. Otherwise it sends one small message a second, and
 one at once whenever its state changes.
@@ -20,9 +21,9 @@ One pass: the driving model's motion estimate for a frame arrives (cameraOdometr
 number is read; a frame that arrived one early is kept for its own estimate (FramePicker), and no pass ever waits for a
 frame. So the picture and the estimate belong to the same frame (frameLag 0). Its pitch is the calibration plus this
 frame's nose dive (finder.DivePitch) and finder.find() reports the bright bands across the car's path. How a band
-reads over an approach is worked out next to it, logged only as well (HL-FEAT(line-model)): line_track.py follows the bands along
+reads over an approach is worked out next to it (HL-FEAT(line-model)): line_track.py follows the bands along
 the road, a small trained model (line_model.py) says which are stop lines, and the message says where the car would stop for the
-nearest one.
+nearest one. sign_watch.py works out, for the log, where a stop for a sign the camera did not report would have been (HL-FEAT(sign-watch)).
 """
 import time
 from dataclasses import dataclass
@@ -65,6 +66,9 @@ class Inputs:
   sign: bool = False                          # the car's camera reports a stop sign
   plan_stop: bool = False                     # openpilot's plan shows a stop
   camera: object = None                       # finder.Camera, or None when the camera type is not known
+  plan: object = None                         # HL-FEAT(sign-watch): sign_watch.Plan, the plan's slowest point
+  signal: bool = False                        # ... a turn signal, or the model was given a turn
+  car: object = None                          # ... (distance, speed) of the car ahead, None without one
 
 
 @dataclass
@@ -79,9 +83,10 @@ class Frame:
 class StopLineShadow:
   """the decisions of one pass, without any messaging: step() returns the fields of a message to send, or None."""
 
-  def __init__(self, get_frame, clock=time.perf_counter, lines=None):
-    from openpilot.sunnypilot.stop_line import finder, line_track
+  def __init__(self, get_frame, clock=time.perf_counter, lines=None, watch=None):
+    from openpilot.sunnypilot.stop_line import finder, line_track, sign_watch
     self._finder = finder
+    self._watch = watch if watch is not None else sign_watch.SafeWatch()
     self._lines = lines if lines is not None else line_track.LineWatch()
     self._get_frame = get_frame               # (frame number wanted) -> Frame, None (no frame to read) or NO_STREAM
     self._clock = clock
@@ -121,6 +126,7 @@ class StopLineShadow:
   def _message(self, state: int, trigger: int, **fields) -> dict:
     out = {"version": self._finder.VERSION, "state": state, "trigger": trigger, "faults": min(self.faults, 2 ** 32 - 1)}
     out.update(self._lines.fields())           # HL-FEAT(line-model): also while standing, where the car is then is the point of it
+    out.update(self._watch.fields())           # HL-FEAT(sign-watch)
     out.update(fields)
     return out
 
@@ -143,6 +149,9 @@ class StopLineShadow:
     trigger = self._reason(inp)
     state = self._state(inp, trigger)
     self._lines.advance(inp.now, inp.v_ego, state != IDLE)     # on every pass: at a red light the reason to look ends once the car stands
+    line = self._lines.fields()                # HL-FEAT(sign-watch): 2 = line_track.LINE
+    self._watch.step(inp.now, inp.v_ego, inp.sign, inp.signal, inp.plan, inp.car,
+                     line["wouldStopIn"] if line.get("lineState") == 2 else None, line.get("lineLooks", 0))
     if state != LOOKING:
       self._skipped = self._misses = 0         # the counts belong to one run of looking
       if state != NO_FRAME:
@@ -206,6 +215,7 @@ def fill(message, fields: dict) -> None:
 def read_inputs(sm, now: float, camera_for, planned_stop) -> Inputs:
   """one pass's inputs from the subscriptions. Every block stands alone: one that fails leaves its fields at "nothing"
   (no calibration, no sign, no planned stop, standing), which can only make the program look less."""
+  from openpilot.sunnypilot.stop_line.sign_watch import plan_of
   inp = Inputs(now=now)
   try:
     t_ref = sm.logMonoTime["cameraOdometry"]
@@ -241,8 +251,22 @@ def read_inputs(sm, now: float, camera_for, planned_stop) -> Inputs:
     if fresh("modelV2"):
       md = sm["modelV2"]
       inp.plan_stop = planned_stop(md.position.x, md.velocity.x) is not None
+      inp.plan = plan_of(md.position.x, md.velocity.x)
   except Exception:
-    inp.plan_stop = False
+    inp.plan_stop, inp.plan = False, None
+  try:                                         # HL-FEAT(sign-watch): the turn signal, and the turn the model was given
+    if fresh("carState"):
+      inp.signal = bool(sm["carState"].leftBlinker or sm["carState"].rightBlinker)
+    if fresh("modelDataV2SP"):
+      turn = sm["modelDataV2SP"].laneTurnDirection
+      inp.signal = inp.signal or int(getattr(turn, "raw", turn)) != 0
+  except Exception:
+    pass
+  try:
+    if fresh("radarState") and sm["radarState"].leadOne.present:
+      inp.car = (float(sm["radarState"].leadOne.dRel), float(sm["radarState"].leadOne.vLead))
+  except Exception:
+    inp.car = None
   try:
     if sm.recv_frame["deviceState"] > 0 and sm.recv_frame["narrowRoadCameraState"] > 0:
       inp.camera = camera_for(str(sm["deviceState"].deviceType), str(sm["narrowRoadCameraState"].sensor))
@@ -343,7 +367,8 @@ def frame_source(server: str = CAMERA_SERVER, clock=time.monotonic):
   return get_frame
 
 
-SUBSCRIPTIONS = ("cameraOdometry", "extrinsicsCalibration", "carState", "carStateSP", "modelV2", "narrowRoadCameraState", "deviceState")
+SUBSCRIPTIONS = ("cameraOdometry", "extrinsicsCalibration", "carState", "carStateSP", "modelV2", "narrowRoadCameraState", "deviceState",
+                 "radarState", "modelDataV2SP")   # HL-FEAT(sign-watch): the last two
 
 
 def make_step(sm, pm, shadow: StopLineShadow, camera_for, planned_stop, clock=time.monotonic):
@@ -383,10 +408,11 @@ def run() -> None:
   from openpilot.common.swaglog import cloudlog
   from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import sign_planned_stop
   from openpilot.sunnypilot.stop_line.line_track import LineWatch
+  from openpilot.sunnypilot.stop_line.sign_watch import SafeWatch
 
   sm = messaging.SubMaster(list(SUBSCRIPTIONS), poll="cameraOdometry")
   pm = messaging.PubMaster([SERVICE])
-  shadow = StopLineShadow(frame_source(), lines=LineWatch(report=cloudlog.error))
+  shadow = StopLineShadow(frame_source(), lines=LineWatch(report=cloudlog.error), watch=SafeWatch(report=cloudlog.error))
   loop(make_step(sm, pm, shadow, camera_lookup(), sign_planned_stop), cloudlog.error, lambda: time.sleep(0.05))
 
 

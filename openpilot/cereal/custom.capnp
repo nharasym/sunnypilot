@@ -385,6 +385,9 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     go @13 :Bool;             # the model's planner entry was raised this frame (go after the accelerator at a sign)
     turnKept @14 :Bool;       # this frame's approach was kept by the turn-mode rule (the plan is the turn's: no dropout)
     turnEnabled @15 :Bool;    # the ToyotaStopSignStopTurn setting
+    lineEnabled @16 :Bool;    # HL-FEAT(sign-line): the ToyotaStopSignStopLine setting
+    lineUsed @17 :Bool;       # this approach's target was given by the painted line
+    lineM @18 :Float32;       # the stop point the painted line gives, m ahead (0 when there is no usable line)
 
     enum State {
       off @0;
@@ -856,7 +859,8 @@ struct CustomReserved17 @0xa30662f84033036c {
 }
 
 # HL-FEAT(stop-line): what the stop line finder saw in one forward-camera frame (openpilot/sunnypilot/stop_line/), with the
-# StopLineLog switch on. Logged only: nothing reads it. One message for every frame it looked at (at most 20 a second) while
+# StopLineLog or the ToyotaStopSignStopLine switch on. One reader: the stop sign feature, with the second switch on, takes the
+# line's stop point (HL-FEAT(sign-line)). One message for every frame it looked at (at most 20 a second) while
 # the car's camera reports a stop sign or openpilot's plan shows a stop, and one a second otherwise. Distances are metres
 # ahead of the comma's camera along a flat road, at that frame's time. No position and no picture are in here.
 struct StopLineSP @0xc86a3d38d13eb3ef {
@@ -884,6 +888,17 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
   lineScore @17 :Float32;     # the mean of the model's looks at it
   lineLooks @18 :UInt8;
   wouldStopIn @19 :Float32;   # m the car would still roll to stop with its first front corner 0.3 m before the middle of the line; negative = past it
+  # HL-FEAT(faint-line): the same question for bands too faint for the line above. LOGGED ONLY, nothing acts on it
+  faintState @20 :LineState;
+  faintDistance @21 :Float32;
+  faintScore @22 :Float32;
+  faintLooks @23 :UInt8;
+  # HL-FEAT(sign-watch): a stop for a sign the car's camera did not report, as it would have been. LOGGED ONLY, nothing acts on it
+  missKind @24 :MissKind;     # the one running now
+  missEnd @25 :MissEnd;       # how it ended, or the last one did
+  missCount @26 :UInt16;      # begun since the program started
+  missNeed @27 :Float32;      # m/s2 it needed when it began
+  missStopIn @28 :Float32;    # m still to roll to its stop point; 0 when none is running
 
   struct Band {
     distance @0 :Float32;     # m ahead of the camera, to the middle of the band
@@ -910,6 +925,22 @@ struct StopLineSP @0xc86a3d38d13eb3ef {
     line @2;
     done @3;                  # the front went over the line less than 25 m ago: nothing is taken for the next one yet
     off @4;                   # the model could not be loaded, or this part failed: off until the next start
+  }
+
+  enum MissKind {
+    none @0;
+    signalOff @1;
+    signalOn @2;              # the crawl was planned first, then the turn signal came on
+  }
+
+  enum MissEnd {
+    none @0;
+    stop @1;                  # it came to the point where it would have stopped
+    red @2;                   # the plan went all the way to a stop: a red light
+    gone @3;                  # the plan no longer slowed: a green light, or nothing there
+    car @4;                   # a car took the place
+    faster @5;
+    off @6;                   # this part failed: off until the next start
   }
 
   enum PitchSource {
