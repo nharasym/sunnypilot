@@ -19,7 +19,7 @@ PARKED, JOINING, NOT_SAVED, NO_ANSWER, NOT_REAR, NOT_SAVING, RECORDING = ("parke
                                                                          "recording")
 STATUS_TEXT = {                 # the settings page's line
   PARKED: "parked", JOINING: "looking for the dash cam", NOT_SAVED: "join the dash cam's Wi-Fi once on the device", NO_ANSWER: "dash cam does not answer",
-  NOT_REAR: "wrong view: set Live Video Source to Rear Camera", NOT_SAVING: "cannot save the video", RECORDING: "recording",
+  NOT_REAR: "wrong view: setting it back to Rear Camera", NOT_SAVING: "cannot save the video", RECORDING: "recording",
 }
 BADGE_WORD = "REAR"
 STOPPED_LINE = "stopped"

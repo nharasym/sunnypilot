@@ -155,6 +155,9 @@ def test_driving_needs_a_moment_out_of_park():
 FILM = [(i % 10 == 0, picture(i, i % 10 == 0, 900)) for i in range(4000)]
 
 
+TURN = "/?custom=1&cmd=3028&par=2"
+
+
 class Rig:
   def __init__(self, tmp_path, **kw):
     self.cam = FakeDashCam(FILM, **kw)
@@ -165,7 +168,14 @@ class Rig:
     self.rear = R.RearCamera(lambda: time.monotonic() < self.until, lambda: "a--b", str(tmp_path), Link(self.nm),
                              lambda name, **k: self.said.append((name, k)), show=self.shown.append,
                              make_view=lambda **k: LiveView(url="rtsp://127.0.0.1/xxx.mov", host="127.0.0.1", port=self.cam.port, **k),
-                             setting=lambda: R.view_setting(f"http://127.0.0.1:{self.cam.web_port}/?custom=1&cmd=3014"), sleep=lambda s: time.sleep(0.01))
+                             setting=lambda: R.view_setting(self.at_the_fake(R.STATUS_URL)),
+                             turn=lambda: R.turn_to_rear(self.at_the_fake(R.REAR_URL)), sleep=lambda s: time.sleep(0.01))
+
+  def at_the_fake(self, url):
+    return url.replace(R.HOST, f"127.0.0.1:{self.cam.web_port}")
+
+  def turned(self):
+    return self.cam.web.count(TURN)
 
   def run(self, seconds):
     self.until = time.monotonic() + seconds
@@ -230,13 +240,13 @@ def test_a_drive_is_recorded_and_park_lets_go(rig):
 @with_rig()
 def test_any_other_view_is_never_recorded(rig):
   for view in ("0", "1", "3", "4", "12", "-1"):
-    r = rig(view=view)
+    r = rig(view=view, obeys=False)
     r.run(0.2)
     assert [x for x in r.states() if x != R.JOINING] == [R.NOT_REAR, R.PARKED] and not r.file.exists() and r.cam.viewers == 0, view
     assert any("wrong view" in x for x in r.shown)
 
 
-@with_rig(NOT_REAR_S=0.1)
+@with_rig(TURN_S=(0.1,))
 def test_no_picture_of_another_view_is_ever_stored(rig):
   """changed and changed back while it runs: no trace of it. (A change shorter than the time between two looks cannot be noticed.)"""
   for away in (0.3, 0.6):
@@ -254,7 +264,73 @@ def test_no_picture_of_another_view_is_ever_stored(rig):
 def test_no_answer_about_the_view_is_not_a_yes(rig):
   r = rig(view="")
   r.run(0.4)
-  assert R.NO_ANSWER in r.states() and not r.file.exists()
+  assert R.NO_ANSWER in r.states() and not r.file.exists() and r.turned() == 0      # and nothing is set blindly
+
+
+def test_the_one_thing_that_is_ever_set():
+  """a neighbour of this command formats the card"""
+  import inspect
+  assert R.REAR_URL == "http://192.168.1.254/?custom=1&cmd=3028&par=2" and R.STATUS_URL == "http://192.168.1.254/?custom=1&cmd=3014"
+  assert inspect.getsource(R).count("cmd=") == 2 and inspect.getsource(R).count("par=") == 1
+
+
+@with_rig(TURN_S=(0.1,), SETTLE_S=0.5)
+def test_a_wrong_view_is_set_back_and_then_recorded(rig):
+  for view in ("0", "1", "3"):
+    r = rig(view=view, fps=100.0, lag=0.35)                # the first pictures afterwards still show the other camera
+    r.run(1.8)
+    assert r.turned() == 1 and [x for x in r.states() if x != R.JOINING] == [R.NOT_REAR, R.RECORDING, R.PARKED], (view, r.states())
+    assert r.file.stat().st_size > 10000 and OTHER_VIEW not in r.file.read_bytes(), view
+    assert [k for n, k in r.said if n == "rear_camera_turn"] == [{"view": view, "answer": "0", "tries": 1}]
+
+
+@with_rig(TURN_S=(0.1,))
+def test_it_is_set_back_every_time_not_only_once(rig):
+  r = rig()
+  t0 = time.monotonic()
+  todo = [(0.5, "0"), (1.1, "3"), (1.7, "1")]
+  ask = r.rear._setting
+
+  def setting():
+    if todo and time.monotonic() - t0 > todo[0][0]:
+      r.cam.view = todo.pop(0)[1]
+    return ask()
+  r.rear._setting = setting
+  r.run(2.6)
+  data = r.file.read_bytes()
+  assert not todo and r.turned() == 3 and r.states().count(R.RECORDING) == 4 and OTHER_VIEW not in data
+
+
+@with_rig(TURN_S=(0.1, 0.2, 0.4))
+def test_a_dash_cam_that_refuses_is_asked_less_and_less_and_shown_as_wrong(rig):
+  r = rig(view="0", obeys=False)
+  r.run(1.6)                                               # at 0, 0.1, 0.3, 0.7, 1.1, 1.5
+  assert 4 <= r.turned() <= 6 and not r.file.exists() and r.cam.viewers == 0
+  assert [x for x in r.states() if x != R.JOINING] == [R.NOT_REAR, R.PARKED]
+  assert {k["answer"] for n, k in r.said if n == "rear_camera_turn"} == {"-256"}
+
+
+@with_rig(TURN_S=(0.1,))
+def test_in_park_the_view_is_left_alone(rig):
+  r = rig(view="0")
+  r.until = 0.0
+  for _ in range(30):
+    r.rear.step()
+  assert r.cam.web == [] and r.cam.view == "0"
+  r.until = time.monotonic() + 5                           # into Park just after the look at the view
+  ask = r.rear._setting
+
+  def setting():
+    r.until = 0.0
+    return ask()
+  r.rear._setting = setting
+  for _ in range(30):
+    r.rear.step()
+  assert r.turned() == 0 and r.cam.view == "0" and "/?custom=1&cmd=3014" in r.cam.web
+
+
+def test_a_dash_cam_that_does_not_answer_the_change_is_no_trouble():
+  assert R.turn_to_rear("http://127.0.0.1:9/?custom=1&cmd=3028&par=2") is None
 
 
 @with_rig(RETRY_S=(0.05,))
@@ -343,7 +419,7 @@ def test_stopping_the_program_leaves_the_network(rig):
   assert not r.nm.on and r.shown[-1] == "off"
 
 
-@with_rig(NOT_REAR_S=0.1, SETTLE_S=0.5)
+@with_rig(TURN_S=(0.1,), SETTLE_S=0.5)
 def test_late_pictures_of_the_other_view_are_not_stored_either(rig):
   """the pictures come about a second after the settings page: the first ones after a "rear" answer are still from before it"""
   r = rig(fps=100.0, lag=0.35)

@@ -1983,7 +1983,7 @@
               "key": "RearCamera",
               "widget": "toggle",
               "title": "Record The Dash Cam's Rear View",
-              "description": "While driving, the device joins the dash cam's own Wi-Fi and saves its live rear view with the drive. Everything else stays on mobile data. The video is sent to your own server together with the low-res video, never anywhere else. Join the dash cam's Wi-Fi once by hand first, on the device's Wi-Fi page. Only the rear camera alone is saved, never the front, the cabin or a split view, so set Live Video Source to Rear Camera in the dash cam's app. The dash cam shows its live view to one viewer at a time, so its app may show no picture meanwhile. In Park the device leaves that Wi-Fi. Nothing in the car acts on it. Default off."
+              "description": "While driving, the device joins the dash cam's own Wi-Fi and saves its live rear view with the drive. Everything else stays on mobile data. The video is sent to your own server together with the low-res video, never anywhere else. Join the dash cam's Wi-Fi once by hand first, on the device's Wi-Fi page. Only the rear camera alone is saved, never the front, the cabin or a split view. Out of Park the device sets the dash cam's Live Video Source to Rear Camera whenever it is anything else, and changes nothing else on it. The dash cam shows its live view to one viewer at a time, so its app may show no picture meanwhile. In Park the device leaves that Wi-Fi and the view alone. Nothing in the car acts on it. Default off."
             },
             {
               "key": "RearCameraStatus",

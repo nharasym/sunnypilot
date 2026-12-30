@@ -33,9 +33,10 @@ def picture(i: int, key: bool, size: int) -> list[bytes]:
 
 
 class FakeDashCam:
-  def __init__(self, pictures, fps=200.0, view="2", mtu=1400, drop=(), cut_after=None, silent_after=None, chatter=True, lag=0.0):
+  def __init__(self, pictures, fps=200.0, view="2", mtu=1400, drop=(), cut_after=None, silent_after=None, chatter=True, lag=0.0, obeys=True):
     self.pictures, self.fps, self.view, self.mtu, self.drop = pictures, fps, view, mtu, set(drop)
     self.cut_after, self.silent_after, self.chatter = cut_after, silent_after, chatter
+    self.obeys = obeys                                 # does it take a new view
     self.lag, self.shown = lag, []                     # the pictures show what the settings said this long ago
     self.asked, self.web, self.viewers, self.stop = [], [], 0, threading.Event()
     self.sock = socket.create_server(("127.0.0.1", 0))
@@ -49,6 +50,15 @@ class FakeDashCam:
 
       def do_GET(self):
         fake.web.append(self.path)
+        if self.path != "/?custom=1&cmd=3014":
+          assert self.path == "/?custom=1&cmd=3028&par=2", self.path     # the one thing that may be changed
+          if fake.obeys:
+            fake.view = "2"
+          body = f"<Function>\n<Cmd>3028</Cmd>\n<Status>{0 if fake.obeys else -256}</Status>\n</Function>".encode()
+          self.send_response(200)
+          self.end_headers()
+          self.wfile.write(body)
+          return
         body = f"<Function>\n<Cmd>2016</Cmd>\n<Status>1</Status>\n<Cmd>3028</Cmd>\n<Status>{fake.view}</Status>\n</Function>".encode()
         self.send_response(200)
         self.end_headers()

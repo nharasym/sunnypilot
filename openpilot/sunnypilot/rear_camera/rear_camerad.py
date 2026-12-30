@@ -6,10 +6,11 @@ See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(rear-camera): records the dash cam's rear view with the drive (process_config: only while driving, only with the switch RearCamera).
 
-Joins the dash cam's Wi-Fi once the car is out of Park (link.py), checks that its live view is set to the REAR camera, reads it
+Joins the dash cam's Wi-Fi once the car is out of Park (link.py), sees to it that its live view is set to the REAR camera, reads it
 (live_view.py) and writes it into the drive's folders (recorder.py), from where the archive sends it with the low-res video. In Park
 it lets go of all of it at once. It controls nothing, nothing waits for it, and selfdrived does not mind when it is not there.
-The dash cam is only ever read: status page and live view, never a setting, a file or a command that changes something.
+The dash cam is only read, with ONE exception (the owner's rule): out of Park its live view belongs to the rear camera, and is set back
+whenever it is not. That is REAR_URL, a fixed text: other commands on the same page format its card. In Park nothing is ever set.
 """
 import http.client
 import os
@@ -29,6 +30,9 @@ CORES = (0, 1, 2, 3)            # the small cores; 4 to 7 belong to controls, th
 STATUS_URL = f"http://{HOST}/?custom=1&cmd=3014"    # all settings, read only
 VIEW_CMD, REAR = "3028", "2"    # which camera the live view shows. 2 = the rear camera alone; the front, the cabin and every split or
                                 # overlaid view have other numbers. Only this one is ever kept
+REAR_URL = f"http://{HOST}/?custom=1&cmd={VIEW_CMD}&par={REAR}"      # the only thing ever changed. One setting by itself: the settings mode
+                                # of the dash cam's app, which stops its recording, is not needed for it and never entered
+TURN_S = (1.0, 2.0, 5.0, 10.0, 30.0)     # after setting it back: until the next look, longer while it does not take it
 VIEW_AGAIN_S = 1.0              # only what lies between two such answers in a row is kept
 SETTLE_S = 2.0                  # after a first "rear": the pictures are about a second old, so the next ones may be from before it
 VIEW_SILENT_S = 10.0            # without an answer for this long the view is given up; nothing from that time is kept
@@ -36,7 +40,7 @@ GOOD_S = 10.0                   # of saving without trouble before a fault count
 OUT_OF_PARK_S = 3.0
 CAR_FRESH_S = 2.0
 RETRY_S = (1.0, 2.0, 5.0, 10.0)
-NOT_REAR_S = 10.0
+DISK_S = 10.0
 REPORT_S = 60.0
 UNSAVED_S = 6.0                 # pictures come, but none of them gets into a file: no folder, or the view is not vouched for
 
@@ -51,6 +55,17 @@ def be_polite() -> None:
 
 def view_setting(url: str = STATUS_URL) -> str | None:
   """which camera the live view shows, or None when the dash cam does not say"""
+  try:
+    with urllib.request.urlopen(url, timeout=1.5) as r:
+      text = r.read(65536).decode("utf-8", "replace")
+  except (OSError, ValueError, http.client.HTTPException):
+    return None
+  m = re.search(rf"<Cmd>{VIEW_CMD}</Cmd>\s*<Status>(-?\d+)", text)
+  return m.group(1) if m else None
+
+
+def turn_to_rear(url: str = REAR_URL) -> str | None:
+  """sets the live view to the rear camera; the dash cam's answer ("0" = done), None when there is none. Whether it did is read, not believed"""
   try:
     with urllib.request.urlopen(url, timeout=1.5) as r:
       text = r.read(65536).decode("utf-8", "replace")
@@ -84,9 +99,10 @@ class RearCamera:
   def __init__(self, driving: Callable[[], bool], route: Callable[[], str | None], root: str, link: Link, report: Callable[..., None],
                show: Callable[[str], None] = lambda text: None, tell: Callable[[str, float], None] = lambda state, now: None,
                make_view: Callable[..., LiveView] = LiveView, setting: Callable[[], str | None] = view_setting,
+               turn: Callable[[], str | None] = turn_to_rear,
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
     self._driving, self._link, self._report, self._make_view, self._setting = driving, link, report, make_view, setting
-    self._clock, self._sleep, self._show = clock, sleep, show
+    self._clock, self._sleep, self._show, self._turn, self._turns = clock, sleep, show, turn, 0
     self._segment = lambda: newest_segment(root, route())
     self.state, self._next, self._fails = "", 0.0, 0
     self._tell, self._told = tell, -WRITE_S
@@ -105,7 +121,7 @@ class RearCamera:
     """one look at things; while the live view runs it stays in here"""
     if not self._driving():
       self._link.down(self._clock())
-      self._next, self._fails = 0.0, 0
+      self._next, self._fails, self._turns = 0.0, 0, 0
       self._say(PARKED)
       return self._sleep(0.5)
     now = self._clock()
@@ -118,11 +134,18 @@ class RearCamera:
     view = self._setting()
     if view is None:
       return self._failed("no status")
-    if view != REAR:                    # the front or the cabin: not what this is for, and nobody asked for it
-      self._say(NOT_REAR, view=view)
-      self._next = self._clock() + NOT_REAR_S
-      return None
+    if view != REAR:                    # the front or the cabin: not what this is for, and never kept
+      return self._turn_back(view)
+    self._turns = 0
     self._watch()
+
+  def _turn_back(self, view: str) -> None:
+    """to the rear camera, every time it is not; the next step() looks whether it took it"""
+    self._say(NOT_REAR, view=view)
+    if self._driving():                 # looked at again: in Park the view is the owner's
+      self._report("rear_camera_turn", view=view, answer=self._turn(), tries=self._turns + 1)
+    self._next = self._clock() + TURN_S[min(self._turns, len(TURN_S) - 1)]
+    self._turns += 1
 
   def _failed(self, why: str) -> None:
     self._say(NO_ANSWER, why=why)
@@ -194,12 +217,11 @@ class RearCamera:
     self._report("rear_camera_end", why=why, seconds=round(self._clock() - start, 1), pictures=recorder.pictures, bytes=recorder.bytes,
                  skipped=recorder.skipped, lost=live.depacketizer.lost)
     if wrong is not None:
-      self._say(NOT_REAR, view=wrong)
-      self._next = self._clock() + NOT_REAR_S
+      self._turn_back(wrong)
     elif full:
       self._fails += 1
       self._say(NOT_SAVING, why=why)
-      self._next = self._clock() + NOT_REAR_S
+      self._next = self._clock() + DISK_S
     elif why:
       self._failed(why)
 
