@@ -130,6 +130,8 @@ class Recorder:
     self._held: list[tuple[str, bytes]] = []
     self._sets: dict[int, bytes] = {}
     self._wait_key = True
+    self._key: tuple[bytes, float] | None = None
+    self.vouched_key: tuple[bytes, float] | None = None    # HL-FEAT(rear-truck): the newest picture that is complete by itself, with its time
     self.pictures = self.bytes = self.skipped = 0    # written, written, not usable
 
   @property
@@ -159,10 +161,13 @@ class Recorder:
     if p.key:
       nals = [self._sets[k] for k in (SPS, PPS) if k in self._sets] + nals
     self._held.append((self._path, self._ts.picture(nals, pts, p.key)))
+    if p.key:
+      self._key = (self._held[-1][1], p.arrived)
 
   def sure(self) -> None:
     """write what is held. OSError: the disk is full or the folder is gone, and what was held is lost"""
     held, self._held = self._held, []
+    self.vouched_key, self._key = self._key, None      # None: no new one since the last time
     for path in dict.fromkeys(path for path, _ in held):
       data = [d for at, d in held if at == path]
       with open(path, "ab") as f:
@@ -172,6 +177,7 @@ class Recorder:
 
   def drop(self) -> None:
     self._held, self._wait_key = [], True
+    self._key = self.vouched_key = None
 
 
 assert IDR == 5

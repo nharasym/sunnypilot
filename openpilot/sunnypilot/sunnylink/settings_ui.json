@@ -633,6 +633,12 @@
               ]
             },
             {
+              "key": "TruckRoomLog",
+              "widget": "toggle",
+              "title": "Truck Room: Log Only",
+              "description": "Looks for trucks in the next lanes with the radar and the road camera, and behind the car with the dash cam's rear view when that is being recorded (Device page). The drive log gets every truck found and what Truck Room would have done. This switch never moves the car; the switches below do. Blendful must be on for what Truck Room would have done. Takes effect within a few seconds, even while driving. Default off."
+            },
+            {
               "key": "TruckRoom",
               "widget": "toggle",
               "title": "Truck Room",
@@ -654,6 +660,24 @@
                 {
                   "type": "param",
                   "key": "Blendful",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "TruckRoomRear",
+              "widget": "toggle",
+              "title": "Truck Room: Use The Rear Camera",
+              "description": "Truck Room also makes room for a truck coming up from behind in the next lane, seen in the dash cam's rear view. The car starts to ease over when the truck is about 100 ft behind, by the same 6 to 10 inches, and goes back once the truck has passed or fallen back. Trained on one day of daylight driving, so it is not known to work at night, and it can be wrong, most often about a pickup, an SUV or a white van. Try Log Only first. Needs Record The Dash Cam's Rear View (Device page). With Truck Room off, nothing moves and the answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.",
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "Blendful",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "RearCamera",
                   "equals": true
                 }
               ]

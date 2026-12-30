@@ -1,4 +1,5 @@
 """HL-FEAT(truck-cam): source contracts of the wiring. The config files are read as text; no Params."""
+import itertools
 import json
 import os
 import unittest
@@ -39,9 +40,9 @@ class TestWiring(unittest.TestCase):
     cond = function_source(PROCESS_CONFIG, "truck_cam")
     space = {}
     exec("def truck_cam(started, params, CP):\n" + "\n".join(cond.split("\n")[1:]), space)
-    for room, camera in ((0, 0), (0, 1), (1, 0), (1, 1)):
-      p = type("P", (), {"get_bool": staticmethod(lambda k, d={"TruckRoom": room, KEY: camera}: bool(d[k]))})
-      self.assertEqual(bool(space["truck_cam"](True, p, None)), bool(room or camera))
+    for room, camera, log_only in itertools.product((0, 1), repeat=3):
+      p = type("P", (), {"get_bool": staticmethod(lambda k, d={"TruckRoom": room, KEY: camera, "TruckRoomLog": log_only}: bool(d[k]))})
+      self.assertEqual(bool(space["truck_cam"](True, p, None)), bool(room or camera or log_only))
       self.assertFalse(space["truck_cam"](False, p, None))
     line = '  PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)\n'
     self.assertEqual(read(PROCESS_CONFIG).count(line), 1)

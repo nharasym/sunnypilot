@@ -4,7 +4,7 @@ Why: the forward radar places a vehicle from 70 m on, but it knows a truck only 
 are nearly beside it. The camera sees the difference from far away. So the radar says where to look, a small trained model (truck_model.py)
 looks there a few times a second, and vehicle_watch.py keeps the answers with the vehicle they belong to.
 
-When it runs: the manager starts it only while driving, with the TruckRoom or the TruckRoomCamera switch on. It only looks and sends
+When it runs: the manager starts it only while driving, with the TruckRoom, the TruckRoomCamera or the TruckRoomLog switch on. It only looks and sends
 truckCamSP. One reader: Truck Room (modeld_v2/truck_room.py), and only with TruckRoomCamera on. Otherwise the message is for the log.
 
 How it stays out of the way: as the stop line finder, whose camera and priority code it uses (stop_line/stop_lined.py): niced, on the small

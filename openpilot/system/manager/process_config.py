@@ -78,7 +78,12 @@ def stop_line(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def truck_cam(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(truck-cam): only while driving. With Truck Room alone it only logs; with its own switch alone too
-  return started and (params.get_bool("TruckRoom") or params.get_bool("TruckRoomCamera"))
+  # HL-FEAT(rear-truck): or with the log switch
+  return started and (params.get_bool("TruckRoom") or params.get_bool("TruckRoomCamera") or params.get_bool("TruckRoomLog"))
+
+def rear_truck(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # HL-FEAT(rear-truck): only while driving and while the rear view is recorded; with the log switch or its own
+  return started and params.get_bool("RearCamera") and (params.get_bool("TruckRoomLog") or params.get_bool("TruckRoomRear"))
 
 def rear_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(rear-camera): only while driving, only with the switch on (switched off mid-drive: stopped at once)
@@ -221,6 +226,7 @@ procs += [
   PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)
   PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)
   PythonProcess("rear_camerad", "openpilot.sunnypilot.rear_camera.rear_camerad", rear_camera, enabled=not PC),  # HL-FEAT(rear-camera)
+  PythonProcess("rear_truckd", "openpilot.sunnypilot.rear_truck.rear_truckd", rear_truck, enabled=not PC),  # HL-FEAT(rear-truck)
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

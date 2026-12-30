@@ -293,6 +293,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(truck-cam): Truck Room also takes the road camera's word for what is a truck, and starts sooner for it. With Truck Room off the
     // camera's answers are only logged. Read like TruckRoom; sunnylink Steering page; default OFF
     {"TruckRoomCamera", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(rear-truck): log only: both truck finders run and the log gets what Truck Room would do with them; moves nothing. And: Truck Room
+    // also makes room for a truck coming up from behind, by the dash cam's rear view (needs RearCamera). Both read like TruckRoom; default OFF
+    {"TruckRoomLog", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"TruckRoomRear", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"PlanplusControl", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     // HL-FEAT(stock-hud-lat-off): Toyota cluster mirrors stock-LTA-off while lateral is off; default ON
     {"ToyotaStockHudLatOff", {PERSISTENT | BACKUP, BOOL, "1"}},

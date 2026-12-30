@@ -30,6 +30,12 @@ SPEED_ON, SPEED_OFF = 20.1, 18.8  # m/s (45 and 42 mph)
 MAX_LAT_ACCEL = 1.5  # m/s^2
 RADAR_MAX_AGE = 0.5  # s
 CAMERA_MAX_AGE = 0.5  # s
+REAR_MAX_AGE = 3.0  # s: HL-FEAT(rear-truck): a message comes about once a second
+START_BEHIND = 30.0  # m: a truck coming up on us, this far behind our rear bumper, starts the move. Its picture is 2 to 3 s old by then
+REAR_HOLD = 8.0  # s after the last word of it: beside us the rear camera no longer sees it, and the radar not yet
+REAR_LIGHT = 3.0  # s more for as long as the blind spot light says something is there,
+REAR_NEW = 3.0  # s: a move only begins on a word no older than this; one that has begun is held as above
+REAR_LIT_MAX = 60.0  # s: but no longer than this without a word of the truck itself
 CAMERA_LOOKS = 4  # HL-FEAT(truck-cam): before this many looks at a vehicle there is no answer yet (vehicle_watch.LOOKS_MIN)
 MOVE_OVER, MOVE_BACK, MOVE_BACK_SOON = 1 / 2.0, 1 / 3.0, 1.0  # share of the band per second
 AGAINST_LANE, AGAINST_CAR = 0.20, 0.35  # m: the plan this far onto the truck's side of the lane middle, or this far from the car toward it
@@ -59,6 +65,26 @@ class Reason(IntEnum):
 SOON = (Reason.laneChange, Reason.otherSide, Reason.modelAgainst)
 
 
+class ComingTrack:
+  """HL-FEAT(rear-truck): a truck that came up from behind on one side, from the rear camera's word until it has gone past or fallen back"""
+
+  def __init__(self):
+    self.left, self.silent = 0.0, 0.0
+
+  @property
+  def here(self) -> bool:
+    return self.left > 0.0
+
+  def update(self, dt: float, said: bool, blind_spot: bool) -> None:
+    if said:
+      self.left, self.silent = REAR_HOLD, 0.0
+      return
+    self.silent += dt
+    self.left = max(0.0, self.left - dt)
+    if self.here and blind_spot and self.silent < REAR_LIT_MAX:
+      self.left = max(self.left, REAR_LIGHT)
+
+
 class TruckRoom:
   def __init__(self):
     self.enabled = False
@@ -67,6 +93,8 @@ class TruckRoom:
 
   def _reset(self) -> None:
     self.finder = LongVehicleFinder()
+    self.coming = {LEFT: ComingTrack(), RIGHT: ComingTrack()}  # HL-FEAT(rear-truck)
+    self.deaf = 0.0  # s: after our own lane change the rear camera program's last message is still about the other lanes
     self.reason = Reason.noTruck
     self.side = 0  # the truck's side while there is any band
     self.share = 0.0  # 0 to 1, how much of the band is in force
@@ -94,7 +122,7 @@ class TruckRoom:
 
   def _update(self, t: float, points: np.ndarray | None, v_ego: float, lat_active: bool, lane_change: bool, blind_spot: dict[int, bool],
               model_output: dict[str, np.ndarray], both_lines: bool, model_curvature: float,
-              camera: tuple[tuple[int, float, float, bool], ...] | None = None) -> tuple[float, float]:
+              camera: tuple[tuple[int, float, float, bool], ...] | None = None, rear: dict[int, float] | None = None) -> tuple[float, float]:
     if not self.enabled and self.share == 0.0:
       if self.t is not None or self.reason != Reason.switchedOff:
         self._reset()
@@ -111,14 +139,23 @@ class TruckRoom:
     here = float(-(lines[0, 0] + lines[1, 0]) / 2)
     if self.here is not None and abs(here - self.here) > LANE_JUMP:  # we changed lanes: the sides are not the ones the finder knows
       self.finder.reset()
+      self.coming = {LEFT: ComingTrack(), RIGHT: ComingTrack()}
+      self.deaf = REAR_MAX_AGE + dt
+    self.deaf = max(0.0, self.deaf - dt)
     self.here = here
     # without radar the finder carries on what it had and forgets it after a few seconds; the band goes meanwhile (noRadar)
     self.finder.update(dt, points if points is not None else NO_POINTS, v_ego, lines[0], lines[1], blind_spot, camera)
     self.fast = v_ego > (SPEED_OFF if self.fast else SPEED_ON)
+    for s, track in self.coming.items():  # HL-FEAT(rear-truck): rear None = switched off
+      if rear is None:
+        track.__init__()
+      else:
+        track.update(dt, self.deaf == 0.0 and rear.get(s, np.inf) < START_BEHIND, blind_spot[s])
 
     beside = [s for s, track in self.finder.sides.items() if track.found and track.rear < self._start(s)]
+    beside += [s for s, track in self.coming.items() if track.here and s not in beside and (track.silent < REAR_NEW or (self.share > 0.0 and self.side == s))]
     for s in (LEFT, RIGHT):
-      self.gone[s] = 0.0 if self.finder.sides[s].found else self.gone[s] + dt
+      self.gone[s] = 0.0 if self.finder.sides[s].found or self.coming[s].here else self.gone[s] + dt
       if self.gone[s] > TRUCK_GONE:
         self.against[s], self.given_up[s], self.paused[s] = 0, False, False
     if lat_active:  # the driver's own steering says nothing about the model's
@@ -156,7 +193,8 @@ class TruckRoom:
       against = planned * s > AGAINST_LANE or (planned - here) * s > AGAINST_CAR
       self.against[s] = max(self.against[s], 0) + 1 if against else min(self.against[s], 0) - 1  # frames in a row, + = against
       if self.against[s] >= AGAINST_FRAMES:
-        if self.finder.sides[s].rear > START:  # HL-FEAT(truck-cam): still far from it: the end of a lane change looks the same
+        track = self.finder.sides[s]
+        if not track.found or track.rear > START:  # HL-FEAT(rear-truck): or still behind us; HL-FEAT(truck-cam): still far from it: the end of a lane change looks the same
           self.paused[s] = True
         else:
           self.given_up[s] = True
@@ -175,7 +213,7 @@ class TruckRoom:
       return Reason.notSteering
     if lane_change:
       return Reason.laneChange
-    if self.finder.occupied[-beside[0]]:  # a truck on both sides included
+    if self.finder.occupied[-beside[0]] or self.coming[-beside[0]].here:  # a truck on both sides included
       return Reason.otherSide
     if self.given_up[beside[0]] or self.paused[beside[0]]:
       return Reason.modelAgainst
@@ -203,6 +241,7 @@ class TruckRoom:
       out.length = float(track.length)
       out.speed = float(track.speed)
       out.camera = track.camera  # HL-FEAT(truck-cam)
+      out.behind = self.coming[side].here  # HL-FEAT(rear-truck)
 
 
 def radar_points(sm, now: float) -> np.ndarray | None:
@@ -228,3 +267,16 @@ def camera_trucks(sm, now: float) -> tuple[tuple[int, float, float, bool], ...]:
     return tuple(v for v in said if np.isfinite(v[1]) and np.isfinite(v[2]))
   except Exception:
     return ()
+
+
+def rear_trucks(sm, now: float) -> dict[int, float]:
+  """HL-FEAT(rear-truck): what the rear camera program says: {side: m behind our rear bumper} of the trucks coming up on us. Empty when it does
+  not run, is late, or anything about it is wrong: then Truck Room goes by the rest."""
+  try:
+    if not sm.seen['rearTruckSP'] or not sm.valid['rearTruckSP'] or abs(now - sm.logMonoTime['rearTruckSP'] * 1e-9) > REAR_MAX_AGE:
+      return {}
+    msg = sm['rearTruckSP']
+    said = {side: float(s.behind) for side, s in ((LEFT, msg.left), (RIGHT, msg.right)) if s.truck and s.coming}
+    return {side: behind for side, behind in said.items() if np.isfinite(behind)}
+  except Exception:
+    return {}

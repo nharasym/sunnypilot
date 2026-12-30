@@ -99,6 +99,7 @@ _services: dict[str, tuple] = {
   "roadWeatherSP": (True, 1.),  # HL-FEAT(road-weather): drive log only (no decimation = not in the small log)
   "stopLineSP": (True, 20.),  # HL-FEAT(stop-line): the log, and HL-FEAT(sign-line) in the planner; 20 a second while looking, 1 a second otherwise (a reader must ignore its rate)
   "truckCamSP": (True, 20.),  # HL-FEAT(truck-cam): the log, and Truck Room in the model runner; 20 a second beside other traffic, 1 a second otherwise
+  "rearTruckSP": (True, 1.),  # HL-FEAT(rear-truck): the log, and Truck Room in the model runner, which goes by its age
 
   # debug
   "uiDebug": (True, 0., 1),

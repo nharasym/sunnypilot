@@ -63,7 +63,8 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     # selfdrived, no screen
     self.assertEqual(python_files_mentioning("stopLineSP"), ["cereal/services.py", "selfdrive/controls/plannerd.py", STOP_SIGN + "constants.py",
                                                              STOP_SIGN + "stop_sign.py", "sunnypilot/stop_line/stop_lined.py"])
-    self.assertEqual(python_files_mentioning("stop_line.stop_lined"), ["sunnypilot/truck_cam/truck_camd.py", "system/manager/process_config.py"])   # HL-FEAT(truck-cam): its camera and priority code
+    self.assertEqual(python_files_mentioning("stop_line.stop_lined"), ["sunnypilot/rear_truck/rear_truckd.py", "sunnypilot/truck_cam/truck_camd.py",
+                                                                         "system/manager/process_config.py"])   # HL-FEAT(truck-cam), HL-FEAT(rear-truck): its camera and priority code
     src = read(os.path.join(OP, STOP_SIGN, "stop_sign.py"))
     self.assertEqual(src.count("sm['stopLineSP']"), 1)
     self.assertEqual(sorted(set(re.findall(r"\bsl\.(\w+)", src))), ["lineLooks", "lineState", "wouldStopIn"])
@@ -75,7 +76,7 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
 
   def test_nothing_else_imports_the_finder(self):
     self.assertEqual(python_files_mentioning("stop_line import finder"), ["sunnypilot/stop_line/line_track.py", "sunnypilot/stop_line/stop_lined.py"])
-    self.assertEqual(python_files_mentioning("stop_line.finder"), ["sunnypilot/stop_line/line_model.py", "sunnypilot/truck_cam/truck_model.py"])
+    self.assertEqual(python_files_mentioning("stop_line.finder"), ["sunnypilot/rear_truck/rear_truckd.py", "sunnypilot/stop_line/line_model.py", "sunnypilot/truck_cam/truck_model.py"])
 
   def test_the_line_model_and_its_tracker_are_used_by_the_program_alone(self):   # HL-FEAT(line-model)
     for name in ("import line_model", "import line_track", "stop_line.line_", "LineWatch", "LineTracker", "SignWatch", "import sign_watch",
@@ -196,7 +197,7 @@ class TestTheMessage(unittest.TestCase):
     src = read(CUSTOM_CAPNP)
     self.assertEqual(src.count("struct StopLineSP @0xc86a3d38d13eb3ef {"), 1)
     self.assertNotIn("CustomReserved18", src)
-    self.assertIn("struct CustomReserved16 @0xfc6241ed8877b611 {\n}", src)        # the lower ones are still free for upstream
+    self.assertIn("struct CustomReserved15 @0xbd443b539493bc68 {\n}", src)        # the lower ones are still free for upstream
     self.assertEqual(custom.StopLineSP.schema.node.id, 0xc86a3d38d13eb3ef)
     fields = log.Event.schema.fields
     self.assertEqual(fields["stopLineSP"].proto.discriminantValue, fields["truckCamSP"].proto.discriminantValue + 1)

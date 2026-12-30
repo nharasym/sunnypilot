@@ -23,7 +23,8 @@ from openpilot.sunnypilot.modeld_v2.blendful import Blendful
 from openpilot.sunnypilot.modeld_v2.constants import ModelConstants
 from openpilot.sunnypilot.modeld_v2.long_vehicle import BUSY, LEFT, RIGHT, STEADY
 from openpilot.sunnypilot.modeld_v2.truck_room import (AGAINST_FRAMES, FAR, HALF_WIDTH, MIN_GAP, MIN_ROOM, NEAR, NO_BAND, RADAR_MAX_AGE, SPEED_OFF, SPEED_ON, START, TRUCK_GONE,
-                                                       START_CAMERA, STAY_CAMERA, Reason, TruckRoom, camera_trucks, radar_points)
+                                                       START_CAMERA, STAY_CAMERA, Reason, TruckRoom, camera_trucks, radar_points,
+                                                       REAR_HOLD, REAR_LIGHT, REAR_LIT_MAX, REAR_MAX_AGE, REAR_NEW, START_BEHIND, rear_trucks)
 
 X = np.array(ModelConstants.X_IDXS)
 T = np.array(ModelConstants.T_IDXS)
@@ -202,6 +203,156 @@ class TestTheCamera(unittest.TestCase):  # HL-FEAT(truck-cam)
     for bad in ({"age": 0.6}, {"seen": False}, {"valid": False}, {"looks": 3}, {"ahead": float("nan")}, {"speed": None}):
       self.assertEqual(ask(**bad), (), bad)
     self.assertEqual(camera_trucks(None, 0.0), ())
+
+
+class FromBehind:  # HL-FEAT(rear-truck)
+  """a truck coming up from behind that the radar does not see: behind = what the rear camera program says, None = nothing"""
+
+  def __init__(self, side=LEFT, behind=40.0):
+    self.p, self.side, self.behind, self.on = Pass(), side, behind, True
+
+  def step(self, seconds=DT):
+    p = self.p
+    for _ in range(max(1, round(seconds / DT))):
+      p.t += DT
+      says = None if not self.on else {} if self.behind is None else {self.side: self.behind}
+      band = p.room.update(p.t, np.array(p.extra, dtype=np.float64).reshape(-1, 3) if p.radar else None, p.v, p.lat, p.lane_change, p.lights, p.out, p.both_lines,
+                           p.curvature, None, says)
+    return band
+
+
+class TestFromBehind(unittest.TestCase):  # HL-FEAT(rear-truck)
+  def over(self, side=LEFT):
+    f = FromBehind(side, START_BEHIND - 5.0)
+    f.step(3.0)
+    self.assertEqual((f.p.room.share, f.p.room.reason, f.p.room.side), (1.0, Reason.active, side))
+    return f
+
+  def test_away_from_it_once_it_is_near_enough(self):
+    for side in (LEFT, RIGHT):
+      f = FromBehind(side, START_BEHIND + 1.0)
+      self.assertEqual(f.step(3.0), NO_BAND)
+      f.behind = START_BEHIND - 1.0
+      band = f.step(3.0)
+      self.assertTrue(all(b * side < 0.0 for b in band))
+      self.assertAlmostEqual(max(abs(b) for b in band), FAR, places=5)
+
+  def test_stays_over_while_nothing_sees_it_and_goes_back_after(self):
+    f = self.over()
+    f.behind = None
+    f.step(REAR_HOLD - 0.5)
+    self.assertEqual(f.p.room.share, 1.0)
+    f.step(4.5)
+    self.assertEqual(f.p.room.share, 0.0)
+
+  def test_the_light_keeps_it_but_not_for_ever(self):
+    f = self.over()
+    f.behind, f.p.lights = None, {LEFT: True, RIGHT: False}
+    f.step(30.0)
+    self.assertEqual(f.p.room.share, 1.0)
+    f.p.lights = {LEFT: False, RIGHT: False}
+    f.step(REAR_LIGHT - 0.5)
+    self.assertEqual(f.p.room.share, 1.0)
+    f.step(4.0)
+    self.assertEqual(f.p.room.share, 0.0)
+    f = self.over()
+    f.behind, f.p.lights = None, {LEFT: True, RIGHT: False}
+    f.step(REAR_LIT_MAX + 8.0)
+    self.assertEqual(f.p.room.share, 0.0)
+
+  def test_the_light_alone_starts_nothing(self):
+    f = FromBehind(behind=None)
+    f.p.lights = {LEFT: True, RIGHT: False}
+    self.assertEqual(f.step(10.0), NO_BAND)
+
+  def test_switched_off_it_is_not_listened_to_and_lets_go(self):
+    f = FromBehind(behind=10.0)
+    f.on = False
+    self.assertEqual(f.step(5.0), NO_BAND)
+    f = self.over()
+    f.on = False
+    f.step(3.5)
+    self.assertEqual(f.p.room.share, 0.0)
+
+  def test_every_other_limit_holds(self):
+    for name, value, reason in (("lat", False, Reason.notSteering), ("lane_change", True, Reason.laneChange), ("v", SPEED_OFF - 1.0, Reason.tooSlow),
+                                ("both_lines", False, Reason.laneLines), ("curvature", 0.01, Reason.curve), ("radar", False, Reason.noRadar),
+                                ("lights", {LEFT: False, RIGHT: True}, Reason.otherSide)):
+      f = self.over()
+      setattr(f.p, name, value)
+      f.step(0.1)
+      self.assertEqual(f.p.room.reason, reason, name)
+      f.step(3.5)
+      self.assertEqual(f.p.room.share, 0.0, name)
+
+  def test_never_toward_one_coming_up_on_the_other_side(self):
+    p = Pass(RIGHT).beside()
+    p.closing = 0.0
+    p.room.coming[LEFT].update(0.0, True, False)
+    p.step()                                                        # (Pass itself says "switched off": it lets go of it)
+    self.assertFalse(p.room.coming[LEFT].here)
+    points = semi(RIGHT, p.tail, 0.0)
+    for _ in range(40):
+      p.t += DT
+      p.room.update(p.t, points, V, True, False, p.lights, p.out, True, 0.0, None, {LEFT: 15.0})
+    self.assertEqual((p.room.reason, p.room.share), (Reason.otherSide, 0.0))
+
+  def test_our_lane_change_forgets_it(self):
+    f = self.over()
+    f.behind, f.p.out = None, frame(car=2.0)
+    f.step()
+    self.assertFalse(f.p.room.coming[LEFT].here)
+
+  def test_the_last_word_from_before_our_lane_change_moves_nothing(self):
+    """it is repeated until the rear camera program has noticed too"""
+    f = self.over()
+    f.p.out = frame(car=2.0)
+    f.step()
+    f.p.out = frame()
+    f.step()                                                        # the lines are the new lane's
+    f.step(REAR_MAX_AGE - 0.2)
+    self.assertFalse(f.p.room.coming[LEFT].here)
+    f.behind = None
+    f.step(3.0)
+    self.assertEqual((f.p.room.share, f.p.room.reason), (0.0, Reason.noTruck))
+    f.behind = 20.0                                                 # and one in the new lane counts again
+    f.step(3.0)
+    self.assertEqual(f.p.room.share, 1.0)
+
+  def test_no_move_begins_on_an_old_word(self):
+    f = FromBehind(behind=20.0)
+    f.p.both_lines, f.p.lights = False, {LEFT: True, RIGHT: False}
+    f.step(2.0)
+    f.behind = None
+    f.step(REAR_NEW + 1.0)
+    f.p.both_lines = True
+    self.assertEqual(f.step(5.0), NO_BAND)
+
+  def test_a_plan_toward_it_is_a_pause(self):
+    f = self.over()
+    f.p.out = frame(plan=-0.5)
+    f.step(0.3)
+    self.assertEqual(f.p.room.reason, Reason.modelAgainst)
+    f.p.out = frame()
+    f.step(1.5)
+    self.assertEqual(f.p.room.reason, Reason.active)
+
+  def test_no_word_when_in_doubt(self):
+    def ask(age=0.5, seen=True, valid=True, **side):
+      say = NS(**{"truck": True, "coming": True, "behind": 20.0, **side})
+      none = NS(truck=False, coming=False, behind=0.0)
+      sm = mock.MagicMock()
+      sm.seen, sm.valid, sm.logMonoTime = {"rearTruckSP": seen}, {"rearTruckSP": valid}, {"rearTruckSP": int((10.0 - age) * 1e9)}
+      sm.__getitem__.side_effect = {"rearTruckSP": NS(left=say, right=none)}.__getitem__
+      return rear_trucks(sm, 10.0)
+    self.assertEqual(ask(), {LEFT: 20.0})
+    for doubt in ({"age": REAR_MAX_AGE + 0.1}, {"seen": False}, {"valid": False}, {"truck": False}, {"coming": False}, {"behind": float("nan")}, {"behind": None}):
+      self.assertEqual(ask(**doubt), {}, doubt)
+
+  def test_the_log_says_so(self):
+    msg = custom.ModelDataV2SP.new_message()
+    self.over().p.room.fill(msg.truckRoomLog)
+    self.assertTrue(msg.truckRoomLog.left.behind and not msg.truckRoomLog.right.behind)
 
 
 class TestBand(unittest.TestCase):
@@ -590,16 +741,16 @@ class TestWiring(unittest.TestCase):
     body = [ast.unparse(s) for s in blocks[0].body]
     line = "truck_room.enabled = blendful_enabled and params.get_bool('TruckRoom')"
     self.assertGreater(body.index(line), body.index("blendful_enabled = params.get_bool('Blendful')"))
-    self.assertEqual(src.count("TruckRoom()"), 1)
+    self.assertEqual(src.count("TruckRoom()"), 2)          # HL-FEAT(rear-truck): the second one is for the log (rear_truck/tests/test_rear_wiring.py)
     self.assertEqual(src.count("blendful.band = truck_room.update("), 1)
     self.assertLess(src.index("blendful.band = truck_room.update("), src.index("partial(blendful.update"))
     self.assertEqual(src.count("truck_room.fill(mdv2sp_send.modelDataV2SP.truckRoom)"), 1)
-    self.assertRegex(src, r'SubMaster\(\[[^\]]*"radarTracks",\s*"truckCamSP"\]\)')
+    self.assertRegex(src, r'SubMaster\(\[[^\]]*"radarTracks",\s*"truckCamSP", "rearTruckSP"\]\)')
     # HL-FEAT(truck-cam): its own switch, nothing without Truck Room, and never waited for
     camera = "truck_room_camera = truck_room.enabled and params.get_bool('TruckRoomCamera')"
     self.assertGreater(body.index(camera), body.index(line))
-    self.assertEqual(src.count("camera_trucks(sm, sm.logMonoTime['carState'] * 1e-9) if truck_room_camera else None)"), 1)
-    self.assertEqual(src.count("truckCamSP"), 2)
+    self.assertEqual(src.count("camera_trucks(sm, cs_t) if truck_room_camera else None"), 1)
+    self.assertEqual(src.count("truckCamSP"), 1)
 
   def test_param_declared_once_default_off(self):
     keys = _read(PARAMS_KEYS)

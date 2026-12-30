@@ -23,6 +23,7 @@ from collections.abc import Callable
 from openpilot.sunnypilot.rear_camera.link import Link
 from openpilot.sunnypilot.rear_camera.live_view import HOST, LiveView, StreamError
 from openpilot.sunnypilot.rear_camera.recorder import Recorder, newest_segment
+from openpilot.sunnypilot.rear_truck.key_picture import put
 from openpilot.sunnypilot.rear_camera.status_text import (JOINING, NO_ANSWER, NOT_REAR, NOT_SAVED, NOT_SAVING, PARKED, RECORDING, STATUS_TEXT, WRITE_S,
                                                           write)
 
@@ -120,11 +121,12 @@ class RearCamera:
   def __init__(self, driving: Callable[[], bool], route: Callable[[], str | None], root: str, link: Link, report: Callable[..., None],
                show: Callable[[str], None] = lambda text: None, tell: Callable[[str, float], None] = lambda state, now: None,
                make_view: Callable[..., LiveView] = LiveView, setting: Callable[[], str | None] = view_setting,
-               turn: Callable[[], str | None] = turn_to_rear,
+               turn: Callable[[], str | None] = turn_to_rear, hand_on: Callable[[bytes, float], None] = lambda picture, arrived: None,
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
     self._driving, self._link, self._report, self._make_view, self._setting = driving, link, report, make_view, setting
     self._clock, self._sleep, self._show, self._turn, self._turns = clock, sleep, show, turn, 0
     self._segment = lambda: newest_segment(root, route())
+    self._hand_on = hand_on
     self.state, self._next, self._fails = "", 0.0, 0
     self._tell, self._told = tell, -WRITE_S
 
@@ -204,6 +206,8 @@ class RearCamera:
           if view == REAR and vouched:
             before = recorder.pictures
             recorder.sure()
+            if recorder.vouched_key is not None:      # HL-FEAT(rear-truck): only what the dash cam vouched for goes on to the truck finder
+              self._hand_on(*recorder.vouched_key)
             heard = now
             if recorder.pictures > before:
               last, saving = now, now if saving is None else saving
@@ -275,7 +279,7 @@ def run() -> None:
     return looked[1]
 
   rear = RearCamera(driving, lambda: params.get("CurrentRoute"), Paths.log_root(), Link(), cloudlog.event,
-                    show=lambda text: params.put("RearCameraStatus", text), tell=write)
+                    show=lambda text: params.put("RearCameraStatus", text), tell=write, hand_on=put)
   try:
     while True:
       try:

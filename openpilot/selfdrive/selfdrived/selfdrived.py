@@ -176,6 +176,7 @@ class SelfdriveD:
     self.ignored_processes.add('truck_camd')  # HL-FEAT(truck-cam): the same
     # HL-FEAT(rear-camera): the same for the dash cam recorder: it only saves video
     self.ignored_processes.add('rear_camerad')
+    self.ignored_processes.add('rear_truckd')  # HL-FEAT(rear-truck): without it Truck Room goes by the radar and the road camera
     self.road_weather_notice = road_weather_notice.Latch()
     # some comma three with NVMe experience NVMe dropouts mid-drive that
     # cause loggerd to crash on write, so ignore it only on that platform

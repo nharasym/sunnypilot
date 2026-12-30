@@ -818,6 +818,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
   truckRoom @10 :TruckRoom;  # HL-FEAT(truck-room)
+  truckRoomLog @11 :TruckRoom;  # HL-FEAT(rear-truck): what Truck Room would do with both cameras, with the TruckRoomLog switch on. Moves nothing
 
   enum TurnDirection {
     none @0;
@@ -841,6 +842,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
       length @3 :Float32;  # m, the part of the body the radar has seen
       speed @4 :Float32;   # m/s over the ground
       camera @5 :Bool;     # HL-FEAT(truck-cam): the road camera says it is a truck
+      behind @6 :Bool;     # HL-FEAT(rear-truck): a truck came up from behind on this side and has not been gone for long
     }
 
     enum Reason {
@@ -888,7 +890,34 @@ struct CustomReserved14 @0xb057204d7deadf3f {
 struct CustomReserved15 @0xbd443b539493bc68 {
 }
 
-struct CustomReserved16 @0xfc6241ed8877b611 {
+# HL-FEAT(rear-truck): trucks in the two next lanes behind us, by the dash cam's rear view (openpilot/sunnypilot/rear_truck/), while that view is
+# recorded and the TruckRoomLog or the TruckRoomRear switch is on. One reader: Truck Room. A message for each picture it looked at (about
+# every 1.25 s) and one a second otherwise. No position and no picture are in here.
+struct RearTruckSP @0xfc6241ed8877b611 {
+  version @0 :UInt16;         # rear_watch.VERSION
+  state @1 :State;
+  faults @2 :UInt32;          # passes that ended in an error since the program started
+  execTimeMs @3 :Float32;     # the look of this pass, 0 = none
+  pictureAge @4 :Float32;     # s since that picture arrived; the dash cam's delay of about 1 s comes on top
+  left @5 :Side;              # our left, our right
+  right @6 :Side;
+  unreadable @7 :UInt32;      # pictures that could not be decoded since the program started
+  brightness @8 :Float32;     # of the last picture, 0 to 255: it has only learned daylight
+
+  struct Side {
+    lane @0 :Bool;            # the driving model sees a lane there; without one it is not looked at
+    score @1 :Float32;        # the best spot of the last look; above rear_watch.CUT = a truck
+    looks @2 :UInt8;          # how many of the last looks are kept
+    truck @3 :Bool;           # a truck, bus, box truck, motorhome or big trailer
+    coming @4 :Bool;          # and it has come nearer
+    behind @5 :Float32;       # m behind our rear bumper, 0 without a truck
+  }
+
+  enum State {
+    idle @0;                  # too slow
+    looking @1;
+    noPicture @2;             # nothing from the dash cam
+  }
 }
 
 # HL-FEAT(truck-cam): the vehicles in the two next lanes, followed by radar, and what the road camera says about each
