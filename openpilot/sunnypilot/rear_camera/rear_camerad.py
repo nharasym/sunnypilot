@@ -20,8 +20,9 @@ import threading
 import time
 from collections.abc import Callable
 
-from openpilot.sunnypilot.rear_camera.link import Link
-from openpilot.sunnypilot.rear_camera.live_view import HOST, LiveView, StreamError
+from openpilot.sunnypilot.car_router import rules as car_router
+from openpilot.sunnypilot.rear_camera.link import Link, RouterLink
+from openpilot.sunnypilot.rear_camera.live_view import HOST, URL, LiveView, StreamError
 from openpilot.sunnypilot.rear_camera.recorder import Recorder, newest_segment
 from openpilot.sunnypilot.rear_truck.key_picture import put
 from openpilot.sunnypilot.rear_camera.status_text import (JOINING, NO_ANSWER, NOT_REAR, NOT_SAVED, NOT_SAVING, PARKED, RECORDING, STATUS_TEXT, WRITE_S,
@@ -85,6 +86,11 @@ def _ask(url: str) -> str | None:
     c.close()
   m = re.search(rf"<Cmd>{VIEW_CMD}</Cmd>\s*<Status>(-?\d+)", text)
   return m.group(1) if m else None
+
+
+def at(url: str, host: str) -> str:
+  """HL-FEAT(car-router): the same page where the dash cam is now (host: car_router/rules.py takes private addresses only)"""
+  return url.replace(f"//{HOST}/", f"//{host}/", 1)
 
 
 def view_setting(url: str = STATUS_URL) -> str | None:
@@ -278,8 +284,11 @@ def run() -> None:
       looked[:] = [now, state.update(str(cs.gearShifter) == "park" if sm.updated["carState"] else None, cs.vEgo)]
     return looked[1]
 
-  rear = RearCamera(driving, lambda: params.get("CurrentRoute"), Paths.log_root(), Link(), cloudlog.event,
-                    show=lambda text: params.put("RearCameraStatus", text), tell=write, hand_on=put)
+  link = RouterLink(car_router.load)
+  rear = RearCamera(driving, lambda: params.get("CurrentRoute"), Paths.log_root(), link, cloudlog.event,
+                    show=lambda text: params.put("RearCameraStatus", text), tell=write, hand_on=put,
+                    make_view=lambda stop: LiveView(at(URL, link.host), link.host, stop=stop),
+                    setting=lambda: view_setting(at(STATUS_URL, link.host)), turn=lambda: turn_to_rear(at(REAR_URL, link.host)))
   try:
     while True:
       try:

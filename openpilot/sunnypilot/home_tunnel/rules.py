@@ -444,7 +444,7 @@ def wifi_name(output: str) -> str | None:
 
 
 # -- processes that run while parked ---------------------------------------------------------------------------------------
-RESPAWN_PARKED = ("ubloxd", "pigeond", "home_tunneld")
+RESPAWN_PARKED = ("ubloxd", "pigeond", "home_tunneld", "car_routerd")
 RESPAWN_PARKED_S = 30.0
 
 

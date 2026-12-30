@@ -17,6 +17,9 @@ import re
 import subprocess
 from collections.abc import Callable
 
+from openpilot.sunnypilot.car_router.rules import Router
+from openpilot.sunnypilot.rear_camera.live_view import HOST
+
 NAMES = re.compile(r"^VIOFO|REAR[-_]?CAM", re.I)     # the dash cam's own name for its network, or a chosen one that says what it is
 CALL_S = 4                      # the longest a single nmcli may take
 ASK_S = 1.0                     # between two looks while joining
@@ -163,3 +166,72 @@ class Link:
       return True
     self._run(["device", "wifi", "rescan"])
     return False
+
+
+class RouterLink(Link):
+  """HL-FEAT(car-router): the device and the dash cam are both on the car's router (car_router/rules.py), the device all the time: there is
+  nothing to join, and the router is never left, in Park neither. Only when the dash cam does not answer there is its own network tried, if
+  that is in sight: then the dash cam is not on the router. Without the owner's file this is Link."""
+
+  def __init__(self, router: Callable[[], Router | None], runner: Runner = run):
+    super().__init__(runner)
+    self._router = router
+    self._there = False                 # reading by way of the router
+    self._own_first = False
+    self._looks, self._own_at, self._own_tries = 0, 0.0, 0
+    self.host = HOST                    # where the dash cam is on the way that up() found
+
+  def up(self, now: float) -> bool:
+    if self._there:
+      return True
+    if self._joined or self._joining is not None:       # on its own network, or on the way there
+      return super().up(now)
+    if now < self._next:
+      return False
+    router = self._router()
+    if router is None or router.dash_cam is None:
+      self.host = HOST
+      return super().up(now)
+    if not self._own_first and self._ssid_now() == router.ssid:
+      self.host, self._there = router.dash_cam, True
+      self._looks, self._own_at, self._own_tries = 0, 0.0, 0
+      return True
+    self._looks += 1
+    if not self._own_first and now < self._own_at:
+      self._next = now + self._pause()
+      return False
+    self._own_first = False
+    self.host = HOST
+    ssid = self._prepare()
+    if ssid is not None and self._seen(ssid):
+      return super().up(now)
+    self.saved = None                   # its own network is not needed here: nothing to complain about
+    self._own_at = now + RETRY_S[min(self._own_tries, len(RETRY_S) - 1)]
+    self._own_tries += 1
+    self._next = now + self._pause()
+    return False
+
+  def _pause(self) -> float:
+    """the device joins the router by itself: looked for often at first, then less"""
+    return 2 * ASK_S if self._looks <= 10 else RETRY_S[1]
+
+  def lost(self, now: float) -> None:
+    if not self._there:
+      return super().lost(now)
+    self._there, self._own_first = False, True
+    self._run(["device", "wifi", "rescan"])
+    self._next = now + RETRY_S[0]       # the list of networks takes a few seconds
+
+  def down(self, now: float) -> bool:
+    self._there = self._own_first = False
+    self._looks, self._own_at, self._own_tries = 0, 0.0, 0
+    return super().down(now)
+
+  def _ssid_now(self) -> str | None:
+    code, out = self._run(["-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "--rescan", "no"])
+    rows = (split_terse(x) for x in out.splitlines()) if code == 0 else ()
+    return next((r[1] for r in rows if len(r) == 2 and r[0] == "yes"), None)
+
+  def _seen(self, ssid: str) -> bool:
+    code, out = self._run(["-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "no"])
+    return code == 0 and ssid in (split_terse(x)[0] for x in out.splitlines())

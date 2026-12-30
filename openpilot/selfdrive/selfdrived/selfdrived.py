@@ -169,6 +169,7 @@ class SelfdriveD:
     self.ignored_processes.add('log_archived')
     # HL-FEAT(home-tunnel): the same for the tunnel manager: network set-up only, never a reason to refuse to drive
     self.ignored_processes.add('home_tunneld')
+    self.ignored_processes.add('car_routerd')  # HL-FEAT(car-router): the same
     # HL-FEAT(road-weather): the same for the road weather lookup: logged only
     self.ignored_processes.add('road_weatherd')
     # HL-FEAT(stop-line): the same for the stop line finder: without it the car stops at signs as it did before (HL-FEAT(sign-line))

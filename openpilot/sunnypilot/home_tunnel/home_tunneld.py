@@ -29,6 +29,7 @@ import time
 from collections.abc import Callable
 
 from openpilot.common.time_helpers import MAX_DATE
+from openpilot.sunnypilot.car_router import rules as car_router
 from openpilot.sunnypilot.home_tunnel import rules
 
 ENABLED_KEY = "HomeTunnel"
@@ -117,8 +118,9 @@ class DeviceFiles:
 class HomeTunnelDaemon:
   def __init__(self, params, run: Runner, files, wall_clock: Callable[[], float] = _wall_time,
                mono_clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = lambda _m: None,
-               plain: Runner | None = None):
+               plain: Runner | None = None, car_home: Callable[[float], frozenset[str]] = lambda now: frozenset()):
     self.params, self.run, self.files = params, run, files
+    self.car_home = car_home                 # HL-FEAT(car-router): the car's own router, by name, while home answers through it
     self.plain = plain if plain is not None else run
     self.wall, self.mono, self.log = wall_clock, mono_clock, log
     self.guard_up = False                    # anything of the guard may be installed: down() has work to do
@@ -411,7 +413,7 @@ class HomeTunnelDaemon:
     want = False
     if installed:
       name = self._wifi_name()
-      trusted = rules.parse_trusted(self.files.read(TRUSTED_NAME) or "")
+      trusted = rules.parse_trusted(self.files.read(TRUSTED_NAME) or "") | self.car_home(self.mono())
       wifi_is_route = name is not None and name in trusted and rules.route_is_wifi(self._route())
       want = rules.want_tunnel(True, True, name, trusted, wifi_is_route)
 
@@ -436,7 +438,8 @@ def main() -> None:
     os.nice(NICE)
   except OSError:
     pass
-  daemon = HomeTunnelDaemon(Params(), sudo_runner, DeviceFiles(), log=cloudlog.warning, plain=plain_runner)
+  daemon = HomeTunnelDaemon(Params(), sudo_runner, DeviceFiles(), log=cloudlog.warning, plain=plain_runner,
+                            car_home=lambda now: car_router.home_names(car_router.read(), now))
   daemon.start()
   while True:
     try:

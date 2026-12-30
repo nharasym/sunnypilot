@@ -222,6 +222,8 @@ procs += [
   PythonProcess("log_archived", "openpilot.sunnypilot.log_archive.log_archived", always_run),
   # HL-FEAT(home-tunnel): keeps the home tunnel up when not on a trusted Wi-Fi network; always_run, off unless its switch is on
   PythonProcess("home_tunneld", "openpilot.sunnypilot.home_tunnel.home_tunneld", always_run, enabled=not PC),
+  # HL-FEAT(car-router): the car's own Wi-Fi router leads to the internet at home only; does nothing without the owner's file
+  PythonProcess("car_routerd", "openpilot.sunnypilot.car_router.car_routerd", always_run, enabled=not PC),
   PythonProcess("road_weatherd", "openpilot.sunnypilot.road_weather.road_weatherd", road_weather, enabled=not PC),  # HL-FEAT(road-weather)
   PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)
   PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)

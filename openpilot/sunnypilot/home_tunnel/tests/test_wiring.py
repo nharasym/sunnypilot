@@ -138,7 +138,8 @@ class TestWiring(unittest.TestCase):
 
   def test_the_real_process_uses_both_runners(self):
     body = function_source(os.path.join(PKG, "home_tunneld.py"), "main")
-    self.assertIn("HomeTunnelDaemon(Params(), sudo_runner, DeviceFiles(), log=cloudlog.warning, plain=plain_runner)", body)
+    self.assertIn("HomeTunnelDaemon(Params(), sudo_runner, DeviceFiles(), log=cloudlog.warning, plain=plain_runner,", body)
+    self.assertIn("car_home=lambda now: car_router.home_names(car_router.read(), now))", body)
 
   def test_daemon_keys_match_the_declared_params(self):
     src = read(os.path.join(PKG, "home_tunneld.py"))

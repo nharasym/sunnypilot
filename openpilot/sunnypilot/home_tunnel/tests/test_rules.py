@@ -147,7 +147,7 @@ class TestDecisions(unittest.TestCase):
 
 class TestRespawn(unittest.TestCase):
   def test_only_the_processes_that_run_while_parked(self):
-    self.assertEqual(set(rules.RESPAWN_PARKED), {"ubloxd", "pigeond", "home_tunneld"})
+    self.assertEqual(set(rules.RESPAWN_PARKED), {"ubloxd", "pigeond", "home_tunneld", "car_routerd"})
     self.assertFalse(rules.respawn_parked("modeld", False, True, 1e9))
 
   def test_only_a_dead_one_only_while_parked_and_not_in_a_loop(self):
