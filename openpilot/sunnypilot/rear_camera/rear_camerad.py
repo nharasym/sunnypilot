@@ -15,8 +15,9 @@ whenever it is not. That is REAR_URL, a fixed text: other commands on the same p
 import http.client
 import os
 import re
+import socket
+import threading
 import time
-import urllib.request
 from collections.abc import Callable
 
 from openpilot.sunnypilot.rear_camera.link import Link
@@ -26,6 +27,7 @@ from openpilot.sunnypilot.rear_camera.status_text import (JOINING, NO_ANSWER, NO
                                                           write)
 
 NICE = 10
+ANSWER_S = 2.5                  # the longest a whole answer may take, however slowly it comes: Park is not heard meanwhile
 CORES = (0, 1, 2, 3)            # the small cores; 4 to 7 belong to controls, the screen, the camera and the driving model
 STATUS_URL = f"http://{HOST}/?custom=1&cmd=3014"    # all settings, read only
 VIEW_CMD, REAR = "3028", "2"    # which camera the live view shows. 2 = the rear camera alone; the front, the cabin and every split or
@@ -53,26 +55,45 @@ def be_polite() -> None:
       pass
 
 
-def view_setting(url: str = STATUS_URL) -> str | None:
-  """which camera the live view shows, or None when the dash cam does not say"""
+def _ask(url: str) -> str | None:
+  """what the dash cam says about its live view at this address, None when it says nothing. Exactly this address: an answer that points
+  somewhere else is not followed"""
+  host, path = url.removeprefix("http://").split("/", 1)
+  c = http.client.HTTPConnection(host, timeout=1.5)
+  end = None
   try:
-    with urllib.request.urlopen(url, timeout=1.5) as r:
-      text = r.read(65536).decode("utf-8", "replace")
+    c.connect()
+    sock = c.sock
+
+    def cut() -> None:
+      try:
+        sock.shutdown(socket.SHUT_RDWR)
+      except OSError:
+        pass
+    end = threading.Timer(ANSWER_S, cut)
+    end.daemon = True
+    end.start()
+    c.request("GET", "/" + path, headers={"Connection": "close"})
+    r = c.getresponse()
+    text = r.read(65536).decode("utf-8", "replace") if r.status == 200 else ""
   except (OSError, ValueError, http.client.HTTPException):
     return None
+  finally:
+    if end is not None:
+      end.cancel()
+    c.close()
   m = re.search(rf"<Cmd>{VIEW_CMD}</Cmd>\s*<Status>(-?\d+)", text)
   return m.group(1) if m else None
+
+
+def view_setting(url: str = STATUS_URL) -> str | None:
+  """which camera the live view shows, or None when the dash cam does not say"""
+  return _ask(url)
 
 
 def turn_to_rear(url: str = REAR_URL) -> str | None:
   """sets the live view to the rear camera; the dash cam's answer ("0" = done), None when there is none. Whether it did is read, not believed"""
-  try:
-    with urllib.request.urlopen(url, timeout=1.5) as r:
-      text = r.read(65536).decode("utf-8", "replace")
-  except (OSError, ValueError, http.client.HTTPException):
-    return None
-  m = re.search(rf"<Cmd>{VIEW_CMD}</Cmd>\s*<Status>(-?\d+)", text)
-  return m.group(1) if m else None
+  return _ask(url)
 
 
 class Driving:

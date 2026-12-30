@@ -329,6 +329,45 @@ def test_in_park_the_view_is_left_alone(rig):
   assert r.turned() == 0 and r.cam.view == "0" and "/?custom=1&cmd=3014" in r.cam.web
 
 
+def test_an_answer_is_never_followed_elsewhere_and_never_waited_for_long():
+  import http.server
+  import threading
+  asked = []
+
+  class Page(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+      pass
+
+    def do_GET(self):
+      asked.append(self.path)
+      if "3014" in self.path:                              # a byte now and then, for ever
+        try:
+          self.send_response(200)
+          self.end_headers()
+          for _ in range(60):
+            self.wfile.write(b"x")
+            time.sleep(0.1)
+        except OSError:
+          pass
+      else:
+        self.send_response(302)
+        self.send_header("Location", "/elsewhere")
+        self.end_headers()
+  s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+  s.daemon_threads = True
+  threading.Thread(target=s.serve_forever, daemon=True).start()
+  was, R.ANSWER_S = R.ANSWER_S, 0.4
+  try:
+    here = f"127.0.0.1:{s.server_address[1]}"
+    assert R.turn_to_rear(R.REAR_URL.replace(R.HOST, here)) is None and asked == [TURN]
+    t0 = time.monotonic()
+    assert R.view_setting(R.STATUS_URL.replace(R.HOST, here)) is None and time.monotonic() - t0 < 1.5
+  finally:
+    R.ANSWER_S = was
+    s.shutdown()
+    s.server_close()
+
+
 def test_a_dash_cam_that_does_not_answer_the_change_is_no_trouble():
   assert R.turn_to_rear("http://127.0.0.1:9/?custom=1&cmd=3028&par=2") is None
 

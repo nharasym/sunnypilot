@@ -32,6 +32,9 @@ BLOCKED_PARAMS = {
   # HL-FEAT(home-tunnel): the manager's status and its clock flag are device-only; the HomeTunnel switch stays writable
   "HomeTunnelState",
   "HomeTunnelClockGuess",
+  "RearCameraStatus",          # HL-FEAT(rear-camera): what the recorder says of itself
+  "PandaFwVersion",            # HL-FEAT(torque-cap): read from the panda, decides whether a raised limit may be used
+  "WeatherCautionForceLevel",  # a developer value, set on the device only
 }
 
 
