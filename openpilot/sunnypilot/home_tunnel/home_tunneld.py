@@ -39,6 +39,7 @@ DEVICE_DIR = os.environ.get("HOME_TUNNEL_DIR", "/data/hometunnel")
 CONF_NAME = "tunnel.conf"
 TRUSTED_NAME = "trusted_wifi"
 CLOCK_NAME = "clock"
+SSH_NAME = "ssh_from"            # home networks that may open ssh through the tunnel; without the file nobody may
 TOOLS = ("wg", "wireguard-go")
 TICK_S = 5.0
 HEARTBEAT_S = 30.0
@@ -127,6 +128,9 @@ class HomeTunnelDaemon:
     self.guard_ok = True                     # every part of it was seen in place at the last check
     self.fw_ok = False
     self.fw_checked: float | None = None
+    self.ssh_from: tuple[str, ...] | None = None    # the networks let in now; None = not known, a run before this one may have left some
+    self.ssh_text: str = ""
+    self.ssh_retry_at, self.ssh_stuck = -1e9, False
     self.iface_ok = False
     self.retry_s, self.retry_at = 0.0, -1e9
     self.cfg: rules.Config | None = None
@@ -272,7 +276,42 @@ class HomeTunnelDaemon:
     if ok != self.guard_ok:
       self.log("home_tunnel: guard in place" if ok else "home_tunnel: GUARD NOT IN PLACE")
     self.guard_ok = ok
+    self.ensure_ssh(self.fw_checked == now)
     return reads
+
+  def ensure_ssh(self, check: bool) -> None:
+    """Ssh from the listed home networks. Not part of the guard: without it the tunnel side is dropped, which is the safe way to fail."""
+    text = self.files.read(SSH_NAME) or ""
+    wanted = rules.parse_ssh_from(text)
+    if text != self.ssh_text:
+      self.ssh_text = text
+      if left_out := rules.ssh_lines_left_out(text):
+        self.log(f"home_tunnel: {left_out} line(s) of {SSH_NAME} are not a private network and are left out")
+    if wanted == self.ssh_from and not (check and wanted):
+      return
+    if self.ssh_from == () and self.mono() < self.ssh_retry_at:
+      return
+    if wanted and self.run(rules.ssh_check_command(wanted))[0] == 0:
+      self.ssh_from = wanted
+      return
+    if not self._ssh_down() or not wanted:
+      return
+    if self._run_all(rules.ssh_commands(wanted), stop_on_failure=True):
+      self.ssh_from = wanted
+      self.log("home_tunnel: ssh from home allowed")
+    else:
+      self._ssh_down()
+      self.ssh_retry_at = self.mono() + rules.FIREWALL_CHECK_S
+      self.log("home_tunnel: ssh from home could not be allowed")
+
+  def _ssh_down(self) -> bool:
+    """Nobody is let in any more, and that has been seen. Until then it is not known, and the next tick tries again."""
+    self._run_all(rules.ssh_down_commands())
+    gone = self.run(rules.ssh_gone_command())[1].strip() == "gone"
+    if not gone and not self.ssh_stuck:
+      self.log("home_tunnel: SSH FROM HOME COULD NOT BE CLOSED, trying again")
+    self.ssh_from, self.ssh_stuck = () if gone else None, not gone
+    return gone
 
   def interface_up(self) -> bool:
     """All of it or none: a half-built interface is removed so the next try starts clean. The guard refuses meanwhile."""
@@ -333,6 +372,7 @@ class HomeTunnelDaemon:
     self.guard_up = left   # something would not go: the next tick tries again, and the state says so
     self.guard_ok = not left
     self.fw_ok, self.fw_checked, self.iface_ok, self.underlay = False, None, False, ""
+    self.ssh_from, self.ssh_retry_at = None, -1e9   # looked at again before the tunnel is used again
     self.retry_s, self.retry_at = 0.0, -1e9
     self.hs_stamp, self.hs_at, self.hs_looked = None, None, None
     self.log("home_tunnel: down" if not left else "home_tunnel: DOWN INCOMPLETE, the network may still be restricted")

@@ -37,6 +37,9 @@ PREF_TUNNEL = 100
 PREF_REFUSE = 101             # what the tunnel's table did not take is refused, never sent directly
 MOBILE_IFACES = ("ppp+", "wwan+")   # mobile data has no local network: only the tunnel's own packets may leave on it
 FW_CHAIN = "HOMETUNNEL"       # names are looked up through the tunnel or not at all
+SSH_CHAIN = "HOMETUNNELSSH"   # who at home may open ssh to the device through the tunnel; everybody else is dropped as before
+SSH_PORT = 22
+SSH_MIN_PREFIX = 16           # a home network, not half the internet
 FIREWALL_CHECK_S = 30         # the firewall part of the guard needs root to read, so it is checked less often
 MTU = 1280
 KEEPALIVE_S = 25
@@ -100,6 +103,26 @@ def parse_public_fields(text: str) -> Config:
 
 def parse_trusted(text: str) -> frozenset[str]:
   return frozenset(line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
+def parse_ssh_from(text: str) -> tuple[str, ...]:
+  """The home networks that may open ssh to the device through the tunnel, one a line. Anything but a private IPv4 network of a sensible
+  size is left out, and an empty list lets nobody in."""
+  out = set()
+  for line in text.splitlines():
+    try:
+      net = ipaddress.IPv4Network(line.split("#", 1)[0].strip())
+    except ValueError:
+      continue
+    if net.is_private and net.prefixlen >= SSH_MIN_PREFIX:
+      out.add(net)
+  return tuple(str(net) for net in sorted(out))
+
+
+def ssh_lines_left_out(text: str) -> int:
+  """how many lines of the list say something that is no such network: for one line in the log, without the text"""
+  said = [line for line in text.splitlines() if line.split("#", 1)[0].strip()]
+  return sum(not parse_ssh_from(line) for line in said)
 
 
 def want_tunnel(enabled: bool, installed: bool, wifi_name: str | None, trusted: frozenset[str], wifi_is_route: bool = True) -> bool:
@@ -283,7 +306,8 @@ def guard_down_commands() -> list[list[str]]:
 def _firewall_rules() -> list[list[str]]:
   """Each as [tool, chain, *match]. On mobile data only the tunnel's own packets leave. Names are refused unless they go
   through the tunnel or stay on the device: the resolver of an untrusted Wi-Fi sits on the local network, which the
-  routing guard lets through by design. New inbound connections from the tunnel side are dropped."""
+  routing guard lets through by design. New inbound connections from the tunnel side are dropped, but for ssh from the
+  networks in ssh_commands."""
   out = []
   for tool in ("iptables", "ip6tables"):
     out.append([tool, FW_CHAIN, "-o", "lo", "-j", "RETURN"])
@@ -317,12 +341,12 @@ def firewall_check_command() -> list[str]:
 
 def firewall_any_command() -> list[str]:
   """Root shell, exit 0 when anything of it is still there."""
-  chains = [f"{tool} -w -S {FW_CHAIN} >/dev/null 2>&1" for tool in ("iptables", "ip6tables")]
+  chains = [f"{tool} -w -S {chain} >/dev/null 2>&1" for tool, chain in (("iptables", FW_CHAIN), ("ip6tables", FW_CHAIN), ("iptables", SSH_CHAIN))]
   return ["sh", "-c", " || ".join(_firewall_tests() + chains)]
 
 
 def firewall_down_commands() -> list[list[str]]:
-  out = []
+  out = ssh_down_commands()
   for tool, chain, *match in _firewall_rules():
     if chain != FW_CHAIN:
       out.append([tool, "-w", "-D", chain, *match])
@@ -330,6 +354,33 @@ def firewall_down_commands() -> list[list[str]]:
     out.append([tool, "-w", "-F", FW_CHAIN])
     out.append([tool, "-w", "-X", FW_CHAIN])
   return out
+
+
+# -- ssh from home ------------------------------------------------------------------------------------------------------
+# A chain of its own in front of the drop rule: whatever goes wrong with it, the drop rule is what is left.
+_SSH_JUMP = ["INPUT", "-i", IFACE, "-p", "tcp", "--dport", str(SSH_PORT), "-j", SSH_CHAIN]
+
+
+def ssh_commands(networks: tuple[str, ...]) -> list[list[str]]:
+  out = [["iptables", "-w", "-N", SSH_CHAIN]]
+  out += [["iptables", "-w", "-A", SSH_CHAIN, "-s", net, "-j", "ACCEPT"] for net in networks]
+  return out + [["iptables", "-w", "-I", *_SSH_JUMP]]   # last, and at the top: the drop rule is appended
+
+
+def ssh_check_command(networks: tuple[str, ...]) -> list[str]:
+  """Root shell, exit 0 when exactly this is in place."""
+  want = "\n".join([f"-N {SSH_CHAIN}"] + [f"-A {SSH_CHAIN} -s {net} -j ACCEPT" for net in networks])
+  return ["sh", "-c", f'{" ".join(["iptables", "-w", "-C", *_SSH_JUMP])} 2>/dev/null && [ "$(iptables -w -S {SSH_CHAIN} 2>/dev/null)" = "$1" ]', "sh", want]
+
+
+def ssh_down_commands() -> list[list[str]]:
+  return [["iptables", "-w", "-D", *_SSH_JUMP], ["iptables", "-w", "-F", SSH_CHAIN], ["iptables", "-w", "-X", SSH_CHAIN]]
+
+
+def ssh_gone_command() -> list[str]:
+  """Root shell, prints "gone" when there is no such chain (one that a rule still leads to cannot be deleted). In words, because a command
+  that could not be run, or did not end, also has an exit code: iptables says 1 for "no such chain", 4 for a lock it did not get."""
+  return ["sh", "-c", f"iptables -w -S {SSH_CHAIN} >/dev/null 2>&1; [ $? -eq 1 ] && echo gone"]
 
 
 # -- the interface ------------------------------------------------------------------------------------------------------

@@ -264,6 +264,53 @@ class TestFirewall(unittest.TestCase):
     self.assertIn(["iptables", "-w", "-A", "INPUT", "-i", rules.IFACE, "-j", "DROP"], self.up)
     self.assertIn(["ip6tables", "-w", "-A", "INPUT", "-i", rules.IFACE, "-m", "state", "--state", "NEW", "-j", "DROP"], self.up)
 
+  def test_who_may_open_ssh_from_home(self):
+    parse = rules.parse_ssh_from
+    self.assertEqual(parse("192.168.9.0/24\n10.4.0.0/16  # note\n192.168.7.5\n192.168.9.0/24\n"), ("10.4.0.0/16", "192.168.7.5/32", "192.168.9.0/24"))
+    for bad in ("", "0.0.0.0/0", "8.8.8.0/24", "10.0.0.0/8", "192.168.0.0/15", "192.168.9.1/24", "fd00::/64", "home", "192.168.9.0/24; reboot"):
+      self.assertEqual(parse(bad), (), bad)
+
+  def test_ssh_is_let_in_last_and_in_front(self):
+    up = rules.ssh_commands(("192.168.9.0/24",))
+    self.assertEqual([c[2] for c in up], ["-N", "-A", "-I"])
+    self.assertEqual(up[1], ["iptables", "-w", "-A", rules.SSH_CHAIN, "-s", "192.168.9.0/24", "-j", "ACCEPT"])
+    self.assertEqual(up[2], ["iptables", "-w", "-I", "INPUT", "-i", rules.IFACE, "-p", "tcp", "--dport", "22", "-j", rules.SSH_CHAIN])
+    down = rules.firewall_down_commands()
+    self.assertEqual([down.index(c) for c in rules.ssh_down_commands()], [0, 1, 2])
+    self.assertIn(f"iptables -w -S {rules.SSH_CHAIN}", rules.firewall_any_command()[2])
+
+  def shell(self, argv, jump=0, listing="", code=0):
+    """the root shell text for real, with an `iptables` that answers -C with `jump` and -S with `listing` and `code`"""
+    with tempfile.TemporaryDirectory() as d:
+      with open(os.path.join(d, "listing"), "w") as f:
+        f.write(listing)
+      tool = os.path.join(d, "iptables")
+      with open(tool, "w") as f:
+        f.write(f'#!/bin/sh\n[ "$1" = -w ] || exit 9\ncase "$2" in -C) exit {jump};; -S) cat "{d}/listing"; exit {code};; esac\nexit 9\n')
+      os.chmod(tool, 0o755)
+      p = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False, env={**os.environ, "PATH": d + ":" + os.environ["PATH"]})
+      return p.returncode, p.stdout
+
+  def test_the_ssh_check_wants_exactly_the_list(self):
+    nets = ("10.4.0.0/16", "192.168.9.0/24")
+    lines = [f"-N {rules.SSH_CHAIN}"] + [f"-A {rules.SSH_CHAIN} -s {n} -j ACCEPT" for n in nets]
+    argv = rules.ssh_check_command(nets)
+    self.assertEqual(self.shell(argv, listing="\n".join(lines) + "\n")[0], 0)
+    self.assertNotEqual(self.shell(argv, jump=1, listing="\n".join(lines) + "\n")[0], 0)
+    self.assertNotEqual(self.shell(argv, listing="\n".join(lines[:2]) + "\n")[0], 0)
+    self.assertNotEqual(self.shell(argv, listing="\n".join(lines + [f"-A {rules.SSH_CHAIN} -j ACCEPT"]) + "\n")[0], 0)
+    self.assertNotEqual(self.shell(argv, code=1)[0], 0)
+
+  def test_ssh_counts_as_closed_only_when_the_chain_is_known_to_be_gone(self):
+    argv = rules.ssh_gone_command()
+    self.assertEqual(self.shell(argv, code=1)[1].strip(), "gone")
+    for code in (0, 4, 124, 137):       # there, no lock, ended by the time limit
+      self.assertEqual(self.shell(argv, code=code)[1], "", code)
+
+  def test_lines_left_out_are_counted(self):
+    self.assertEqual(rules.ssh_lines_left_out("# home\n\n192.168.9.0/24  # note\n"), 0)
+    self.assertEqual(rules.ssh_lines_left_out("192.168.9.0/24\n192.168.9.1/24\n0.0.0.0/0\n"), 2)
+
   def test_every_command_waits_for_the_lock(self):
     for c in self.up + rules.firewall_down_commands():
       self.assertEqual(c[1], "-w", c)

@@ -153,8 +153,10 @@ class FakeSystem:
     tool, op, chain, match = argv[0], argv[2], argv[3], argv[4:]
     if op == "-N":
       self.chains.add((tool, chain))
-    elif op in ("-A", "-I"):
+    elif op == "-A":
       self.fw.append([tool, chain, *match])
+    elif op == "-I":
+      self.fw.insert(0, [tool, chain, *match])
     elif op == "-D":
       if [tool, chain, *match] not in self.fw:
         return 1, ""
@@ -162,6 +164,8 @@ class FakeSystem:
     elif op == "-F":
       self.fw = [r for r in self.fw if not (r[0] == tool and r[1] == chain)]
     elif op == "-X":
+      if any(r[0] == tool and (r[1] == chain or r[-2:] == ["-j", chain]) for r in self.fw):
+        return 1, ""   # not empty, or a rule still leads to it
       self.chains.discard((tool, chain))
     return 0, ""
 
@@ -199,6 +203,11 @@ class FakeSystem:
       return (0 if all(r in self.fw for r in rules._firewall_rules()) else 1), ""
     if argv == rules.firewall_any_command():
       return (0 if self.fw or self.chains else 1), ""
+    if argv == rules.ssh_gone_command():
+      return (1, "") if ("iptables", rules.SSH_CHAIN) in self.chains else (0, "gone\n")
+    if argv[0] == "sh" and rules.SSH_CHAIN in argv[2]:
+      chain = [f"-N {rules.SSH_CHAIN}"] + [" ".join(["-A", *r[1:]]) for r in self.fw if r[1] == rules.SSH_CHAIN]
+      return (0 if ["iptables", *rules._SSH_JUMP] in self.fw and argv[4] == "\n".join(chain) else 1), ""
     if argv == rules.handshake_command("/x"):
       return (0, f"{PEER_KEY}\t{self.handshake}\n" if self.peer else "") if self.iface else (1, "")
     if argv == rules.probe_command():
@@ -463,7 +472,7 @@ class TestGuard(Base):
     self.assertTrue(fresh.guard_up)
     self.assertTrue(self.sys.guard_complete())
     fresh.tick()
-    for argv in rules.guard_down_commands() + rules.firewall_down_commands():
+    for argv in [c for c in rules.guard_down_commands() + rules.firewall_down_commands() if c not in rules.ssh_down_commands()]:   # those only shut a door
       self.assertFalse(self.sys.ran(argv), argv)   # a restart with the tunnel wanted has no moment without the guard
     self.assertTrue(self.sys.iface)
 
@@ -798,6 +807,171 @@ class TestDirectCheck(Base):
     self.run_for(D.HEARTBEAT_S + 5)
     self.assertGreater(self.published()["t"], first)
     self.assertLess(D.HEARTBEAT_S * 2, rules.STATE_STALE_S)
+
+
+class TestSshFromHome(Base):
+  """who gets in through the tunnel, judged by the first firewall rule that fits, as the device does"""
+  NET = "192.168.7.0/24"
+
+  def lets_in(self, src="192.168.7.9", port=22, tool="iptables", proto="tcp"):
+    import ipaddress
+
+    def fits(rule):
+      opts = dict(zip(rule[::2], rule[1::2], strict=False))
+      return (opts.get("-i", rules.IFACE) == rules.IFACE and opts.get("-p", proto) == proto and opts.get("--dport", str(port)) == str(port)
+              and ("-s" not in opts or ipaddress.ip_address(src) in ipaddress.ip_network(opts["-s"])))
+
+    def walk(chain):
+      for r in self.sys.fw:
+        if r[0] == tool and r[1] == chain and fits(r[2:]):
+          verdict = r[r.index("-j") + 1]
+          if verdict in ("ACCEPT", "DROP"):
+            return verdict
+          inner = walk(verdict)
+          if inner:
+            return inner
+      return None
+    return walk("INPUT") != "DROP"
+
+  def allow(self, text):
+    self.files.files[D.SSH_NAME] = text
+
+  def test_without_the_file_nobody_gets_in(self):
+    self.run_for(60)
+    self.assertFalse(self.lets_in())
+    self.assertNotIn(("iptables", rules.SSH_CHAIN), self.sys.chains)
+    self.assertTrue(self.d.guard_ok)
+
+  def test_only_ssh_and_only_from_the_listed_network(self):
+    self.allow(f"# home\n{self.NET}\n")
+    self.run_for(10)
+    self.assertTrue(self.lets_in() and self.d.guard_ok and self.sys.guard_complete())
+    self.assertFalse(self.lets_in(src="192.168.8.9"))
+    self.assertFalse(self.lets_in(port=5555))
+    self.assertFalse(self.lets_in(proto="udp"))
+    self.assertFalse(self.lets_in(tool="ip6tables"))
+
+  def test_a_changed_or_emptied_list_counts_at_the_next_look(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    self.allow("192.168.8.0/24")
+    self.run_for(5)
+    self.assertFalse(self.lets_in())
+    self.assertTrue(self.lets_in(src="192.168.8.9"))
+    self.allow("")
+    self.run_for(5)
+    self.assertFalse(self.lets_in(src="192.168.8.9"))
+    self.assertNotIn(("iptables", rules.SSH_CHAIN), self.sys.chains)
+
+  def test_what_a_run_before_left_behind_goes(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    del self.files.files[D.SSH_NAME]
+    self.d = D.HomeTunnelDaemon(self.params, self.sys.root, self.files, wall_clock=lambda: self.wall, mono_clock=lambda: self.mono,
+                                log=self.logs.append, plain=self.sys.plain)
+    self.d.start()
+    self.run_for(5)
+    self.assertFalse(self.lets_in())
+
+  def test_put_back_within_the_check_interval_and_never_stacked(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    self.sys.fw.remove(["iptables", *rules._SSH_JUMP])
+    self.run_for(rules.FIREWALL_CHECK_S + 5)
+    self.assertTrue(self.lets_in())
+    self.sys.fw.remove(["iptables", rules.FW_CHAIN, "-p", "udp", "--dport", "53", "-j", "REJECT"])     # the guard is built again
+    self.run_for(rules.FIREWALL_CHECK_S + 5)
+    self.assertTrue(self.lets_in() and self.sys.guard_complete())
+    self.assertEqual(self.sys.fw.count(["iptables", *rules._SSH_JUMP]), 1)
+
+  def test_when_it_cannot_be_put_in_place_the_door_stays_shut_and_the_guard_is_fine(self):
+    self.allow(self.NET)
+    self.sys.fail = lambda argv: argv[0] == "iptables" and argv[2] == "-I" and rules.SSH_CHAIN in argv
+    self.run_for(40)
+    self.assertFalse(self.lets_in())
+    self.assertTrue(self.d.guard_ok)
+    self.sys.fail = lambda argv: False
+    self.run_for(rules.FIREWALL_CHECK_S + 5)
+    self.assertTrue(self.lets_in())
+
+  def test_at_home_and_switched_off_nothing_of_it_is_left(self):
+    self.allow(self.NET)
+    for leave in ("wifi", "switch"):
+      self.sys.wifi, self.sys.route = None, MOBILE_ROUTE
+      self.params.values[D.ENABLED_KEY] = True
+      self.run_for(10)
+      self.assertTrue(self.lets_in())
+      if leave == "wifi":
+        self.sys.wifi, self.sys.route = "Home Net", WIFI_ROUTE
+      else:
+        self.params.values[D.ENABLED_KEY] = False
+      self.run_for(10)
+      self.assertTrue(self.sys.clean(), leave)
+
+  def nothing_of_ssh_works(self, argv):
+    return any(rules.SSH_CHAIN in a for a in argv)
+
+  def test_a_closing_that_fails_is_tried_until_it_is_closed(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    self.sys.fail = self.nothing_of_ssh_works
+    self.allow("")
+    self.run_for(20)
+    self.assertTrue(self.lets_in())        # it could not be closed ...
+    self.assertEqual(sum("COULD NOT BE CLOSED" in x for x in self.logs), 1)
+    self.sys.fail = lambda argv: False
+    self.run_for(5)
+    self.assertFalse(self.lets_in())       # ... and is at the first chance
+    n = self.sys.count(rules.ssh_gone_command())
+    self.run_for(60)
+    self.assertEqual(self.sys.count(rules.ssh_gone_command()), n)
+
+  def test_left_by_a_run_before_and_the_first_try_fails(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    del self.files.files[D.SSH_NAME]
+    self.d = D.HomeTunnelDaemon(self.params, self.sys.root, self.files, wall_clock=lambda: self.wall, mono_clock=lambda: self.mono,
+                                log=self.logs.append, plain=self.sys.plain)
+    self.d.start()
+    self.sys.fail = self.nothing_of_ssh_works
+    self.run_for(5)
+    self.sys.fail = lambda argv: False
+    self.run_for(5)
+    self.assertFalse(self.lets_in())
+
+  def test_not_closed_at_home_is_closed_when_the_tunnel_comes_back(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    self.sys.fail = lambda argv: argv[0] == "iptables" and rules.SSH_CHAIN in argv
+    self.sys.wifi, self.sys.route = "Home Net", WIFI_ROUTE
+    self.run_for(5)
+    self.allow("")
+    self.sys.wifi, self.sys.route = None, MOBILE_ROUTE
+    self.run_for(5)
+    self.sys.fail = lambda argv: False
+    self.run_for(10)
+    self.assertFalse(self.lets_in())
+
+  def test_a_failing_start_is_not_tried_every_tick(self):
+    self.allow(self.NET)
+    self.sys.fail = lambda argv: argv[0] == "iptables" and argv[2] == "-I" and rules.SSH_CHAIN in argv
+    self.run_for(120)
+    self.assertLessEqual(self.sys.count(rules.ssh_commands((self.NET,))[-1]), 5)
+
+  def test_a_line_that_is_no_network_is_said_once_and_not_repeated_in_the_log(self):
+    self.allow(f"{self.NET}\n192.168.9.1/24\n")
+    self.run_for(60)
+    self.assertTrue(self.lets_in())
+    said = [x for x in self.logs if D.SSH_NAME in x]
+    self.assertEqual(len(said), 1)
+    self.assertNotIn("192.168", said[0])
+
+  def test_it_is_not_asked_every_tick(self):
+    self.allow(self.NET)
+    self.run_for(10)
+    n = self.sys.count(rules.ssh_check_command((self.NET,)))
+    self.run_for(120)
+    self.assertLessEqual(self.sys.count(rules.ssh_check_command((self.NET,))) - n, 5)
 
 
 if __name__ == "__main__":
