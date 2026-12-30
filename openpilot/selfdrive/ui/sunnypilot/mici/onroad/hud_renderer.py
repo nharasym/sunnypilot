@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import math
 import time  # HL-FEAT(bsm-hold): the hold's clock (monotonic; ruff bans time.time, rl.get_time() needs a window)
+import numpy as np  # HL-FEAT(truck-room-icon)
 import raylib_nb as rl
 
 from openpilot.cereal import log
@@ -14,6 +15,7 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer, WHEEL_S
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import max_speed_badge as msb  # HL-FEAT(max-speed-badge)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import status_drum as sd  # HL-FEAT(status-drum)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad import stop_sign_icon as ssi  # HL-FEAT(stop-sign)
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import truck_room_icon as tri  # HL-FEAT(truck-room-icon)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.blind_spot_hold import BSM_HOLD_S, HeldFlag  # HL-FEAT(bsm-hold)
 from openpilot.sunnypilot.home_tunnel import status_text as tunnel_text  # HL-FEAT(home-tunnel)
 from openpilot.sunnypilot.road_weather import notice as weather_text  # HL-FEAT(road-weather)
@@ -21,6 +23,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.onroad.egpu_display import (GPU_AMBE
                                                                         EgpuDisplay, EgpuView)
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.startup_phases import BADGE_STYLE, BALL_LANE_PX
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
+from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP  # HL-FEAT(truck-room-icon)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -153,6 +156,14 @@ class TurnIntentSP(Widget):
                         self._rotation_filter.x, rl.Color(255, 255, 255, int(255 * self._alpha_filter.x)))
 
 
+def _texture(rgba: np.ndarray) -> rl.Texture:
+  """HL-FEAT(truck-room-icon): a picture made in code, as in upstream's glow_highlight_texture."""
+  h, w = rgba.shape[:2]
+  texture = rl.load_texture_from_image(rl.Image(None, w, h, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
+  rl.update_texture(texture, rgba)
+  return texture
+
+
 class HudRendererSP(HudRenderer):
   def __init__(self):
     super().__init__()
@@ -170,6 +181,8 @@ class HudRendererSP(HudRenderer):
     self._max_speed_text: str | None = None  # HL-FEAT(max-speed-badge)
     self._stop_sign: str | None = None  # HL-FEAT(stop-sign): None / hollow / solid (stop_sign_icon.icon_state)
     self._stop_caption: str | None = None  # HL-FEAT(stop-sign): the hold caption at the top centre
+    self._truck_room: tuple[int, float] | None = None  # HL-FEAT(truck-room-icon): the side the car is pushed to and the icon's brightness
+    self._truck_room_textures = {side: _texture(tri.picture(side)) for side in (tri.LEFT, tri.RIGHT)}
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -195,6 +208,12 @@ class HudRendererSP(HudRenderer):
     self._stop_caption = (ssi.hold_caption(sm.alive['longitudinalPlanSP'] and sm.valid['longitudinalPlanSP'],
                                            str(sm['longitudinalPlanSP'].stopSign.state))
                           if ui_state.received_since_started("carState") else None)
+
+    # HL-FEAT(truck-room-icon): only while the car is being kept over (truck_room.py writes its share every model frame)
+    room = sm['modelDataV2SP'].truckRoom
+    self._truck_room = (tri.icon(sm.alive['modelDataV2SP'] and sm.valid['modelDataV2SP'], UIStateSP.lateral_active(ui_state),
+                                 room.share, room.bandLeft, room.bandRight)
+                        if ui_state.received_since_started("modelDataV2SP") else None)
 
     # HL-FEAT(egpu-quiet): a new start resets the heat latch, the last temps, the power verdict, the green minute and (r90) the
     # no-card minute. Keyed on ui_state.started_time (stamped at every start edge), not on a started edge seen here: this HUD only
@@ -372,9 +391,18 @@ class HudRendererSP(HudRenderer):
     rl.draw_text_ex(self._font_semi_bold, text, rl.Vector2(x + ssi.CAPTION_PAD_X, y + ssi.CAPTION_PAD_Y), ssi.CAPTION_SIZE, 0,
                     rl.Color(255, 255, 255, 240))
 
+  def _draw_truck_room(self, rect: rl.Rectangle) -> None:
+    """HL-FEAT(truck-room-icon): under Blendful's box, on the side the car is pushed to; hidden while an alert owns the screen, like the box."""
+    if self._truck_room is None or not self._can_draw_top_icons:
+      return
+    side, k = self._truck_room
+    x, y = tri.position(rect.x, rect.y, rect.width, side)
+    rl.draw_texture_ex(self._truck_room_textures[side], rl.Vector2(x, y), 0.0, 1.0, rl.Color(255, 255, 255, int(255 * k)))
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self._draw_max_speed(rect)
+    self._draw_truck_room(rect)  # HL-FEAT(truck-room-icon)
     self._draw_stop_sign(rect)  # HL-FEAT(stop-sign): right of the box, under the blind-spot glyphs
     self._draw_stop_caption(rect)  # HL-FEAT(max-speed-badge): before the blind-spot glyphs, which draw on top
     self.blind_spot_indicators.render(rect)

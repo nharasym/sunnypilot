@@ -311,6 +311,10 @@ class TestTheLoop(unittest.TestCase):
       with open(os.path.join(root, src)) as f:
         self.assertIn("VisionIpcClient(", f.read(), src)
       self.assertIn(name, process.CAMERA_CLIENTS)
+    # HL-FEAT(truck-cam): reads it through the stop line finder's frame_source
+    with open(os.path.join(root, "sunnypilot/truck_cam/truck_camd.py")) as f:
+      self.assertIn("frame_source()", f.read())
+    self.assertIn("truck_camd", process.CAMERA_CLIENTS)
     with open(os.path.join(root, "system/manager/process_config.py")) as f:
       config = f.read()
     for name in process.CAMERAS + process.CAMERA_CLIENTS:

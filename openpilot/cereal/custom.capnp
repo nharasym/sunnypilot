@@ -840,6 +840,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
       tail @2 :Float32;    # m ahead of our bumper, carried on by its speed when out of view; 255 = nothing tracked
       length @3 :Float32;  # m, the part of the body the radar has seen
       speed @4 :Float32;   # m/s over the ground
+      camera @5 :Bool;     # HL-FEAT(truck-cam): the road camera says it is a truck
     }
 
     enum Reason {
@@ -890,7 +891,32 @@ struct CustomReserved15 @0xbd443b539493bc68 {
 struct CustomReserved16 @0xfc6241ed8877b611 {
 }
 
-struct CustomReserved17 @0xa30662f84033036c {
+# HL-FEAT(truck-cam): the vehicles in the two next lanes, followed by radar, and what the road camera says about each
+# (openpilot/sunnypilot/truck_cam/), with the TruckRoom or the TruckRoomCamera switch on. One reader: Truck Room, with the second one on.
+# One message per frame of the driving model while there is such a vehicle, one a second otherwise. No position and no picture are in here.
+struct TruckCamSP @0xa30662f84033036c {
+  version @0 :UInt16;         # truck_model.VERSION
+  state @1 :State;
+  faults @2 :UInt32;          # passes that ended in an error since the program started
+  execTimeMs @3 :Float32;     # the look of this pass, 0 = none
+  vehicles @4 :List(Vehicle); # at most 3 on each side, left ones first, nearest first
+
+  struct Vehicle {
+    number @0 :UInt32;        # the same as long as it is followed
+    right @1 :Bool;           # in the lane to our right, else to our left
+    ahead @2 :Float32;        # m from our front bumper to the end of it that faces us
+    speed @3 :Float32;        # m/s over the ground
+    score @4 :Float32;        # the mean of the last looks; above truck_model.CUT = a truck
+    looks @5 :UInt8;          # how many that is
+    truck @6 :Bool;           # a truck, bus, box truck or motorhome
+  }
+
+  enum State {
+    idle @0;                  # too slow, or no radar or lanes
+    looking @1;
+    noCalibration @2;
+    noCamera @3;              # the camera type is not known, its picture stream is not there, or the picture has another size
+  }
 }
 
 # HL-FEAT(stop-line): what the stop line finder saw in one forward-camera frame (openpilot/sunnypilot/stop_line/), with the

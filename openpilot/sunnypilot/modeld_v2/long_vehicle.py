@@ -4,7 +4,8 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-# HL-FEAT(truck-room): finds a long vehicle (a semi) in the lane next to ours from the car's forward radar alone.
+# HL-FEAT(truck-room): finds a long vehicle (a semi) in the lane next to ours from the car's forward radar.
+# HL-FEAT(truck-cam): or takes the road camera's word for it (truck_cam/), which comes much sooner; where it is stays the radar's.
 # A car gives returns at one spot, its tail. A semi gives returns at one speed spread along its body, so a spread of more than MIN_SPAN
 # means a long vehicle. The radar looks forward: the tail leaves its view 8 to 10 m ahead of our bumper, the front of the truck stays in
 # view for longer, and beside the cab there is nothing. So the tail is carried on by the truck's own speed, and put right by whatever
@@ -37,9 +38,16 @@ CONFIRM_RANGE = 30.0  # m: tail no further ahead than this when the spread is co
 TAIL_JUMP = 2.5  # m: a nearest return this much ahead of the carried tail is another part of the body
 OUR_LENGTH = 5.0  # m
 FORGET = 1.0  # s without a return: a vehicle not found to be long is dropped
-FORGET_LONG = 5.0  # s without a return: a long one is dropped,
-FORGET_LIT = 15.0  # s: or after this when the blind spot light says something is still beside us
+FORGET_LONG = 5.0  # s without a return: a long one is dropped where the radar should see it, or once the blind spot light has gone out,
+FORGET_BESIDE = 12.0  # s: or after this with its tail nearer than BESIDE. The radar sees little of a truck there, and the light says nothing
+# when it stays off: on nine logged drives it never came on for 57 of the 87 trucks we went past. (5 s let go of 6 trucks still beside us.)
+FORGET_LIT = 15.0  # s: or after this when the light says something is still beside us
+BESIDE = 5.0  # m ahead of our bumper
 LIGHT_GAP = 2.0  # s: the light may blink off this long
+CAMERA_NEAR = 10.5  # m: nearer than this its silence means nothing: it speaks of nothing nearer than 8 m (vehicle_watch.NEAREST), and a carried
+# tail may be 2.5 m off
+CAMERA_SILENT = 2.0  # s without a word about a vehicle further off than that: its answer is dropped
+CAMERA_PLACE, CAMERA_SPEED = 4.0, 3.0  # m, m/s: a vehicle the camera program speaks of, this near the one followed here, is the same one
 ALONE = 5.0  # s with the tail in view and nothing ahead of it: whatever was long has gone, this is a car
 # Beside us, between the blind spot light and the radar's view, nothing sees a vehicle: anything seen on a side is taken to be there for BUSY.
 # (Logged: 9 of 10 vehicles that came past showed up on the radar within 8 s of the light going out.)
@@ -50,6 +58,7 @@ STEADY = 4  # frames of returns that make a vehicle on a side
 STEADY_REFLECTION = 30  # frames
 REFLECTION_RANGE = 9.0  # m
 SIDE_RANGE = 25.0  # m ahead: a vehicle nearer than this counts as beside us
+REFLECTS = 15.0  # m ahead: a truck that only the camera knows sends no reflections to our other side from further away than this
 ONCOMING_SPEED = -10.0  # m/s over the ground
 ONCOMING_RANGE = 80.0  # m
 
@@ -69,6 +78,8 @@ class SideTrack:
 
   def _new_body(self) -> None:
     self.found = False
+    self.camera = False  # HL-FEAT(truck-cam): the camera says it is a truck
+    self.silent = 0.0  # s since it last said anything about this one
     self.count, self.length, self.alone = 0, 0.0, 0.0
     self.body = np.zeros(int(BODY / BIN) + 1, dtype=bool)  # where along the body there has been a return
     self.tail_at = np.zeros(2)  # sum and number of the lateral places seen: of the tail,
@@ -91,8 +102,19 @@ class SideTrack:
       return False
     return bool(self.tail_at[0] / self.tail_at[1] - self.front_at[0] / self.front_at[1] >= SIDE_VIEW)
 
-  def update(self, dt: float, v_ego: float, x: np.ndarray, speed: np.ndarray, lateral: np.ndarray, blind_spot: bool) -> None:
-    """x, speed over the ground and lateral (metres from the middle of our lane, always positive) of the returns in this next lane."""
+  def _forget(self) -> float:
+    """How long this one is kept without a return."""
+    if not self.found:
+      return FORGET
+    if self.rear < 0.0 and self.unlit < LIGHT_GAP:
+      return FORGET_LIT
+    went_out = LIGHT_GAP <= self.unlit < self.unseen  # it was on since the last return, and is off now
+    return FORGET_BESIDE if self.rear < BESIDE and not went_out else FORGET_LONG
+
+  def update(self, dt: float, v_ego: float, x: np.ndarray, speed: np.ndarray, lateral: np.ndarray, blind_spot: bool,
+             camera: tuple[tuple[float, float, bool], ...] | None = None) -> None:
+    """x, speed over the ground and lateral (metres from the middle of our lane, always positive) of the returns in this next lane.
+    camera: (distance, speed, is it a truck) of the vehicles in it that the camera has an answer for; None = the camera is switched off."""
     if self.rear is not None:
       self.rear += (self.speed - v_ego) * dt
       self.unseen += dt
@@ -129,16 +151,22 @@ class SideTrack:
           self.length = max(self.length, float(along[-1]))
         if along[-1] > MIN_SPAN:
           self.alone = 0.0
-        elif TAIL_VIEW[0] < self.rear < TAIL_VIEW[1]:
+        elif TAIL_VIEW[0] < self.rear < TAIL_VIEW[1] and not self.camera:
           self.alone += dt
           if self.alone > ALONE:
             self._new_body()
-    if self.count >= CONFIRM and self.one_body():
+    radar_says = self.count >= CONFIRM and self.one_body()
+    said = next((truck for ahead, over_ground, truck in camera or () if abs(ahead - self.rear) < CAMERA_PLACE and abs(over_ground - self.speed) < CAMERA_SPEED), None)
+    self.silent = 0.0 if said is not None or self.rear < CAMERA_NEAR else self.silent + dt
+    if said is None:  # HL-FEAT(truck-cam): no word is not a no beside us, out of the camera's view. Further off, or switched off, it is
+      said = self.camera and camera is not None and self.silent < CAMERA_SILENT
+    if self.camera and not said:
+      self.found = False  # unless the radar knows it too, below
+    self.camera = said
+    if radar_says or self.camera:
       self.found = True
 
-    lit = self.rear < 0.0 and self.unlit < LIGHT_GAP
-    forget = (FORGET_LIT if lit else FORGET_LONG) if self.found else FORGET
-    if self.unseen > forget or self.front < -OUR_LENGTH or self.rear > MAX_RANGE:
+    if self.unseen > self._forget() or self.front < -OUR_LENGTH or self.rear > MAX_RANGE:
       self.reset()
 
 
@@ -152,18 +180,26 @@ class LongVehicleFinder:
   def reset(self) -> None:
     self.__init__()
 
-  def update(self, dt: float, points: np.ndarray, v_ego: float, left_line: np.ndarray, right_line: np.ndarray, blind_spot: dict[int, bool]) -> None:
+  def update(self, dt: float, points: np.ndarray, v_ego: float, left_line: np.ndarray, right_line: np.ndarray, blind_spot: dict[int, bool],
+             camera: tuple[tuple[int, float, float, bool], ...] | None = None) -> None:
     """points: (n, 3) of the radar's distance, lateral place (+ = left, as the radar has it) and relative speed.
-    left_line, right_line: our lane's lines at X_IDXS, + = right."""
+    left_line, right_line: our lane's lines at X_IDXS, + = right. camera: (side, distance, speed, is it a truck), as camera_trucks gives them;
+    None = switched off."""
     x, speed = points[:, 0], v_ego + points[:, 2]
     lateral = -points[:, 1] - np.interp(x + RADAR_TO_CAMERA, X_IDXS, (left_line + right_line) / 2)
     moving = (speed > MIN_OTHER_SPEED) & (x < MAX_RANGE)
     for side, track in self.sides.items():
       k = moving & (lateral * side > NEXT_LANE[0]) & (lateral * side < NEXT_LANE[1])
-      track.update(dt, v_ego, x[k], speed[k], lateral[k] * side, blind_spot[side])
+      track.update(dt, v_ego, x[k], speed[k], lateral[k] * side, blind_spot[side], None if camera is None else tuple(c[1:] for c in camera if c[0] == side))
     for side, track in self.sides.items():
       self._look(dt, side, x, speed, lateral * side, blind_spot[side])
-      self.occupied[side] = self.busy[side] > 0.0 or track.found
+      self.occupied[side] = self.busy[side] > 0.0 or self.close(side)
+
+  def close(self, side: int, within: float = SIDE_RANGE) -> bool:
+    """HL-FEAT(truck-cam): a truck on this side that matters to a car about to move toward it. The radar knows one only when it is near; the
+    camera already does when it is far ahead."""
+    track = self.sides[side]
+    return track.found and (not track.camera or track.rear < within)
 
   def _look(self, dt: float, side: int, x: np.ndarray, speed: np.ndarray, lateral: np.ndarray, blind_spot: bool) -> None:
     """Is there anything on this side, for a car that is about to move toward it. Stopped vehicles are not seen: a barrier looks the same."""
@@ -172,7 +208,7 @@ class LongVehicleFinder:
     oncoming = lane & (speed < ONCOMING_SPEED) & (x < ONCOMING_RANGE)
     needed = STEADY
     other = self.sides[-side]
-    if near.any() and not oncoming.any() and other.found and (np.abs(speed[near] - other.speed) < SAME_SPEED).all() and (x[near] < REFLECTION_RANGE).all():
+    if near.any() and not oncoming.any() and self.close(-side, REFLECTS) and (np.abs(speed[near] - other.speed) < SAME_SPEED).all() and (x[near] < REFLECTION_RANGE).all():
       needed = STEADY_REFLECTION
     self.steady[side] = min(self.steady[side] + 1, STEADY_REFLECTION) if near.any() or oncoming.any() else max(self.steady[side] - 1, 0)
     if blind_spot or ((near.any() or oncoming.any()) and self.steady[side] >= needed):

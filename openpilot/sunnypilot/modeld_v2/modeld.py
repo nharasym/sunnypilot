@@ -43,7 +43,7 @@ from openpilot.selfdrive.modeld.modeld import ChestnutGpuState
 from openpilot.sunnypilot.modeld_v2.fill_model_msg import fill_model_msg, fill_pose_msg, PublishState, get_curvature_from_output
 from openpilot.sunnypilot.modeld_v2.parse_model_outputs import Parser
 from openpilot.sunnypilot.modeld_v2.blendful import Blendful
-from openpilot.sunnypilot.modeld_v2.truck_room import TruckRoom, radar_points  # HL-FEAT(truck-room)
+from openpilot.sunnypilot.modeld_v2.truck_room import TruckRoom, camera_trucks, radar_points  # HL-FEAT(truck-room), HL-FEAT(truck-cam)
 from openpilot.sunnypilot.modeld_v2.long_vehicle import LEFT, RIGHT  # HL-FEAT(truck-room)
 from openpilot.sunnypilot.modeld_v2.constants import ModelConstants, Plan
 from openpilot.sunnypilot.modeld_v2.meta_helper import load_meta_constants
@@ -367,7 +367,8 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "radarTracks"])  # HL-FEAT(truck-room): radarTracks
+                  "carControl", "controlsState", "lateralDelay", "radarTracks",
+                  "truckCamSP"])  # HL-FEAT(truck-room): radarTracks; HL-FEAT(truck-cam): truckCamSP, judged by its age, never waited for
 
   publish_state = PublishState()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
@@ -407,6 +408,7 @@ def main(demo=False):
   blendful = Blendful()
   blendful_enabled = False
   truck_room = TruckRoom()  # HL-FEAT(truck-room)
+  truck_room_camera = False  # HL-FEAT(truck-cam)
   turn_clear_pending = False
   turn_clear_due = False
 
@@ -455,6 +457,7 @@ def main(demo=False):
       blendful_enabled = params.get_bool("Blendful")
       blendful.set_low_speed(params.get("BlendfulLowSpeed", return_default=True))  # HL-FEAT(blendful-low-speed): unset = on
       truck_room.enabled = blendful_enabled and params.get_bool("TruckRoom")  # HL-FEAT(truck-room)
+      truck_room_camera = truck_room.enabled and params.get_bool("TruckRoomCamera")  # HL-FEAT(truck-cam)
     lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
@@ -547,7 +550,8 @@ def main(demo=False):
       blendful.band = truck_room.update(meta_main.timestamp_eof * 1e-9, radar_points(sm, sm.logMonoTime['carState'] * 1e-9) if truck_room.enabled else None,
                                         v_ego, sm['carControl'].latActive, not blendful_active or cs.leftBlinker or cs.rightBlinker,
                                         {LEFT: cs.leftBlindspot, RIGHT: cs.rightBlindspot}, model_output,
-                                        blendful.l_prob * blendful.r_prob > 0.5, blendful.model_curvature)
+                                        blendful.l_prob * blendful.r_prob > 0.5, blendful.model_curvature,
+                                        camera_trucks(sm, sm.logMonoTime['carState'] * 1e-9) if truck_room_camera else None)
       action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
                                            partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled))
       prev_action = action

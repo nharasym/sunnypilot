@@ -23,7 +23,7 @@ from openpilot.sunnypilot.modeld_v2.blendful import Blendful
 from openpilot.sunnypilot.modeld_v2.constants import ModelConstants
 from openpilot.sunnypilot.modeld_v2.long_vehicle import BUSY, LEFT, RIGHT, STEADY
 from openpilot.sunnypilot.modeld_v2.truck_room import (AGAINST_FRAMES, FAR, HALF_WIDTH, MIN_GAP, MIN_ROOM, NEAR, NO_BAND, RADAR_MAX_AGE, SPEED_OFF, SPEED_ON, START, TRUCK_GONE,
-                                                       Reason, TruckRoom, radar_points)
+                                                       START_CAMERA, STAY_CAMERA, Reason, TruckRoom, camera_trucks, radar_points)
 
 X = np.array(ModelConstants.X_IDXS)
 T = np.array(ModelConstants.T_IDXS)
@@ -73,13 +73,15 @@ class Pass:
     self.room.enabled = True
     self.t, self.v, self.lat, self.lane_change, self.both_lines, self.curvature = 100.0, V, True, False, True, 0.0
     self.lights, self.radar, self.extra, self.out, self.car = {LEFT: False, RIGHT: False}, True, [], frame(), 0.0
+    self.camera = False  # HL-FEAT(truck-cam): the camera program knows it
 
   def step(self, seconds=DT):
     for _ in range(max(1, round(seconds / DT))):
       self.t += DT
       self.tail += self.closing * DT
       points = np.vstack([semi(self.side, self.tail, self.closing, self.car), np.array(self.extra, dtype=np.float64).reshape(-1, 3)]) if self.radar else None
-      band = self.room.update(self.t, points, self.v, self.lat, self.lane_change, self.lights, self.out, self.both_lines, self.curvature)
+      says = None if not self.camera else ((self.side, self.tail, self.v + self.closing, True),) if self.tail > 8.0 else ()
+      band = self.room.update(self.t, points, self.v, self.lat, self.lane_change, self.lights, self.out, self.both_lines, self.curvature, says)
     return band
 
   def beside(self):
@@ -87,6 +89,119 @@ class Pass:
       self.step()
     assert self.room.reason == Reason.active and self.room.share == 1.0, (self.room.reason, self.room.share)
     return self
+
+
+class TestTheCamera(unittest.TestCase):  # HL-FEAT(truck-cam)
+  def test_the_move_starts_sooner_and_is_done_before_the_truck(self):
+    for side in (LEFT, RIGHT):
+      starts, done = {}, {}
+      for camera in (False, True):
+        p = Pass(side, tail=45.0)
+        p.camera = camera
+        while p.room.share < 1.0:
+          p.step()
+          starts.setdefault(camera, p.tail if p.room.share > 0.0 else None) if p.room.share > 0.0 else None
+        done[camera] = p.tail
+      self.assertAlmostEqual(starts[False], START, delta=0.5)
+      self.assertAlmostEqual(starts[True], START_CAMERA, delta=0.5)
+      self.assertGreater(done[True], 15.0)         # m still to go to its tail
+
+  def test_switched_off_beside_a_van_the_car_goes_back(self):
+    p = Pass(tail=22.0, closing=0.0)
+    p.out, p.camera = frame(), True
+    with mock.patch.object(truck_room_module, "START", 0.0):        # no semi by radar in this test: the camera's word alone
+      p.step(3.0)
+      self.assertEqual(p.room.share, 1.0)
+      p.camera = False
+      p.step(3.5)
+      self.assertEqual(p.room.share, 0.0)
+
+  def test_following_a_truck_at_the_line_does_not_go_to_and_fro(self):
+    p, rng, starts, last = Pass(tail=START_CAMERA + 0.3, closing=0.0), np.random.default_rng(4), 0, 0.0
+    p.camera = True
+    place = p.tail
+    for _ in range(round(60 / DT)):
+      p.tail = place - 0.3 + rng.normal(0.0, 0.15)
+      p.step()
+      starts, last = starts + (last == 0.0 < p.room.share), p.room.share
+    self.assertLessEqual(starts, 1)
+    self.assertEqual(p.room.share, 1.0)
+    p.tail, p.closing = place, 1.0
+    while p.tail < STAY_CAMERA - 0.5:
+      p.step()
+    self.assertEqual(p.room.share, 1.0)
+    p.step(4.5)                                      # past the farther line: back in 3 s
+    self.assertEqual(p.room.share, 0.0)
+
+  def test_the_other_side_is_the_mirror_image(self):
+    a, b = Pass(LEFT, tail=45.0), Pass(RIGHT, tail=45.0)
+    a.camera = b.camera = True
+    while a.tail > -45.0:
+      left, right = a.step(), b.step()
+      self.assertAlmostEqual(left[0], -right[1], places=9)
+      self.assertAlmostEqual(left[1], -right[0], places=9)
+      self.assertEqual(a.room.reason, b.room.reason)
+    self.assertEqual(a.room.share, 0.0)
+
+  def test_the_limits_are_the_same(self):
+    for change in ({"lane_change": True}, {"v": SPEED_OFF - 1.0}, {"lights": {LEFT: True, RIGHT: False}}, {"both_lines": False}, {"radar": False}, {"lat": False}):
+      p = Pass(tail=20.0, closing=0.0)
+      p.camera = True
+      for k, v in change.items():
+        setattr(p, k, v)
+      p.step(4.0)
+      self.assertEqual(p.room.share, 0.0, change)
+    p = Pass(tail=20.0)
+    p.camera = True
+    self.assertGreaterEqual(p.step(2.5)[0], -FAR)
+
+  def test_a_plan_toward_the_truck_far_from_it_is_a_pause_and_near_it_the_end(self):
+    for tail, again in ((START_CAMERA - 2.0, True), (START - 3.0, False)):
+      p = Pass(tail=tail, closing=0.0)
+      p.camera = True
+      p.step(3.0)
+      self.assertEqual(p.room.share, 1.0)
+      p.out = frame(plan=0.4)                      # past something on our other side, or the end of a lane change
+      p.step(1.5)
+      self.assertEqual((p.room.reason, p.room.share), (Reason.modelAgainst, 0.0))
+      p.out = frame()
+      p.step(0.5)
+      self.assertEqual(p.room.share, 0.0)          # not at the first calm frame
+      p.step(3.0)
+      self.assertEqual(p.room.share, 1.0 if again else 0.0, tail)
+
+  def test_a_pause_begun_just_short_of_the_line_ends_all_the_same(self):
+    p = Pass(tail=START + 4.0)
+    p.camera = True
+    p.out = frame(plan=0.4)
+    p.step(0.2)
+    self.assertEqual(p.room.reason, Reason.modelAgainst)
+    p.out = frame()
+    while p.tail > 5.0:
+      p.step()
+    self.assertEqual((p.room.reason, p.room.share), (Reason.active, 1.0))
+
+  def test_still_against_it_when_we_get_near_is_the_end_too(self):
+    p = Pass(tail=START + 2.0, closing=-2.0)
+    p.camera = True
+    p.out = frame(plan=0.4)
+    while p.tail > START - 1.0:
+      p.step()
+    p.out = frame()
+    p.step(3.0)
+    self.assertEqual((p.room.reason, p.room.share), (Reason.modelAgainst, 0.0))
+
+  def test_no_answer_when_in_doubt(self):
+    def ask(age=0.1, seen=True, valid=True, **vehicle):
+      v = NS(**{"right": True, "ahead": 30.0, "speed": 28.0, "looks": 6, "truck": True, **vehicle})
+      sm = type("SM", (), {"__getitem__": lambda s, k: NS(vehicles=[v])})()
+      sm.seen, sm.valid, sm.logMonoTime = {"truckCamSP": seen}, {"truckCamSP": valid}, {"truckCamSP": (100.0 - age) * 1e9}
+      return camera_trucks(sm, 100.0)
+    self.assertEqual(ask(), ((RIGHT, 30.0, 28.0, True),))
+    self.assertEqual(ask(right=False, truck=False), ((LEFT, 30.0, 28.0, False),))
+    for bad in ({"age": 0.6}, {"seen": False}, {"valid": False}, {"looks": 3}, {"ahead": float("nan")}, {"speed": None}):
+      self.assertEqual(ask(**bad), (), bad)
+    self.assertEqual(camera_trucks(None, 0.0), ())
 
 
 class TestBand(unittest.TestCase):
@@ -249,7 +364,7 @@ class TestReasons(unittest.TestCase):
 
   def test_the_next_truck_on_the_other_side_waits_for_the_middle(self):
     p = Pass().beside()
-    sides = {s: NS(found=s == LEFT, rear=0.0, length=18.0, speed=V) for s in (LEFT, RIGHT)}
+    sides = {s: NS(found=s == LEFT, rear=0.0, length=18.0, speed=V, camera=False) for s in (LEFT, RIGHT)}
     p.room.finder = NS(sides=sides, occupied={LEFT: True, RIGHT: False}, update=lambda *a: None, reset=lambda: None)
     before, seen, middle = p.room.share, False, False
     for _ in range(round(6.0 / DT)):
@@ -479,7 +594,12 @@ class TestWiring(unittest.TestCase):
     self.assertEqual(src.count("blendful.band = truck_room.update("), 1)
     self.assertLess(src.index("blendful.band = truck_room.update("), src.index("partial(blendful.update"))
     self.assertEqual(src.count("truck_room.fill(mdv2sp_send.modelDataV2SP.truckRoom)"), 1)
-    self.assertRegex(src, r'SubMaster\(\[[^\]]*"radarTracks"\]\)')
+    self.assertRegex(src, r'SubMaster\(\[[^\]]*"radarTracks",\s*"truckCamSP"\]\)')
+    # HL-FEAT(truck-cam): its own switch, nothing without Truck Room, and never waited for
+    camera = "truck_room_camera = truck_room.enabled and params.get_bool('TruckRoomCamera')"
+    self.assertGreater(body.index(camera), body.index(line))
+    self.assertEqual(src.count("camera_trucks(sm, sm.logMonoTime['carState'] * 1e-9) if truck_room_camera else None)"), 1)
+    self.assertEqual(src.count("truckCamSP"), 2)
 
   def test_param_declared_once_default_off(self):
     keys = _read(PARAMS_KEYS)

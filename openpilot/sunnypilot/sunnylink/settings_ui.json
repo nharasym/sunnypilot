@@ -636,7 +636,20 @@
               "key": "TruckRoom",
               "widget": "toggle",
               "title": "Truck Room",
-              "description": "Beside a semi, keeps the car 6 to 10 inches to the far side of the lane middle instead of pulling it back to the middle. The driving model picks the spot in between. The car eases over in about 2 seconds as you come up on the truck and eases back once you are past it. Works above 45 mph, on either side. It stays in the middle with a turn signal on, with a vehicle on your other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. The truck is found by radar, so box trucks, buses, campers and trucks coming up from behind are often missed. Takes effect within a few seconds, even while driving. Default off.",
+              "description": "Beside a semi, keeps the car 6 to 10 inches to the far side of the lane middle instead of pulling it back to the middle. The driving model picks the spot in between. The car eases over in about 2 seconds as you come up on the truck and eases back once you are past it. Works above 45 mph, on either side. It stays in the middle with a turn signal on, with a vehicle on your other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. The truck is found by radar, so box trucks, buses, campers and trucks coming up from behind are often missed. A small truck shows under the Blendful box while the car is kept over. Takes effect within a few seconds, even while driving. Default off.",
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "Blendful",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "TruckRoomCamera",
+              "widget": "toggle",
+              "title": "Truck Room: Use The Camera",
+              "description": "The road camera tells Truck Room which vehicles in the next lanes are trucks. The radar alone often knows a truck only when the car is nearly beside it. With the camera the car starts to ease over about 80 ft before the truck, and buses, box trucks and motorhomes count too. The camera can be wrong, most often about a white van, and the car is then over by the same 6 to 10 inches for a few seconds. How far it moves, and when it stays in the middle, is the same as without it. With Truck Room off, nothing moves and the camera's answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.",
               "enablement": [
                 {
                   "type": "param",

@@ -9,6 +9,7 @@ import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad import truck_room_icon as tri  # HL-FEAT(truck-room-icon)
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
 # HL-FEAT(blendful-readout): sunnypilot #2172 removed the comma four's number box; restored (compact since r90), shown while BlendfulReadout is on
 from openpilot.sunnypilot.modeld_v2.blendful import LANE_WIDTH_CLIP, LOOKAHEAD_TIME, MIN_LOOKAHEAD
@@ -55,6 +56,8 @@ class BlendfulRenderer:
       r_var = stds[2] ** 2 / max(r_prob, 1e-4)
       center = left.copy()
       center[:, 1] = (r_var * (left[:, 1] + half_width) + l_var * (right[:, 1] - half_width)) / (l_var + r_var)
+      # HL-FEAT(truck-room-icon): the line is where Blendful aims, and beside a semi Truck Room moves that off the middle
+      center[:, 1] += tri.line_shift(ui_state.sm.valid['modelDataV2SP'], blendful.truckRoom.bandLeft, blendful.truckRoom.bandRight)
       self._center_points = renderer._map_line_to_polygon(center, 0.15, 0.0, max_idx, *map_args)
 
   def _color(self, rgb, alpha: float) -> rl.Color:

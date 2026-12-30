@@ -223,7 +223,7 @@ class TestWiring(unittest.TestCase):
     custom = read(CUSTOM_CAPNP)
     self.assertEqual(custom.count("struct RoadWeatherSP @0xa4f1eb3323f5f582 {"), 1)
     self.assertNotIn("CustomReserved19", custom)
-    self.assertIn("struct CustomReserved17 @0xa30662f84033036c {\n}", custom)      # the others are still free for upstream (18: HL-FEAT(stop-line))
+    self.assertIn("struct CustomReserved16 @0xfc6241ed8877b611 {\n}", custom)      # the others are still free for upstream (18: HL-FEAT(stop-line), 17: truck-cam)
     self.assertEqual(custom.count("    roadWeatherAllowance @44;"), 1)
 
   def test_the_message_holds_no_position_and_no_name(self):

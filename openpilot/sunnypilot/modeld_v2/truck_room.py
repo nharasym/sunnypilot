@@ -24,12 +24,17 @@ HALF_WIDTH = 0.97  # m, half our body
 MIN_GAP = 0.45  # m kept between our body and the far line
 MIN_ROOM = 0.05  # m: less than this to give is not worth moving for
 START = 15.0  # m: the truck's tail this far ahead of our bumper starts the move
+START_CAMERA = 25.0  # m: HL-FEAT(truck-cam): the same for one the camera knows, so that the car is over before it is beside the truck,
+STAY_CAMERA = 28.0  # m: and this far once it has begun: following a truck at 25 m is no reason to go to and fro
 SPEED_ON, SPEED_OFF = 20.1, 18.8  # m/s (45 and 42 mph)
 MAX_LAT_ACCEL = 1.5  # m/s^2
 RADAR_MAX_AGE = 0.5  # s
+CAMERA_MAX_AGE = 0.5  # s
+CAMERA_LOOKS = 4  # HL-FEAT(truck-cam): before this many looks at a vehicle there is no answer yet (vehicle_watch.LOOKS_MIN)
 MOVE_OVER, MOVE_BACK, MOVE_BACK_SOON = 1 / 2.0, 1 / 3.0, 1.0  # share of the band per second
 AGAINST_LANE, AGAINST_CAR = 0.20, 0.35  # m: the plan this far onto the truck's side of the lane middle, or this far from the car toward it
 AGAINST_FRAMES = 3
+CALM_FRAMES = 20  # HL-FEAT(truck-cam): 1 s of plans that do not ends a pause; nearer to the truck than START it is no pause but the end
 TRUCK_GONE = 3.0  # s without this side's truck: the next one found there is another truck
 LANE_JUMP = 1.5  # m in one frame: the lane lines are another lane's now
 
@@ -71,6 +76,7 @@ class TruckRoom:
     self.fast = False
     self.against = {LEFT: 0, RIGHT: 0}
     self.given_up = {LEFT: False, RIGHT: False}
+    self.paused = {LEFT: False, RIGHT: False}
     self.gone = {LEFT: 0.0, RIGHT: 0.0}
     self.here: float | None = None
 
@@ -87,7 +93,8 @@ class TruckRoom:
       return NO_BAND
 
   def _update(self, t: float, points: np.ndarray | None, v_ego: float, lat_active: bool, lane_change: bool, blind_spot: dict[int, bool],
-              model_output: dict[str, np.ndarray], both_lines: bool, model_curvature: float) -> tuple[float, float]:
+              model_output: dict[str, np.ndarray], both_lines: bool, model_curvature: float,
+              camera: tuple[tuple[int, float, float, bool], ...] | None = None) -> tuple[float, float]:
     if not self.enabled and self.share == 0.0:
       if self.t is not None or self.reason != Reason.switchedOff:
         self._reset()
@@ -106,14 +113,14 @@ class TruckRoom:
       self.finder.reset()
     self.here = here
     # without radar the finder carries on what it had and forgets it after a few seconds; the band goes meanwhile (noRadar)
-    self.finder.update(dt, points if points is not None else NO_POINTS, v_ego, lines[0], lines[1], blind_spot)
+    self.finder.update(dt, points if points is not None else NO_POINTS, v_ego, lines[0], lines[1], blind_spot, camera)
     self.fast = v_ego > (SPEED_OFF if self.fast else SPEED_ON)
 
-    beside = [s for s, track in self.finder.sides.items() if track.found and track.rear < START]
+    beside = [s for s, track in self.finder.sides.items() if track.found and track.rear < self._start(s)]
     for s in (LEFT, RIGHT):
       self.gone[s] = 0.0 if self.finder.sides[s].found else self.gone[s] + dt
       if self.gone[s] > TRUCK_GONE:
-        self.against[s], self.given_up[s] = 0, False
+        self.against[s], self.given_up[s], self.paused[s] = 0, False, False
     if lat_active:  # the driver's own steering says nothing about the model's
       self._watch_plan(beside, lines, plan, v_ego)
 
@@ -134,6 +141,11 @@ class TruckRoom:
       self.band = (min(near, far), max(near, far))
     return self.band
 
+  def _start(self, side: int) -> float:
+    if not self.finder.sides[side].camera:
+      return START
+    return STAY_CAMERA if self.share > 0.0 and self.side == side else START_CAMERA
+
   def _watch_plan(self, beside: list[int], lines: np.ndarray, plan: np.ndarray, v_ego: float) -> None:
     """The model wants to go toward the truck, past something on our other side: stop holding the car over there, for this truck."""
     ahead = 1.5 * v_ego
@@ -142,9 +154,14 @@ class TruckRoom:
     here = float(-centre[0])
     for s in beside:
       against = planned * s > AGAINST_LANE or (planned - here) * s > AGAINST_CAR
-      self.against[s] = self.against[s] + 1 if against else 0
+      self.against[s] = max(self.against[s], 0) + 1 if against else min(self.against[s], 0) - 1  # frames in a row, + = against
       if self.against[s] >= AGAINST_FRAMES:
-        self.given_up[s] = True
+        if self.finder.sides[s].rear > START:  # HL-FEAT(truck-cam): still far from it: the end of a lane change looks the same
+          self.paused[s] = True
+        else:
+          self.given_up[s] = True
+      elif self.against[s] <= -CALM_FRAMES:
+        self.paused[s] = False
 
   def _reason(self, points: np.ndarray | None, v_ego: float, lat_active: bool, lane_change: bool, beside: list[int], lines: np.ndarray,
               both_lines: bool, model_curvature: float) -> Reason:
@@ -160,7 +177,7 @@ class TruckRoom:
       return Reason.laneChange
     if self.finder.occupied[-beside[0]]:  # a truck on both sides included
       return Reason.otherSide
-    if self.given_up[beside[0]]:
+    if self.given_up[beside[0]] or self.paused[beside[0]]:
       return Reason.modelAgainst
     if not self.fast:
       return Reason.tooSlow
@@ -185,6 +202,7 @@ class TruckRoom:
       out.tail = float(track.rear) if track.rear is not None else 255.0
       out.length = float(track.length)
       out.speed = float(track.speed)
+      out.camera = track.camera  # HL-FEAT(truck-cam)
 
 
 def radar_points(sm, now: float) -> np.ndarray | None:
@@ -198,3 +216,15 @@ def radar_points(sm, now: float) -> np.ndarray | None:
     return None
   points = np.array([(p.dRel, p.yRel, p.vRel) for p in tracks.points], dtype=np.float64).reshape(-1, 3)
   return points[np.isfinite(points).all(axis=1)]
+
+
+def camera_trucks(sm, now: float) -> tuple[tuple[int, float, float, bool], ...]:
+  """HL-FEAT(truck-cam): what the camera program says about the vehicles in the next lanes: (side, m ahead of our bumper, m/s over the ground,
+  is it a truck). Empty when it does not run, is late, or anything about it is wrong: then Truck Room goes by the radar alone."""
+  try:
+    if not sm.seen['truckCamSP'] or not sm.valid['truckCamSP'] or abs(now - sm.logMonoTime['truckCamSP'] * 1e-9) > CAMERA_MAX_AGE:
+      return ()
+    said = [(RIGHT if v.right else LEFT, float(v.ahead), float(v.speed), bool(v.truck)) for v in sm['truckCamSP'].vehicles if v.looks >= CAMERA_LOOKS]
+    return tuple(v for v in said if np.isfinite(v[1]) and np.isfinite(v[2]))
+  except Exception:
+    return ()

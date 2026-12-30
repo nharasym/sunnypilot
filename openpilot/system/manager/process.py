@@ -51,7 +51,7 @@ STOP_WAIT_S = 5.0   # HL-FIX(manager-stall): what a non-blocking stop gives a pr
 # HL-FIX(manager-stall): these connect to camerad once, when they start. One that reached a camerad on its way out would get no
 # frame until its own next start, so they wait until the old one has gone (the held loop used to see to that)
 CAMERAS = ("camerad", "webcamerad")
-CAMERA_CLIENTS = ("encoderd", "stream_encoderd", "modeld", "modeld_tinygrad", "dmonitoringmodeld", "stop_lined")
+CAMERA_CLIENTS = ("encoderd", "stream_encoderd", "modeld", "modeld_tinygrad", "dmonitoringmodeld", "stop_lined", "truck_camd")
 
 
 def join_process(process: Process, timeout: float) -> None:

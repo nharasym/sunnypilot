@@ -76,6 +76,10 @@ def stop_line(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(sign-line): or with the switch that makes the stop sign feature use the line
   return started and (params.get_bool("StopLineLog") or (params.get_bool("ToyotaStopSignStop") and params.get_bool("ToyotaStopSignStopLine")))
 
+def truck_cam(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # HL-FEAT(truck-cam): only while driving. With Truck Room alone it only logs; with its own switch alone too
+  return started and (params.get_bool("TruckRoom") or params.get_bool("TruckRoomCamera"))
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -201,6 +205,7 @@ procs += [
   PythonProcess("home_tunneld", "openpilot.sunnypilot.home_tunnel.home_tunneld", always_run, enabled=not PC),
   PythonProcess("road_weatherd", "openpilot.sunnypilot.road_weather.road_weatherd", road_weather, enabled=not PC),  # HL-FEAT(road-weather)
   PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)
+  PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

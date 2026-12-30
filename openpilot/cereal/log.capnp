@@ -2671,7 +2671,7 @@ struct Event {
     customReserved14 @140 :Custom.CustomReserved14;
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;
-    customReserved17 @143 :Custom.CustomReserved17;
+    truckCamSP @143 :Custom.TruckCamSP;  # HL-FEAT(truck-cam): the next highest free reserved slot after stopLineSP
     stopLineSP @144 :Custom.StopLineSP;  # HL-FEAT(stop-line): the highest free reserved slot, so upstream filling the lower ones does not collide
     roadWeatherSP @145 :Custom.RoadWeatherSP;  # HL-FEAT(road-weather): the last reserved slot, so an upstream message filling the next free one does not collide
 

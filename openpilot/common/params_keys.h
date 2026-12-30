@@ -283,6 +283,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(truck-room): beside a semi Blendful keeps the car 6 to 10 in to the far side of the lane middle; read by the runner every
     // 3 s, so it takes effect while driving; needs Blendful; sunnylink Steering page; default OFF
     {"TruckRoom", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // HL-FEAT(truck-cam): Truck Room also takes the road camera's word for what is a truck, and starts sooner for it. With Truck Room off the
+    // camera's answers are only logged. Read like TruckRoom; sunnylink Steering page; default OFF
+    {"TruckRoomCamera", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"PlanplusControl", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     // HL-FEAT(stock-hud-lat-off): Toyota cluster mirrors stock-LTA-off while lateral is off; default ON
     {"ToyotaStockHudLatOff", {PERSISTENT | BACKUP, BOOL, "1"}},

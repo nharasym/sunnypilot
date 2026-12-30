@@ -173,6 +173,7 @@ class SelfdriveD:
     self.ignored_processes.add('road_weatherd')
     # HL-FEAT(stop-line): the same for the stop line finder: without it the car stops at signs as it did before (HL-FEAT(sign-line))
     self.ignored_processes.add('stop_lined')
+    self.ignored_processes.add('truck_camd')  # HL-FEAT(truck-cam): the same
     self.road_weather_notice = road_weather_notice.Latch()
 
     # Determine startup event

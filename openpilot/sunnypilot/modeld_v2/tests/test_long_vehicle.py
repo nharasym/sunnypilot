@@ -11,9 +11,10 @@ import unittest
 
 import numpy as np
 
-from openpilot.sunnypilot.modeld_v2.long_vehicle import (ALONE, BODY, BUSY, CONFIRM_RANGE, FORGET_LIT, FORGET_LONG, LEFT, LIGHT_GAP, MAX_HOLE, MAX_HOLE_SIDE,
+from openpilot.sunnypilot.modeld_v2.long_vehicle import (ALONE, BESIDE, BODY, BUSY, CONFIRM_RANGE, FORGET_BESIDE, FORGET_LIT, FORGET_LONG, LEFT, LIGHT_GAP, MAX_HOLE, MAX_HOLE_SIDE,
                                                          MAX_RANGE, MIN_BODY, MIN_SPAN, NEXT_LANE, OUR_LENGTH, RADAR_TO_CAMERA, RIGHT, STEADY,
                                                          STEADY_REFLECTION, TAIL_VIEW, X_IDXS, LongVehicleFinder)
+from openpilot.sunnypilot.modeld_v2.long_vehicle import CAMERA_NEAR, CAMERA_PLACE, CAMERA_SILENT, REFLECTS, SIDE_RANGE
 
 DT = 0.05
 V = 31.0  # m/s, 70 mph
@@ -191,14 +192,56 @@ class TestHolds(unittest.TestCase):
     self.assertAlmostEqual(road.finder.sides[RIGHT].rear, truck[1], delta=1.0)
 
   def test_the_blind_spot_light_keeps_it(self):
-    for light in (True, False):
-      road = self.beside_the_cab()
-      road.lights[RIGHT] = light
+    road = self.beside_the_cab()
+    road.lights[RIGHT] = True
+    road.step(FORGET_BESIDE + 0.5)
+    self.assertTrue(road.found(RIGHT))
+    road.lights[RIGHT] = False
+    road.step(LIGHT_GAP - 0.5)  # a blink
+    self.assertTrue(road.found(RIGHT))
+
+  def test_without_the_light_it_is_kept_a_while_beside_us(self):  # most trucks we pass never set the light off
+    self.assertLess(FORGET_LONG, FORGET_BESIDE)
+    self.assertLess(FORGET_BESIDE, FORGET_LIT)
+    road = self.beside_the_cab()
+    unseen = road.finder.sides[RIGHT].unseen
+    self.assertLess(unseen, 3.0)
+    road.step(FORGET_BESIDE - unseen - 0.5)
+    self.assertTrue(road.found(RIGHT))
+    road.step(1.0)
+    self.assertFalse(road.found(RIGHT))
+
+  def test_the_light_going_out_ends_it(self):
+    road = self.beside_the_cab()
+    road.lights[RIGHT] = True
+    road.step(FORGET_LONG + 1.0)
+    road.lights[RIGHT] = False
+    road.step(LIGHT_GAP - 0.2)
+    self.assertTrue(road.found(RIGHT))
+    road.step(0.4)
+    self.assertFalse(road.found(RIGHT))
+
+  def test_a_light_from_before_its_last_return_says_nothing(self):  # a car behind the truck, gone before the truck left the radar's view
+    road, truck = self.beside()
+    road.lights[RIGHT] = True
+    road.step(0.5)
+    road.lights[RIGHT] = False
+    while truck[1] > -14.0:
+      road.step()
+    self.assertGreater(road.finder.sides[RIGHT].unlit, road.finder.sides[RIGHT].unseen)
+    road.v = truck[2]
+    road.step(FORGET_LONG + 1.0)
+    self.assertTrue(road.found(RIGHT))
+
+  def test_one_the_radar_should_see_is_not_kept_longer(self):  # it took an exit ahead of us
+    for tail, kept in ((BESIDE - 0.5, True), (BESIDE + 0.5, False)):
+      road, truck = self.beside()
+      road.v = truck[2]
+      truck[3] = ()
+      track = road.finder.sides[RIGHT]
+      track.rear, track.speed, track.unseen = tail, road.v, 0.0
       road.step(FORGET_LONG + 1.0)
-      self.assertEqual(road.found(RIGHT), light)
-      road.lights[RIGHT] = False
-      road.step(LIGHT_GAP - 0.5)  # a blink
-      self.assertEqual(road.found(RIGHT), light)
+      self.assertEqual(road.found(RIGHT), kept, tail)
 
   def beside_the_cab(self):
     road, truck = self.beside()
@@ -363,6 +406,154 @@ class TestOccupied(unittest.TestCase):
     for _ in range(STEADY):
       road.finder.update(DT, np.array([(x, -lateral, 0.0)]), V, road.left, road.right, road.lights)
     self.assertTrue(road.finder.occupied[RIGHT])
+
+
+class TestTheCamera(unittest.TestCase):  # HL-FEAT(truck-cam)
+  def road(self, side=RIGHT, tail=40.0, speed=V - 3.0, parts=CAR, truck=True):
+    road = Road()
+    road.add(side, tail, speed, parts)
+    road.says = lambda: tuple((side, q[1], q[2], truck) for q in road.vehicles if q[1] > VIEW)
+    return road
+
+  def step(self, road, seconds=DT, says=None):
+    for _ in range(max(1, round(seconds / DT))):
+      for q in road.vehicles:
+        q[1] += (q[2] - road.v) * DT
+      road.finder.update(DT, road.points(), road.v, road.left, road.right, road.lights, road.says() if says is None else says)
+
+  def test_its_word_is_enough_on_either_side(self):
+    for side in (LEFT, RIGHT):
+      road = self.road(side)
+      self.step(road)
+      self.assertTrue(road.found(side) and road.finder.sides[side].camera)
+      self.assertFalse(road.found(-side))
+
+  def test_a_car_it_calls_a_car(self):
+    road = self.road(truck=False)
+    self.step(road, 6.0)
+    self.assertFalse(road.found(RIGHT))
+
+  def test_a_word_about_another_vehicle_changes_nothing(self):
+    for word in ((RIGHT, 52.0, V - 3.0, True), (RIGHT, 40.0, V + 3.0, True), (LEFT, 40.0, V - 3.0, True)):
+      road = self.road(tail=40.0)
+      self.step(road, says=(word,))
+      self.assertFalse(road.found(RIGHT), word)
+
+  def test_seen_from_behind_for_long_it_stays_a_truck(self):  # by radar alone a lone tail in view is a car after ALONE
+    road = self.road(tail=20.0, speed=V)
+    self.step(road, ALONE + 3.0)
+    self.assertTrue(road.found(RIGHT))
+
+  def test_out_of_its_view_the_truck_is_kept_until_we_are_past(self):
+    road = self.road(parts=SEMI)
+    while road.vehicles[0][1] > -8.0:
+      self.step(road)
+      self.assertTrue(road.found(RIGHT))
+    while road.vehicles[0][1] + MIN_BODY > -OUR_LENGTH - 6.0:
+      self.step(road)
+    self.assertFalse(road.found(RIGHT))
+
+  def test_it_takes_its_word_back(self):
+    road = self.road()
+    self.step(road, 1.0)
+    self.step(road, says=((RIGHT, road.vehicles[0][1], V - 3.0, False),))
+    self.assertFalse(road.found(RIGHT))
+
+  def test_its_answer_ends_with_the_switch(self):
+    for tail in (22.0, 12.0, 4.0):
+      road = self.road(tail=22.0, speed=V)
+      self.step(road, 1.0)
+      track = road.finder.sides[RIGHT]
+      road.vehicles[0][1] = track.rear = tail
+      self.assertTrue(track.found)
+      road.finder.update(DT, road.points(), road.v, road.left, road.right, road.lights, None)
+      self.assertFalse(track.found or track.camera, tail)
+
+  def test_its_silence_ends_it_too_but_not_beside_us(self):  # the program died, or hangs
+    for tail, kept in ((22.0, False), (CAMERA_NEAR + 1.0, False), (CAMERA_NEAR - 2.0, True)):
+      road = self.road(tail=22.0, speed=V)
+      self.step(road, 1.0)
+      track = road.finder.sides[RIGHT]
+      road.vehicles[0][1] = track.rear = tail
+      self.step(road, CAMERA_SILENT - 0.2, says=())
+      self.assertTrue(track.found, tail)
+      self.step(road, 0.4, says=())
+      self.assertEqual(track.found, kept, tail)
+
+  def test_beside_us_at_the_edge_of_its_view_the_silence_does_not_count(self):
+    road = self.road(tail=20.0)
+    while road.vehicles[0][1] > CAMERA_NEAR - 1.5:   # the radar still sees the tail here, the camera program has stopped speaking of it
+      self.step(road)
+    road.vehicles[0][2] = V
+    self.step(road, CAMERA_SILENT + 2.0, says=())
+    self.assertTrue(road.found(RIGHT))
+    road.vehicles[0][2] = V + 1.5                    # it pulls ahead again: the program needs a moment to say so
+    self.step(road, CAMERA_SILENT - 0.2, says=())
+    self.assertTrue(road.found(RIGHT))
+    self.step(road, 2.0)
+    self.assertTrue(road.found(RIGHT))
+
+  def test_the_radars_own_truck_outlives_the_camera(self):
+    road = self.road(tail=28.0, parts=SEMI)
+    self.step(road, 2.0)
+    self.step(road, CAMERA_SILENT + 0.5, says=())
+    self.assertTrue(road.found(RIGHT))
+    road.finder.update(DT, road.points(), road.v, road.left, road.right, road.lights, None)
+    self.assertTrue(road.found(RIGHT))
+    self.step(road, 0.5)
+    self.step(road, says=((RIGHT, road.vehicles[0][1], V - 3.0, False),))   # nor does a no undo it
+    self.assertTrue(road.found(RIGHT))
+
+  def test_as_near_as_a_word_must_be(self):
+    self.assertLess(CAMERA_PLACE, 6.0)               # m: two cars in a queue are further apart than that, tail to tail
+    for off, taken in ((CAMERA_PLACE - 0.5, True), (CAMERA_PLACE + 0.5, False)):
+      road = self.road(tail=30.0, speed=V)
+      self.step(road, says=((RIGHT, 30.0 + off, V, True),))
+      self.assertEqual(road.found(RIGHT), taken, off)
+
+  def test_a_truck_far_ahead_does_not_fill_the_lane(self):
+    for tail, filled in ((SIDE_RANGE + 8.0, False), (SIDE_RANGE - 3.0, True)):
+      road = self.road(LEFT, tail=tail, speed=V)
+      self.step(road, 1.0)
+      self.assertTrue(road.found(LEFT))
+      self.assertEqual(road.finder.occupied[LEFT], filled, tail)
+
+  def test_a_far_truck_has_no_reflection_beside_us(self):
+    for tail, frames in ((SIDE_RANGE + 8.0, STEADY), (REFLECTS + 2.0, STEADY), (REFLECTS - 2.0, STEADY_REFLECTION)):
+      road = self.road(RIGHT, tail=tail, speed=V)
+      self.step(road, 1.0)
+      word = road.says()
+      road.vehicles.append([LEFT, 8.5, V, CAR])
+      for n in range(1, STEADY_REFLECTION + 1):
+        self.step(road, says=word)
+        self.assertEqual(road.finder.occupied[LEFT], n >= frames, (tail, n))
+
+  def test_it_does_not_overrule_the_radar(self):
+    road = self.road(tail=28.0, parts=SEMI, truck=False)
+    self.step(road, 2.0)
+    self.assertTrue(road.found(RIGHT))
+    self.assertFalse(road.finder.sides[RIGHT].camera)
+
+  def test_a_missed_word_does_not_make_a_lone_tail_a_car(self):
+    road = self.road(tail=20.0, speed=V)
+    self.step(road, ALONE - 0.5)
+    self.step(road, 1.0, says=())
+    self.assertTrue(road.found(RIGHT))
+
+  def test_a_vehicle_that_cuts_in_starts_without_an_answer(self):
+    road = self.road(tail=40.0)
+    self.step(road, 0.5)
+    word = road.says()
+    road.vehicles.append([RIGHT, 20.0, V - 3.0, CAR])
+    self.step(road, says=word)
+    self.assertFalse(road.found(RIGHT))
+
+  def test_a_car_in_front_of_the_truck_is_not_the_truck(self):
+    road = self.road(tail=40.0)
+    self.step(road, 0.5)
+    road.vehicles.append([RIGHT, 20.0, V - 3.0, CAR])
+    self.step(road, says=((RIGHT, 20.0, V - 3.0, False), (RIGHT, road.vehicles[0][1], V - 3.0, True)))
+    self.assertFalse(road.found(RIGHT))
 
 
 class TestNumbers(unittest.TestCase):
