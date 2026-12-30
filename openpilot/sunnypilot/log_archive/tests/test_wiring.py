@@ -24,7 +24,7 @@ PKG = os.path.join(OP, "sunnypilot", "log_archive")
 PAGE = os.path.join(PKG, "page_mici.py")
 OVERLAY = os.path.join(PKG, "overlay_mici.py")
 PARAMS_KEYS = os.path.join(OP, "common", "params_keys.h")
-SUNNYLINKD = os.path.join(OP, "sunnypilot", "sunnylink", "athena", "sunnylinkd.py")
+SUNNYLINKD = os.path.join(OP, "sunnypilot", "sunnylink", "athena", "params_guard.py")
 PROCESS_CONFIG = os.path.join(OP, "system", "manager", "process_config.py")
 SELFDRIVED = os.path.join(OP, "selfdrive", "selfdrived", "selfdrived.py")
 DEVICE_YAML = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui_src", "pages", "device.yaml")
@@ -208,7 +208,7 @@ class TestBlockedParams(unittest.TestCase):
     for node in ast.walk(_tree(SUNNYLINKD)):
       if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "BLOCKED_PARAMS" for t in node.targets):
         blocked = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
-    self.assertTrue(blocked, "could not parse BLOCKED_PARAMS from sunnylinkd.py")
+    self.assertTrue(blocked, "could not parse BLOCKED_PARAMS from params_guard.py")
     for key in BLOCKED:
       with self.subTest(key=key):
         self.assertIn(key, blocked)

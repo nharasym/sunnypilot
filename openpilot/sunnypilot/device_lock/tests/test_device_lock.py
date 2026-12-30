@@ -425,7 +425,7 @@ class TestRemoteUnlockPath(unittest.TestCase):
     import ast
     import pathlib
 
-    src = pathlib.Path(__file__).parents[3] / "sunnypilot" / "sunnylink" / "athena" / "sunnylinkd.py"
+    src = pathlib.Path(__file__).parents[3] / "sunnypilot" / "sunnylink" / "athena" / "params_guard.py"
     tree = ast.parse(src.read_text())
     blocked: set[str] = set()
     for node in ast.walk(tree):
@@ -433,7 +433,7 @@ class TestRemoteUnlockPath(unittest.TestCase):
         isinstance(t, ast.Name) and t.id == "BLOCKED_PARAMS" for t in node.targets
       ):
         blocked = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
-    assert blocked, "could not parse BLOCKED_PARAMS from sunnylinkd.py"
+    assert blocked, "could not parse BLOCKED_PARAMS from params_guard.py"
     assert PARAM_LOCKED not in blocked, f"{PARAM_LOCKED} must stay remotely writable (remote unlock)"
     assert PARAM_PIN_HASH not in blocked, f"{PARAM_PIN_HASH} must stay remotely writable (PIN reset)"
 

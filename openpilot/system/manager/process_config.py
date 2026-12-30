@@ -116,6 +116,15 @@ def is_stock_model(started, params, CP: car.CarParams) -> bool:
 def mapd_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return bool(os.path.exists(Paths.mapd_root()))
 
+def bluetooth_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
+  if not params.get_bool("BluetoothAllowed"):
+    # once more after Bluetooth is turned off, to release the adapter it keeps attached between uses
+    return params.get_bool("BluetoothEnabled")
+  # bluetooth_manager moves on in this order, writing the next one before it clears the last: read them in the same order
+  return (params.get("SunnylinkLocalConnectPhoneRequest") is not None or
+          (params.get("SunnylinkLocalConnectPhoneWindow") or {}).get("state", "closed") != "closed" or
+          bool(params.get("SunnylinkLocalBleGrants")))
+
 def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not params.get_bool("OnroadUploads"):
     return only_offroad(started, params, CP)
@@ -203,6 +212,7 @@ procs += [
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
+  PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
   # HL-FEAT(log-archive): pushes finished segments to the owner's server while parked on a chosen Wi-Fi; always_run with internal gating
   PythonProcess("log_archived", "openpilot.sunnypilot.log_archive.log_archived", always_run),
   # HL-FEAT(home-tunnel): keeps the home tunnel up when not on a trusted Wi-Fi network; always_run, off unless its switch is on

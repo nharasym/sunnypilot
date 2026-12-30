@@ -5,7 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
-import time  # HL-FEAT(log-archive): the archive pill compares the daemon's wall-clock ts
+import time
 
 import raylib_nb as rl
 
@@ -17,10 +17,15 @@ from openpilot.sunnypilot.home_tunnel import status_text as tunnel_text  # HL-FE
 from openpilot.sunnypilot.home_tunnel.home_pill_mici import TunnelPill  # HL-FEAT(home-tunnel)
 from openpilot.sunnypilot.log_archive.overlay_mici import ArchivePill  # HL-FEAT(log-archive)
 from openpilot.sunnypilot.log_archive.status_text import PILL_FONTS, PillTracker, pill_short  # HL-FEAT(log-archive)
+from openpilot.sunnypilot.system.ble.connect_phone import phone_indicator, read_status
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.icon_widget import IconWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
+
+BT_POLL_SECONDS = 1.0
+BT_WAITING_OPACITY = 0.35
 
 # HL-FEAT(egpu-badge-home): geometry of the drawn eGPU pill in the home status bar. 40 px tall like
 # the chestnut PNGs it replaces (IconWidget(..., (54|68, 40)) in mici/layouts/home.py), bold text
@@ -79,6 +84,10 @@ class MiciHomeLayoutSP(MiciHomeLayout):
   def __init__(self):
     super().__init__()
     self._openpilot_label = UnifiedLabel("sunnypilot", font_size=88, font_weight=FontWeight.AUDIOWIDE, max_width=480, wrap_text=False)
+    self._bluetooth_icon = IconWidget("../../sunnypilot/selfdrive/assets/offroad/icon_bluetooth.png", (40, 40))
+    self._bluetooth_icon.set_visible(False)
+    self._bt_polled_at = float("-inf")
+    self._status_bar_layout.add_widget(self._bluetooth_icon)
 
     # HL-FEAT(egpu-badge-home): upstream's three chestnut PNGs ("GPU") leave the status bar and the
     # drawn eGPU pill takes their slot. Registered through _child like any inline child, then moved
@@ -101,6 +110,15 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     children.remove(self._tunnel_pill)
     children.insert(next(i for i, w in enumerate(children) if isinstance(w, NetworkIcon)) + 1, self._tunnel_pill)
     self._bar_gap = self._status_bar_layout._spacing   # upstream's own gap, used whenever the tunnel pill is not shown
+
+  def _update_state(self):
+    super()._update_state()
+    now = time.monotonic()
+    if now - self._bt_polled_at >= BT_POLL_SECONDS:
+      self._bt_polled_at = now
+      state = phone_indicator(read_status(ui_state.params))
+      self._bluetooth_icon.set_visible(state != "hidden")
+      self._bluetooth_icon.set_opacity(1.0 if state == "connected" else BT_WAITING_OPACITY)
 
   def _get_version_text(self) -> tuple[str, str, str, str] | None:
     # HL-FEAT(release-stamp): "2026.003.000 r23" -- the fork's generation after the version.

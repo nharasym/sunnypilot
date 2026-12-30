@@ -26,7 +26,7 @@ PAGE = os.path.join(PKG, "page_mici.py")
 SETTING = os.path.join(PKG, "setting.py")
 VEHICLE_YAML = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui_src", "pages", "vehicle.yaml")
 SETTINGS_JSON = os.path.join(OP, "sunnypilot", "sunnylink", "settings_ui.json")
-SUNNYLINKD = os.path.join(OP, "sunnypilot", "sunnylink", "athena", "sunnylinkd.py")
+SUNNYLINKD = os.path.join(OP, "sunnypilot", "sunnylink", "athena", "params_guard.py")
 PARAMS_KEYS = os.path.join(OP, "common", "params_keys.h")
 SETTINGS_PY = os.path.join(OP, "selfdrive", "ui", "sunnypilot", "mici", "layouts", "settings.py")
 
@@ -250,7 +250,7 @@ class TestCompiledSettingsJson(unittest.TestCase):
     for node in ast.walk(_tree(SUNNYLINKD)):
       if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "BLOCKED_PARAMS" for t in node.targets):
         blocked = {e.value for e in node.value.elts if isinstance(e, ast.Constant)}
-    self.assertTrue(blocked, "could not parse BLOCKED_PARAMS from sunnylinkd.py")
+    self.assertTrue(blocked, "could not parse BLOCKED_PARAMS from params_guard.py")
     self.assertNotIn(PARAM, blocked)
     self.assertIn("OnroadCycleRequested", blocked)   # needs_onroad_cycle only badges the item: the web cannot start a cycle
 
