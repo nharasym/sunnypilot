@@ -80,6 +80,10 @@ def truck_cam(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(truck-cam): only while driving. With Truck Room alone it only logs; with its own switch alone too
   return started and (params.get_bool("TruckRoom") or params.get_bool("TruckRoomCamera"))
 
+def rear_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # HL-FEAT(rear-camera): only while driving, only with the switch on (switched off mid-drive: stopped at once)
+  return started and params.get_bool("RearCamera")
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -206,6 +210,7 @@ procs += [
   PythonProcess("road_weatherd", "openpilot.sunnypilot.road_weather.road_weatherd", road_weather, enabled=not PC),  # HL-FEAT(road-weather)
   PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)
   PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)
+  PythonProcess("rear_camerad", "openpilot.sunnypilot.rear_camera.rear_camerad", rear_camera, enabled=not PC),  # HL-FEAT(rear-camera)
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

@@ -14,6 +14,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
+from openpilot.sunnypilot.rear_camera import status_text as rear_text  # HL-FEAT(rear-camera)
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
 
@@ -78,6 +79,8 @@ class UIStateSP:
     self.blendful_readout: bool = True  # HL-FEAT(blendful-readout): default on until the params thread first reads it
     self.log_archive_state: dict | None = None  # HL-FEAT(log-archive): the daemon's LogArchiveState, parsed on the params thread
     self.home_tunnel_state: dict | None = None  # HL-FEAT(home-tunnel): the manager's HomeTunnelState, parsed on the params thread
+    self.rear_camera_on: bool = False  # HL-FEAT(rear-camera): the switch, and what the recorder says of itself, read on the params thread
+    self.rear_camera_state: dict | None = None
     self._sp_initialized: bool = False
 
   def update(self) -> None:
@@ -211,6 +214,8 @@ class UIStateSP:
     self.blendful_readout = self.params.get("BlendfulReadout", return_default=True)  # HL-FEAT(blendful-readout): sunnylink switch, unset = on
     self.log_archive_state = self._read_log_archive_state()  # HL-FEAT(log-archive): daemon status, parsed JSON or None
     self.home_tunnel_state = self._read_home_tunnel_state()  # HL-FEAT(home-tunnel): manager status, parsed JSON or None
+    self.rear_camera_on = self.params.get_bool("RearCamera")  # HL-FEAT(rear-camera)
+    self.rear_camera_state = rear_text.read() if self.rear_camera_on else None  # never raises
 
     if not self._sp_initialized:
       self._sp_initialized = True

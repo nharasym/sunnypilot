@@ -4,7 +4,7 @@ HL-FEAT(status-drum): the top-right corner of the comma four's driving screen as
 The corner used to hold the eGPU badge alone, and egpu_display.py keeps it empty in normal driving. It is now a slot that any
 "something is wrong" item can use, so no second always-there icon is needed (owner's call: show something only for a bad
 state). The eGPU badge is one item, by its own unchanged rules; the home tunnel being down is another; road weather
-lookups being paused (the month's allowance) is a third.
+lookups being paused (the month's allowance) is a third; a fault of the dash cam recorder (HL-FEAT(rear-camera)) is a fourth.
 
   no item     the corner is empty
   one item    it sits there, as the eGPU badge always did
@@ -17,6 +17,7 @@ slide: nothing is left to slide out. Pure (no raylib), so the gate tests it dire
 from dataclasses import dataclass
 
 EGPU, TUNNEL, WEATHER = "egpu", "tunnel", "weather"   # WEATHER: HL-FEAT(road-weather), lookups are paused
+REAR = "rear"       # HL-FEAT(rear-camera): the dash cam recorder has a fault
 
 DWELL_S = 4.0       # how long one item stays up while others wait
 SLIDE_S = 0.3       # the startup rail's drum timing

@@ -57,9 +57,11 @@ FULL_RESCAN_S = 60.0    # full scan at start, then every 60 s, or when the reald
 IMMEDIATE_DIRS = ("boot", "crash")
 LOG_NAMES = ("rlog.zst", "rlog", "qlog.zst", "qlog")
 QCAMERA = "qcamera.ts"
+RCAMERA = "rcamera.ts"  # HL-FEAT(rear-camera): the dash cam's rear view. Low-res video like qcamera: goes wherever and whenever that goes
+LOWRES_NAMES = (QCAMERA, RCAMERA)
 VIDEO_NAMES = ("fcamera.hevc", "ecamera.hevc", "dcamera.hevc")   # HL-FEAT(log-archive-video): forward, wide and cabin HD video (loggerd.h)
 KIND_LOGS = "logs"      # a segment's rlog / qlog, or a boot / crash batch
-KIND_LOWRES = "lowres"  # HL-FEAT(log-archive-order): a segment's qcamera.ts
+KIND_LOWRES = "lowres"  # HL-FEAT(log-archive-order): a segment's qcamera.ts and rcamera.ts
 KIND_VIDEO = "video"    # a segment's HD video files
 KIND_ORDER = (KIND_LOGS, KIND_LOWRES, KIND_VIDEO)   # the send order: all of one kind before any of the next
 EXIT_VANISHED = 24      # rsync: some source files vanished (the deleter took them): benign
@@ -358,6 +360,7 @@ class Keep:
   YOUNG = "young"               # a file changed within the quiet period
   GONE = "gone"                 # already removed by someone else (the stock deleter)
   NOT_COVERED = "not_covered"   # r97: a payload file the index does not show (at this size) was sent to the CURRENT destination
+  REAR_KEPT = "rear_kept"       # HL-FEAT(rear-camera): the low-res switch is off and the rear view here is not on the CURRENT destination
   HD_KEPT = "hd_kept"           # HL-FEAT(hd-keep): the HD video switch is off and an HD file here is not on the CURRENT destination
   OTHER_SERVER = "other_server"  # not in the caller's `only` set: the index does not show it was sent to the CURRENT server (r95, DL-3)
 
@@ -523,7 +526,7 @@ class Archiver:
 
   def _payload_names(self, names: set[str], include_qcamera: bool) -> tuple[list[str], list[str]]:
     logs = [n for n in LOG_NAMES if n in names]
-    extra = [QCAMERA] if include_qcamera and QCAMERA in names else []
+    extra = [n for n in LOWRES_NAMES if n in names] if include_qcamera else []
     return logs, extra
 
   def _video_names(self, names: set[str], include_video: bool) -> list[str]:
@@ -693,6 +696,10 @@ class Archiver:
                                  (only is not None and stats[n].st_size not in only[name].get(n, ()))
                                  for n in self._video_names(set(entries), True)):
       return Keep.HD_KEPT, []
+    # HL-FEAT(rear-camera): the same for the rear view, which goes with the low-res video: with that switch off it was never sent
+    if not include_qcamera and RCAMERA in entries and (not self.marks.is_marked_fresh(os.path.join(path, RCAMERA)) or
+                                                       (only is not None and stats[RCAMERA].st_size not in only[name].get(RCAMERA, ()))):
+      return Keep.REAR_KEPT, []
     # the marked logs go last: until the directory is gone they keep saying "archived", so a delete cut short (power, an error)
     # is finished by a later sweep and is never mistaken for pending work
     last = [n for n in extra + logs if n in entries]

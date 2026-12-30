@@ -20,7 +20,8 @@ from openpilot.sunnypilot.log_archive.tests import test_daemon as TD
 LOGS = ("rlog.zst", "qlog.zst")
 LOW = "qcamera.ts"
 HD = "fcamera.hevc"
-SIZES = {"rlog.zst": 3000, "qlog.zst": 1000, LOW: 500, HD: 50_000}
+REAR = "rcamera.ts"   # HL-FEAT(rear-camera): the dash cam's rear view
+SIZES = {"rlog.zst": 3000, "qlog.zst": 1000, LOW: 500, HD: 50_000, REAR: 9000}
 S1, S2 = TD.SEG1, TD.SEG2
 NEW = "000001a7--abcdef0123--5"
 
@@ -194,6 +195,64 @@ class TestOrder(unittest.TestCase):
     finally:
       self.done()
 
+  # HL-FEAT(rear-camera): the rear view counts as low-res video and is uploaded whenever that is
+
+  def test_the_rear_view_goes_with_the_low_res_video(self):
+    try:
+      self.segment(S1, (*LOGS, LOW, REAR, HD))
+      self.segment(S2, (*LOGS, REAR))   # a minute without qcamera.ts
+      self.tick(self.daemon())
+      self.assertEqual(self.sent, [logs(S1), logs(S2), [f"{S1}/{LOW}", f"{S1}/{REAR}"], [f"{S2}/{REAR}"], [f"{S1}/{HD}"]])
+    finally:
+      self.done()
+
+  def test_the_rear_view_follows_the_low_res_switch(self):
+    try:
+      self.params.d[D.QCAMERA_KEY] = False
+      self.segment(S1, (*LOGS, LOW, REAR))
+      self.tick(self.daemon())
+      self.assertEqual(self.sent, [logs(S1)])
+    finally:
+      self.done()
+
+  def test_a_segment_waits_for_its_rear_view_before_it_is_deleted(self):
+    try:
+      self.params.d.update({D.VIDEO_KEY: False, D.DELETE_KEY: True})
+      d = self.segment(S1, (*LOGS, LOW, REAR))
+      there = {}
+      self.after = {n: (lambda n=n: there.update({n: os.path.isdir(d)})) for n in (1, 2)}
+      self.tick(self.daemon())
+      self.assertEqual(self.sent, [logs(S1), [f"{S1}/{LOW}", f"{S1}/{REAR}"]])
+      self.assertEqual(there, {1: True, 2: True})
+      self.assertFalse(os.path.exists(d))
+    finally:
+      self.done()
+
+  def test_an_unsent_rear_view_is_never_deleted_with_the_low_res_switch_off(self):
+    try:
+      self.params.d.update({D.QCAMERA_KEY: False, D.VIDEO_KEY: False, D.DELETE_KEY: True})
+      d = self.segment(S1, (*LOGS, LOW, REAR))
+      e = self.segment(S2, (*LOGS, LOW))                   # as before: without a rear view it goes
+      self.tick(self.daemon())
+      self.assertEqual(self.sent, [logs(S1), logs(S2)])
+      self.assertTrue(os.path.exists(os.path.join(d, REAR)))
+      self.assertFalse(os.path.exists(e))
+    finally:
+      self.done()
+
+  def test_the_rear_view_that_is_still_being_written_holds_the_segment(self):
+    try:
+      d = self.segment(S1, (*LOGS, LOW, REAR))
+      t = self.clock.wall() - 4.0   # its last seconds are written after the minute has ended
+      os.utime(os.path.join(d, REAR), (t, t))
+      dm = self.daemon()
+      self.tick(dm, 3)
+      self.assertEqual(self.sent, [])
+      self.tick(dm, 20)
+      self.assertEqual(self.sent[:2], [logs(S1), [f"{S1}/{LOW}", f"{S1}/{REAR}"]])
+    finally:
+      self.done()
+
   def test_a_cellular_run_sends_logs_then_low_res_and_no_hd(self):
     try:
       self.segment(S1)
@@ -212,6 +271,19 @@ class TestOrder(unittest.TestCase):
       self.assertNotIn(R.Phase.ERROR, phases)
       self.tick(dm, 200)
       self.assertEqual(len(self.sent), 4)                     # ... and one press is one run: HD video waits for Wi-Fi
+    finally:
+      self.done()
+
+  def test_a_cellular_run_takes_the_rear_view_along(self):   # HL-FEAT(rear-camera)
+    try:
+      self.segment(S1, (*LOGS, LOW, REAR, HD))
+      self.env.net = ("cell4G", None)
+      dm = self.daemon()
+      self.tick(dm)
+      self.params.d[D.TUNNEL_STATE_KEY] = {"state": "connected", "t": self.clock.mono()}
+      self.params.d[D.REQUEST_KEY] = R.REQUEST_SYNC_CELL
+      self.tick(dm)
+      self.assertEqual(self.sent, [logs(S1), [f"{S1}/{LOW}", f"{S1}/{REAR}"]])
     finally:
       self.done()
 
