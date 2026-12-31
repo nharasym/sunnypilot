@@ -35,7 +35,7 @@ TEST_TIMEOUT_S = 60.0      # TCP 5 s + ssh/rsync (ConnectTimeout 5, --timeout 30
 SMALL_FONT = 24            # the key / fingerprint / recipe cards: a 100-character token in four lines of ~25 characters
 STATUS_TITLE_FONT = 30
 HELP_TEXT = "1 type the destination\n2 allow your home Wi-Fi\n3 add the key, test, trust"
-QCAMERA_DESCRIPTION = "about 110 MB per driving hour; after all the logs, before HD video, which has its own switch"
+QCAMERA_DESCRIPTION = "about 110 to 140 MB per driving hour, the rear view up to 900 MB; after all the logs, before HD video, which has its own switch"
 # HL-FEAT(log-archive-video)
 VIDEO_DESCRIPTION = ("needs HD recording on; after the logs and low-res video, always; about 2.3 GB per driving hour for each camera; with delete " +
                      "after archiving on, a segment stays until its video is copied; off = HD video is not copied and stays on the device")

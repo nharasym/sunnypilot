@@ -158,7 +158,7 @@ class TestTheSwitch(unittest.TestCase):
     row = src.split("  - key: StopLineLog\n", 1)[1].split("\n  - key: ", 1)[0]
     self.assertIn("    widget: toggle\n", row)
     self.assertIn("    title: Stop Line Finder (Log Only)\n", row)
-    self.assertIn("Nothing in the car acts on it", row)
+    self.assertIn("Nothing in the car acts on it", " ".join(row.split()))
     self.assertIn("Default off.", row)
     self.assertTrue(row.endswith("    enablement:\n    - type: capability\n      field: toyota_tss2\n      equals: true"), row[-120:])
     self.assertNotIn("needs_onroad_cycle", row)                      # it starts and stops while driving

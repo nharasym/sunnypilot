@@ -85,7 +85,7 @@
                   "widget": "toggle",
                   "needs_onroad_cycle": true,
                   "title": "Keep Lateral When ACC Turns Off (Experimental)",
-                  "description": "Experimental: the ACC main on/off button controls longitudinal only. Turning ACC off no longer disables lateral steering \u2014 the LFA/LKAS button stays your lateral control. Requires a car restart to take effect.",
+                  "description": "Switching cruise off with its main button no longer switches the steering off too: the car keeps steering until you press the steering assist button on the wheel. What else turns steering on or pauses it (switching cruise on, the brake pedal, reverse) stays as set. Experimental. Takes effect at the next car start. Default off.",
                   "enablement": [
                     {
                       "type": "offroad_only"
@@ -623,7 +623,7 @@
               "key": "BlendfulLowSpeed",
               "widget": "toggle",
               "title": "Blendful: Keep Centering Below 11 mph",
-              "description": "Keeps Blendful's pull toward the lane center working down to about 7 mph. Stock Blendful lets go below 11 mph. Meant for slow traffic queues, where the car tends to ride right of center. There the wheel can visibly turn toward the center, easing in over 1 to 3 seconds, usually by a few degrees, about 25 when the car has drifted well off center, and never more than about 45. Below 11 mph it acts only while both lane lines are clearly visible, and it holds back while the car is going around something; a sharp swerve can still draw a pull back, as stock Blendful does above 11 mph. Below 7 mph it still lets go. Takes effect within a few seconds, even while driving. Default on.",
+              "description": "Blendful normally stops pulling toward the lane center below 11 mph. With this on it keeps working down to about 7 mph. It is meant for slow queues, where the car tends to ride right of center. You may see the wheel turn toward the center over 1 to 3 seconds, usually by a few degrees, about 25 when the car is well off center, and never more than about 45. Below 11 mph it needs both lane lines clearly in view and holds back while the car goes around something, but after a sharp swerve it can still pull back toward the center. Takes effect within a few seconds, even while driving. Default on.",
               "enablement": [
                 {
                   "type": "param",
@@ -636,13 +636,13 @@
               "key": "TruckRoomLog",
               "widget": "toggle",
               "title": "Truck Room: Log Only",
-              "description": "Looks for trucks in the next lanes with the radar and the road camera, and behind the car with the dash cam's rear view when that is being recorded (Device page). The drive log gets every truck found and what Truck Room would have done. This switch never moves the car; the switches below do. Blendful must be on for what Truck Room would have done. Takes effect within a few seconds, even while driving. Default off."
+              "description": "Looks for trucks without acting on them. The device uses the radar and the road camera for the next lanes, and the dash cam's rear view for behind the car when that is being recorded (Device page). The drive log gets every truck it found and what Truck Room would have done, which needs Blendful on. This switch never moves the car; the switches below do. Takes effect within a few seconds, even while driving. Default off."
             },
             {
               "key": "TruckRoom",
               "widget": "toggle",
               "title": "Truck Room",
-              "description": "Beside a semi, keeps the car 6 to 10 inches to the far side of the lane middle instead of pulling it back to the middle. The driving model picks the spot in between. The car eases over in about 2 seconds as you come up on the truck and eases back once you are past it. Works above 45 mph, on either side. It stays in the middle with a turn signal on, with a vehicle on your other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. The truck is found by radar, so box trucks, buses, campers and trucks coming up from behind are often missed. A small truck shows under the Blendful box while the car is kept over. Takes effect within a few seconds, even while driving. Default off.",
+              "description": "Gives semis more room. Beside one, the car no longer pulls back to the middle of the lane: it drives 6 to 10 inches off the middle, on the side away from the truck. It eases over in about 2 seconds as you come up on the truck and eases back once you are past it. Works above 45 mph, on either side. The car stays in the middle with a turn signal on, with a vehicle on your other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. By itself this goes by the radar, which often misses box trucks, buses, campers and trucks coming up from behind; the two camera switches below help with those. A small truck shows under the Blendful box while the car is kept over. Takes effect within a few seconds, even while driving. Default off.",
               "enablement": [
                 {
                   "type": "param",
@@ -655,7 +655,7 @@
               "key": "TruckRoomCamera",
               "widget": "toggle",
               "title": "Truck Room: Use The Camera",
-              "description": "The road camera tells Truck Room which vehicles in the next lanes are trucks. The radar alone often knows a truck only when the car is nearly beside it. With the camera the car starts to ease over about 80 ft before the truck, and buses, box trucks and motorhomes count too. The camera can be wrong, most often about a white van, and the car is then over by the same 6 to 10 inches for a few seconds. How far it moves, and when it stays in the middle, is the same as without it. With Truck Room off, nothing moves and the camera's answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.",
+              "description": "Lets the road camera tell Truck Room which vehicles in the next lanes are trucks. The radar alone often knows a truck only when the car is nearly beside it. With the camera the car starts to ease over about 80 ft before the truck, and buses, box trucks and motorhomes count too. The camera can be wrong, most often about a van; the car is then over by the same 6 to 10 inches for a few seconds. With Truck Room off, nothing moves and the camera's answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.",
               "enablement": [
                 {
                   "type": "param",
@@ -668,7 +668,7 @@
               "key": "TruckRoomRear",
               "widget": "toggle",
               "title": "Truck Room: Use The Rear Camera",
-              "description": "Truck Room also makes room for a truck coming up from behind in the next lane, seen in the dash cam's rear view. The car starts to ease over when the truck is about 100 ft behind, by the same 6 to 10 inches, and goes back once the truck has passed or fallen back. Trained on one day of daylight driving, so it is not known to work at night, and it can be wrong, most often about a pickup, an SUV or a white van. Try Log Only first. Needs Record The Dash Cam's Rear View (Device page). With Truck Room off, nothing moves and the answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.",
+              "description": "Lets Truck Room also make room for a truck coming up from behind in the next lane, seen in the dash cam's rear view. The car starts to ease over when the truck is about 100 ft behind, by the same 6 to 10 inches, and goes back once the truck has passed or fallen back. It has learned from two days of driving in daylight, so it is not known to work at night. It can be wrong, most often about a tall van, and it can miss a truck, more so with water drops on the rear window. Try Log Only first. With Truck Room off, nothing moves and the answers are only saved in the drive log. Needs Record The Dash Cam's Rear View (Device page). Takes effect within a few seconds, even while driving. Default off.",
               "enablement": [
                 {
                   "type": "param",
@@ -700,7 +700,7 @@
               "key": "LaneTurnPauseWhileStopped",
               "widget": "toggle",
               "title": "Lane Turn Desire: Pause While Stopped",
-              "description": "With the turn signal on, pauses the turn hint once the car is stopped (below about 0.7 mph) and brings it back once the car rolls past about 2 mph, so the turn path shows about 1 to 2 seconds after pulling away. While paused the small \"Turning Left/Right\" notice is hidden. It pauses at every stop, including stopping mid-intersection to yield on a left turn and stop-and-go in a turn lane; openpilot then plans as if going straight until about 2 mph, and the straight path can look clear when the turn path is not, so judge the gap as always. Takes effect within a few seconds, even while driving. Default off.",
+              "description": "With the turn signal on, openpilot plans the turn even while the car stands still. With this on it waits: the turn hint pauses once the car is stopped (below about 0.7 mph) and comes back once the car rolls past about 2 mph, so the turn path shows about 1 to 2 seconds after pulling away. Meanwhile the small \"Turning Left/Right\" notice is hidden. It pauses at every stop, also when you stop mid-intersection to yield on a left turn. Until about 2 mph openpilot then plans as if going straight, and that path can look clear when your turn is not, so judge the gap yourself, as always. Takes effect within a few seconds, even while driving. Default off.",
               "visibility": [
                 {
                   "type": "param",
@@ -763,7 +763,7 @@
               "key": "AccelBoostSP",
               "widget": "toggle",
               "title": "Acceleration Boost",
-              "description": "Adds a small push on top of the driving model's acceleration: up to 0.40 m/s2 in Aggressive, 0.25 in Standard, 0.10 in Relaxed. It fades out as the model brakes (none at 0.7 m/s2 of braking), when the model expects you to brake, and in curves, and it stays off while the model plans to slow down (a red light, a stop sign, a stopped car or slower traffic ahead) or while Curve Slowdown eases off before a sharp bend. Never goes past your set speed, and lead-car following still comes first. Off: openpilot's own boost instead (none in Relaxed).",
+              "description": "Makes the car pick up speed a little more briskly than the driving model asks: by up to 0.40 m/s2 in Aggressive, 0.25 in Standard and 0.10 in Relaxed. It fades out when the model brakes or expects you to brake, and in curves. It stays off while the model plans to slow down (a red light, a stop sign, a stopped car or slower traffic ahead) and while Curve Slowdown eases off before a sharp bend. The car never goes past your set speed, and keeping its distance to a car ahead comes first. With this off, openpilot's own boost is used instead (none in Relaxed). Default on.",
               "enablement": [
                 {
                   "type": "capability",
@@ -1748,7 +1748,7 @@
               "widget": "toggle",
               "needs_onroad_cycle": true,
               "title": "Less Strict Eyes-Closed Check",
-              "description": "Driver monitoring sometimes reads open eyes as closed and asks you to pay attention again and again. On makes that one check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's driver monitoring numbers may get the device banned from comma's servers. Takes effect at the next start. Default off."
+              "description": "Driver monitoring sometimes takes open eyes for closed ones and keeps asking you to pay attention. This makes that one check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's driver monitoring numbers may get the device banned from comma's servers. Takes effect at the next start. Default off."
             },
             {
               "key": "IsMetric",
@@ -1782,7 +1782,7 @@
               "widget": "toggle",
               "needs_onroad_cycle": true,
               "title": "Record HD Road Video",
-              "description": "Keep the full-resolution road and wide-road camera recordings (about 9 GB per driving hour) on the device. Off keeps the driving logs and the low-resolution dashcam video but stops the HD files, so the device holds many more hours of logs before it deletes the oldest. Automatic uploads to comma do not change. Takes effect at the next start. Default on."
+              "description": "Keeps the full-resolution video of the two forward cameras on the device, about 4.5 GB per driving hour for both. With this off, the driving logs and the low-resolution video are still kept, and the device holds many more hours of them before it deletes the oldest. Automatic uploads to comma do not change. Takes effect at the next start. Default on."
             }
           ]
         }
@@ -1905,13 +1905,13 @@
               "key": "LogArchiveEnabled",
               "widget": "toggle",
               "title": "Archive Logs to My Server",
-              "description": "When the car is parked with the engine on (or the device sits on power with no car) and is on one of the Wi-Fi networks allowed on the device, the device copies finished driving logs to the server set on the device, oldest first, and marks them so nothing is sent twice. The screen shows a banner when a transfer starts, its progress and its end. Driving stops a transfer at once. Never over cellular by itself. The device's log archive page has a button, send over cellular, for one run through the home tunnel (logs, then low-res video if it is on, never HD video). On an allowed Wi-Fi away from home, such as a phone's hotspot, it goes through the home tunnel by itself, and HD video waits for home. Default off."
+              "description": "Copies finished drives to your own server, oldest first, and never sends anything twice. It runs while the car is parked and switched on (or the device has power without a car) and is on one of the Wi-Fi networks you allowed on the device. The screen shows when a transfer starts, how far it is and when it ends. Driving off stops it at once; the rest goes the next time. On an allowed Wi-Fi away from home, such as a phone's hotspot, it also starts by itself and uses the phone's data; there it goes through the home tunnel, which has to be on, and HD video waits for home. It never uses the device's own mobile data by itself: for that, the device's log archive page has the button \"send over cellular\", for one run (logs, then low-res video if it is on, never HD video). Default off."
             },
             {
               "key": "LogArchiveIncludeQcamera",
               "widget": "toggle",
               "title": "Archive: Include Low-Res Dashcam Video",
-              "description": "Also copy the low-resolution dashcam video (about 110 MB per driving hour) and, with Rear Camera on, the dash cam's rear view (200 to 600 MB per driving hour). It goes after all the logs and before any HD video, which has its own switch below. Segments still on the device whose logs were archived without it get it too. Each segment's low-res video counts as one more item in the progress count. Default on.",
+              "description": "Also copies the low-resolution video (about 110 to 140 MB per driving hour) and, with Record The Dash Cam's Rear View on, that rear view (up to about 900 MB per driving hour). They go after all the logs and before any HD video, which has its own switch below. Drives still on the device whose logs were copied without them get them too. In the progress count each minute's low-res video is one more item. Default on.",
               "enablement": [
                 {
                   "type": "param",
@@ -1924,7 +1924,7 @@
               "key": "LogArchiveIncludeVideo",
               "widget": "toggle",
               "title": "Archive: Include HD Video",
-              "description": "Also copy the HD camera video the device records (about 2.3 GB per driving hour for each camera; the forward and the wide camera are recorded together). Logs always go first, then the low-res video if it is on, then the HD video, each the oldest first; what finishes meanwhile keeps that order. With Delete From Device After Archiving on, a segment is deleted only once its video is on the server too. Off, HD video is not copied and its segments stay on the device, to be copied once this is on again. When space runs out the device deletes the oldest drives first. There is nothing to copy unless the device records HD video. Each segment's video counts as one more item in the progress count. Default off.",
+              "description": "Also copies the HD video of the two forward cameras, about 2.3 GB per driving hour for each. Logs always go first, then the low-res video if it is on, then the HD video, each the oldest first. With Delete From Device After Archiving on, a piece of a drive is deleted only once its HD video is on the server too. With this off, HD video stays on the device and is copied once this is on again; when space runs out the device deletes the oldest drives first. Needs Record HD Road Video (Toggles page). In the progress count each minute's HD video is one more item. Default off.",
               "enablement": [
                 {
                   "type": "param",
@@ -1951,14 +1951,14 @@
               "widget": "info",
               "blocked": true,
               "title": "Archive: Destination",
-              "description": "The server (user@host:/path), the allowed Wi-Fi networks and the server's trusted key are set on the device only, under Settings > Device > log archive. This row shows the destination as set there."
+              "description": "Where the drives go. The server (user@host:/path), the allowed Wi-Fi networks and the server's trusted key can only be set on the device, under Settings > Device > log archive."
             },
             {
               "key": "LogArchivePublicKey",
               "widget": "info",
               "blocked": true,
               "title": "Archive: Device Public Key",
-              "description": "The public half of the device's archive key. Add this line to the server's authorized keys for the archive account."
+              "description": "The device's public key. Add this line to the authorized keys of the archive account on your server, so that the device may log in there."
             }
           ]
         },
@@ -1982,7 +1982,7 @@
               "key": "HomeTunnel",
               "widget": "toggle",
               "title": "Home Tunnel",
-              "description": "All of the device's internet traffic goes through your home gateway whenever it is not on a trusted Wi-Fi network. If the tunnel cannot connect there is no internet until it can, and this page cannot reach the device then, so the switch is also on the device under Settings > Device. Needs the tunnel files on the device. Default off."
+              "description": "Sends all of the device's internet traffic through your home network whenever it is not on a trusted Wi-Fi network. On the car's own Wi-Fi router, if one is set up, it goes off by itself while your home answers through that router, and comes back on the road. If the tunnel cannot connect, the device has no internet until it can, and this page cannot reach it then; that is why the switch is also on the device, under Settings > Device. Needs the tunnel files on the device. Default off."
             }
           ]
         },
@@ -1995,7 +1995,7 @@
               "key": "RoadWeather",
               "widget": "toggle",
               "title": "Road Weather",
-              "description": "While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it unless Act on Road Weather (Vehicle page) is on. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default off."
+              "description": "While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it unless Act on Road Weather (Vehicle page) is on. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. Takes effect within a few seconds, even while driving. Default off."
             }
           ]
         },
@@ -2007,14 +2007,14 @@
               "key": "RearCamera",
               "widget": "toggle",
               "title": "Record The Dash Cam's Rear View",
-              "description": "While driving, the device joins the dash cam's own Wi-Fi and saves its live rear view with the drive. Everything else stays on mobile data. The video is sent to your own server together with the low-res video, never anywhere else. Join the dash cam's Wi-Fi once by hand first, on the device's Wi-Fi page. Only the rear camera alone is saved, never the front, the cabin or a split view. Out of Park the device sets the dash cam's Live Video Source to Rear Camera whenever it is anything else, and changes nothing else on it. The dash cam shows its live view to one viewer at a time, so its app may show no picture meanwhile. In Park the device leaves that Wi-Fi and the view alone. Nothing in the car acts on it. Default off."
+              "description": "Saves the dash cam's live rear view with each drive. The video goes to your own server together with the low-res video, never anywhere else. If the dash cam is on the car's own Wi-Fi router, the device reads it there. Otherwise it joins the dash cam's own Wi-Fi while you drive, which you have to join once by hand first, on the device's Wi-Fi page. Everything else stays on mobile data then, and in Park the device leaves that Wi-Fi again. Only the rear camera alone is saved, never the front, the cabin or a split view. Whenever the car is out of Park, the device sets the dash cam's Live Video Source back to Rear Camera if it is anything else, and changes nothing else on it. The dash cam shows its live view to one viewer at a time, so its app may show no picture meanwhile. Recording stops in Park and goes on in Drive, Reverse and Neutral. Recording alone never moves the car; Truck Room uses the view only with its own switch (Steering page). Default off."
             },
             {
               "key": "RearCameraStatus",
               "widget": "info",
               "blocked": true,
               "title": "Rear Camera Now",
-              "description": "What the device is doing about the dash cam at this moment. A wrong view is said here."
+              "description": "What the device is doing with the dash cam right now, for example recording, or a wrong view that it is setting back."
             }
           ]
         }
@@ -2684,7 +2684,7 @@
           "key": "BsmApproachingAlert",
           "widget": "toggle",
           "title": "Approaching Vehicle Alert",
-          "description": "Chime when your turn signal is on toward a side where the factory blind spot radar detects a fast-approaching vehicle that is not beside you yet. Covers the highway-merge case the mirror light is easy to miss on. Fires once per approach, only above ~11 mph.",
+          "description": "Chimes when you signal toward a side where a vehicle is coming up fast but is not beside you yet, seen by the car's own blind spot radar. It is meant for merging onto a highway, where the light in the mirror is easy to miss. One chime per approach: a second vehicle close behind the first may not chime again. Only above about 11 mph. Default off.",
           "enablement": [
             {
               "type": "capability",
@@ -2697,7 +2697,7 @@
           "key": "CurveSlowdown",
           "widget": "toggle",
           "title": "Curve Slowdown",
-          "description": "When openpilot controls gas and brakes, it adds a gentle extra ease-off (up to about 0.5 m/s2) when it predicts a sharp bend ahead, such as a tight ramp or turn. Off removes only this extra ease-off. The driving model still slows for curves on its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control Vision on, Vision handles curves and this setting has no effect. Default on.",
+          "description": "When openpilot controls gas and brakes, the car eases off a little extra (up to about 0.5 m/s2) when it expects a sharp bend ahead, such as a tight ramp or turn. With this off only that extra is gone: the driving model still slows for curves on its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control Vision on, Vision handles curves and this setting has no effect. Default on.",
           "enablement": [
             {
               "type": "capability",
@@ -2715,7 +2715,7 @@
           "key": "StopAssistLights",
           "widget": "toggle",
           "title": "Stop Assist: Lights and Crosswalks",
-          "description": "When openpilot controls gas and brakes and plans to stop with no car ahead (red lights, crosswalks), it locks the stop point, brakes steadily to stop there, earlier by the distance below, and holds the stop until openpilot wants to go. It does not make braking start earlier. Your pedals always override.",
+          "description": "For red lights and crosswalks with no car ahead. When openpilot plans to stop there, the car settles on one stop point, brakes steadily toward it, stops earlier by the distance below, and holds until openpilot wants to go. It does not make braking start earlier. Your pedals always override. Needs openpilot in control of gas and brakes. Default off.",
           "enablement": [
             {
               "type": "capability",
@@ -2733,7 +2733,7 @@
           "key": "StopAssistLightsOffsetFt",
           "widget": "option",
           "title": "Stop Assist: Stop Earlier By",
-          "description": "Extra distance before the point openpilot aims for. 0 = about 1 ft before openpilot's own stop point, which on past drives was already 3-5 ft earlier than today's stops. When a stop comes too late to pull back the full distance with gentle braking, it pulls back less, down to 0. Default 10 ft.",
+          "description": "How much earlier the car stops. At 0 it stops about 1 ft before openpilot's own stop point, which on past drives was already 3 to 5 ft earlier than without Stop Assist. When a stop comes too late to pull back the full distance with gentle braking, it pulls back less, down to 0. Default 10 ft.",
           "min": 0,
           "max": 20,
           "step": 1,
@@ -2750,7 +2750,7 @@
           "key": "StopAssistLightsMoreStops",
           "widget": "toggle",
           "title": "Stop Assist: Take More Stops",
-          "description": "Lets Stop Assist take three kinds of red-light stops it skips today. A car ahead that is driving on through the light (too fast to stop there even braking firmly at 0.3 g) no longer keeps it off. A stop that needs slightly firmer braking when it starts is no longer refused as too late. And when openpilot's stop point moves further out during the approach (by up to 66 ft), it keeps aiming at the point it first locked on, so it may stop short of the later point. A car waiting at the light or rolling up to it still leaves the stop to the normal follow planner. A change applies from the next stop, within about 3 s. Default off.",
+          "description": "Lets Stop Assist take three kinds of red-light stops it leaves alone otherwise. One: a car ahead is driving on through the light, too fast to stop there even braking firmly at 0.3 g. Two: the stop needs slightly firmer braking when it starts. Three: openpilot's stop point moves further out on the way (by up to 66 ft); the car keeps aiming at the first point, so it may stop short of the later one. Behind a car that is waiting at the light or rolling up to it, the car follows and stops as usual. A change applies from the next stop, within about 3 s. Default off.",
           "enablement": [
             {
               "type": "param",
@@ -2763,7 +2763,7 @@
           "key": "ToyotaStopSignStop",
           "widget": "toggle",
           "title": "Stop Sign: Full Stop",
-          "description": "When the car's own camera shows a stop sign and openpilot is already planning to slow almost to a stop there, the car brakes to a complete stop about 3 ft before the point openpilot aims for and stays stopped until you tap the accelerator. It never sets off by itself. It only acts when both agree, so it will miss some stop signs; a stop-sign icon beside the MAX box shows what it sees (hollow = the camera sees a sign, solid = the car is stopping for it). No solid icon means the stop is yours. Your pedals always override. Highlander only. Default off.",
+          "description": "Brakes to a complete stop at a stop sign and stays stopped until you tap the accelerator. It never sets off by itself. It only acts when the car's own camera shows the sign and openpilot is already planning to slow almost to a stop there, so it will miss some stop signs. Watch the stop-sign icon beside the MAX box: hollow = the camera sees a sign, solid = the car is stopping for it. No solid icon means the stop is yours. The car stops about 3 ft before the point openpilot aims for. Your pedals always override. Highlander only. Default off.",
           "enablement": [
             {
               "type": "capability",
@@ -2786,7 +2786,7 @@
           "key": "ToyotaStopSignStopQueue",
           "widget": "toggle",
           "title": "Stop Sign: Also After A Car Ahead Leaves",
-          "description": "When a car ahead has stopped at a stop sign and drives off, with you stopped behind it or still rolling up slowly (under about 8 mph), the car creeps or rolls on to about where that car's front bumper stood, stops and stays stopped until you tap the accelerator. Once the car has stopped at a sign, it takes no second stop for that sign while rolling. A car ahead that rolls through without stopping gives no such point, so that stop is still yours. The stop point is a guess from where the car ahead stood (the camera gives no distance and openpilot's plan is no help at walking speed), so it can be several feet off the line either way. If the car ahead only moved up one place in a queue, the car follows it as usual. Default off.",
+          "description": "For when you are second in line at a stop sign. The car ahead has stopped at the sign and drives off, with you stopped behind it or still rolling up slowly (under about 8 mph): the car rolls on to about where that car's front bumper stood, stops, and stays stopped until you tap the accelerator. The point is a guess from where the car ahead stood, so it can be several feet off the line either way. If the car ahead rolls through without stopping, the stop is still yours. If it only moved up one place in a queue, the car follows it as usual. Once the car has stopped at a sign, it takes no second stop for that sign while rolling. Default off.",
           "enablement": [
             {
               "type": "param",
@@ -2799,7 +2799,7 @@
           "key": "ToyotaStopSignStopTurn",
           "widget": "toggle",
           "title": "Stop Sign: Keep Stopping With The Signal On",
-          "description": "With a turn signal on below about 20 mph, openpilot plans the turn and its plan no longer shows the stop, so without this the car lets go of a stop it had started, about 40 ft before the sign. With it on, a stop that had started is finished (full stop, tap the accelerator to go). It aims at the stop point last seen, pulled back by up to 10 ft, so it may stop a little short. It lets go if the car's camera stops showing the sign while more than 20 ft remain, or once the car has turned (a driveway or side street short of the sign). It starts no stop of its own, so a sign first seen with the signal already on is usually still yours. Your pedals always override. Default off.",
+          "description": "Finishes a stop the car has already started when you put the turn signal on. Without this, openpilot plans the turn below about 20 mph and the car lets go of the stop, about 40 ft before the sign. With it on, the car makes the full stop, and you tap the accelerator to go. It aims at the stop point last seen, pulled back by up to 10 ft, so it may stop a little short. It lets go if the car's camera stops showing the sign while more than 20 ft remain, or once the car has turned into a driveway or side street short of the sign. A sign first seen with the signal already on is usually still yours. Your pedals always override. Default off.",
           "enablement": [
             {
               "type": "param",
@@ -2812,7 +2812,7 @@
           "key": "ToyotaStopSignStopLine",
           "widget": "toggle",
           "title": "Stop Sign: Stop At The Painted Line",
-          "description": "When the car is already stopping for a stop sign and the device sees the painted stop line, the car stops just before the line instead of at openpilot's own guess, which has been up to 13 ft off. The line only changes where the car stops, never whether it stops. With no clear line, a worn one, or one that doesn't fit, it stops as it does today. It moves the stop nearer only as far as gentle braking allows, and never aims more than 7 ft past openpilot's own point. At a crosswalk it may stop at the crosswalk's line. Your pedals always override. Default off.",
+          "description": "When the car is already stopping for a stop sign and the device sees the painted stop line, the car stops just before the line instead of at openpilot's own guess, which has been up to 13 ft off. The line only changes where the car stops, never whether it stops. With no clear line, a worn one, or one that does not fit, it stops as without this switch. It moves the stop nearer only as far as gentle braking allows, and never aims more than 7 ft past openpilot's own point. At a crosswalk it may stop at the crosswalk's line. Your pedals always override. Default off.",
           "enablement": [
             {
               "type": "param",
@@ -2842,7 +2842,7 @@
           "key": "StopLineLog",
           "widget": "toggle",
           "title": "Stop Line Finder (Log Only)",
-          "description": "While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the painted stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. It is there to measure how well the line can be found. A change applies within a few seconds, also while driving. Default off.",
+          "description": "Tests how well the painted stop line can be found. While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the line in the forward camera picture and saves the result in the drive log. Nothing in the car acts on it unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. Takes effect within a few seconds, even while driving. Default off.",
           "enablement": [
             {
               "type": "capability",
@@ -2856,7 +2856,7 @@
           "widget": "toggle",
           "needs_onroad_cycle": true,
           "title": "Brake to Hold at Stops",
-          "description": "Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake no longer cancels cruise with a double chime: the car keeps holding the stop even after you lift your foot. Press Resume or the accelerator to go and openpilot takes over again (\"openpilot resumed\"). Works at any stop, behind a car or not. After 2.5 minutes stopped, a repeating alert asks you to press the brake, because the car's own hold may time out. Needs Disengage on Accelerator off. Takes effect at the next car start.",
+          "description": "Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake no longer cancels cruise with a double chime: the car keeps holding the stop, even after you lift your foot. Press Resume or the accelerator to go, and openpilot takes over again (\"openpilot resumed\"). Works at any stop, behind a car or not. After 2.5 minutes stopped, a repeating alert asks you to press the brake, because the car's own hold may time out. Needs Disengage on Accelerator off. Takes effect at the next car start. Default off.",
           "enablement": [
             {
               "type": "offroad_only"
@@ -2889,7 +2889,7 @@
           "needs_onroad_cycle": true,
           "requires_attestation": true,
           "title": "Steering Torque Limit",
-          "description": "1500 = today's limit (default). Higher values let openpilot push harder on every road and at every speed when a curve needs it. Values above 1500 are untested. Takes effect at the next car start or Always Offroad cycle.",
+          "description": "1500 = today's limit (default). Leave it there. It is how hard openpilot may turn the wheel; a higher value lets it push harder on every road and at every speed. Values above 1500 are not known to work. The one time a higher limit was tried on a Highlander (2100), the car's own steering computer faulted in a curve and steering assist was gone for about 2 seconds. Takes effect at the next car start or Always Offroad cycle.",
           "min": 1500,
           "max": 3800,
           "step": 50,
@@ -2905,7 +2905,7 @@
           "key": "SlipPause",
           "widget": "toggle",
           "title": "Slip Pause",
-          "description": "When the car's slip indicator light comes on (water, ice, ABS), openpilot lets go of the steering wheel and shows \"Slippery Road\": hold the wheel. Steering comes back once the light has been off for 1 second. Wheel spin while pulling away does not pause steering. While openpilot controls speed, a light that stays on for more than 2 seconds, or a second light within 10 seconds, cancels cruise. Highlander 2020-23 only. Takes effect at once, also while driving.",
+          "description": "When the car's slip indicator light comes on (water, ice, ABS), openpilot lets go of the steering wheel and shows \"Slippery Road\": hold the wheel. Steering comes back once the light has been off for 1 second. Wheel spin while pulling away does not pause steering. While openpilot controls speed, a light that stays on for more than 2 seconds, or a second light within 10 seconds, cancels cruise. Highlander 2020-23 only. Takes effect at once, also while driving. Default on.",
           "enablement": [
             {
               "type": "capability",
@@ -2991,7 +2991,7 @@
           "key": "WeatherCautionRoad",
           "widget": "toggle",
           "title": "Act on Road Weather",
-          "description": "With Weather Caution and Road Weather both on, the road state the device looks up also makes the car drive more carefully. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and shows a raindrop; nothing else changes. In heavy rain, with a lot of water on the road, and on an icy road (slush, snow, ice or a high chance of ice) it also follows at the Relaxed distance with the distance button locked, turns Acceleration Boost and Passing Acceleration off, and says \"Heavy Rain\" or \"Icy Roads\" once; about 13 and 17 seconds to 30 mph. A damp road does nothing. It gets stricter on the first answer that says so, and milder only after two answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never starts a level and never makes one stricter; one already in force is held for up to 10 minutes with its icon dimmed, then the car drives as normal. It never brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly as with Weather Caution alone. A change applies within about 3 s, also while driving. Default off.",
+          "description": "With Weather Caution and Road Weather both on, the car also drives more carefully by the road state the device looks up. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and shows a raindrop; nothing else changes. In heavy rain, with a lot of water on the road, and on an icy road (slush, snow, ice or a high chance of ice) it also follows at the Relaxed distance with the distance button locked, turns Acceleration Boost and Passing Acceleration off, and says \"Heavy Rain\" or \"Icy Roads\" once; about 13 and 17 seconds to 30 mph. A damp road does nothing. The service can be too strict: it has said heavy rain on a road that was only wet. The car gets stricter on the first answer that says so, and milder only after two answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never starts a level and never makes one stricter; one already in force is held for up to 10 minutes with its icon dimmed. It never brakes by itself, though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly as with Weather Caution alone. A change applies within about 3 s, also while driving. Default off.",
           "enablement": [
             {
               "type": "capability",

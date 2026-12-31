@@ -130,9 +130,9 @@ sections:
   - key: BsmApproachingAlert
     widget: toggle
     title: Approaching Vehicle Alert
-    description: Chime when your turn signal is on toward a side where the factory blind spot radar detects a fast-approaching
-      vehicle that is not beside you yet. Covers the highway-merge case the mirror light is easy to miss on. Fires once per
-      approach, only above ~11 mph.
+    description: 'Chimes when you signal toward a side where a vehicle is coming up fast but is not beside you yet, seen by the car''s
+      own blind spot radar. It is meant for merging onto a highway, where the light in the mirror is easy to miss. One chime per
+      approach: a second vehicle close behind the first may not chime again. Only above about 11 mph. Default off.'
     enablement:
     - type: capability
       field: has_bsm
@@ -141,10 +141,10 @@ sections:
   - key: CurveSlowdown
     widget: toggle
     title: Curve Slowdown
-    description: When openpilot controls gas and brakes, it adds a gentle extra ease-off (up to about 0.5 m/s2) when it
-      predicts a sharp bend ahead, such as a tight ramp or turn. Off removes only this extra ease-off. The driving model
-      still slows for curves on its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control
-      Vision on, Vision handles curves and this setting has no effect. Default on.
+    description: 'When openpilot controls gas and brakes, the car eases off a little extra (up to about 0.5 m/s2) when it expects a
+      sharp bend ahead, such as a tight ramp or turn. With this off only that extra is gone: the driving model still slows for curves on
+      its own, so most curves feel the same. Takes up to 3 s to apply. With Smart Cruise Control Vision on, Vision handles curves and
+      this setting has no effect. Default on.'
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param
@@ -154,9 +154,9 @@ sections:
   - key: StopAssistLights
     widget: toggle
     title: 'Stop Assist: Lights and Crosswalks'
-    description: When openpilot controls gas and brakes and plans to stop with no car ahead (red lights, crosswalks), it locks
-      the stop point, brakes steadily to stop there, earlier by the distance below, and holds the stop until openpilot wants
-      to go. It does not make braking start earlier. Your pedals always override.
+    description: For red lights and crosswalks with no car ahead. When openpilot plans to stop there, the car settles on one stop point,
+      brakes steadily toward it, stops earlier by the distance below, and holds until openpilot wants to go. It does not make braking
+      start earlier. Your pedals always override. Needs openpilot in control of gas and brakes. Default off.
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param
@@ -165,9 +165,9 @@ sections:
   - key: StopAssistLightsOffsetFt
     widget: option
     title: 'Stop Assist: Stop Earlier By'
-    description: Extra distance before the point openpilot aims for. 0 = about 1 ft before openpilot's own stop point, which
-      on past drives was already 3-5 ft earlier than today's stops. When a stop comes too late to pull back the full distance
-      with gentle braking, it pulls back less, down to 0. Default 10 ft.
+    description: How much earlier the car stops. At 0 it stops about 1 ft before openpilot's own stop point, which on past drives was
+      already 3 to 5 ft earlier than without Stop Assist. When a stop comes too late to pull back the full distance with gentle braking,
+      it pulls back less, down to 0. Default 10 ft.
     min: 0
     max: 20
     step: 1
@@ -181,12 +181,11 @@ sections:
     # No driving-state gating, like the toggle above: it can be switched while driving
     widget: toggle
     title: 'Stop Assist: Take More Stops'
-    description: Lets Stop Assist take three kinds of red-light stops it skips today. A car ahead that is driving on through
-      the light (too fast to stop there even braking firmly at 0.3 g) no longer keeps it off. A stop that needs slightly
-      firmer braking when it starts is no longer refused as too late. And when openpilot's stop point moves further out
-      during the approach (by up to 66 ft), it keeps aiming at the point it first locked on, so it may stop short of the
-      later point. A car waiting at the light or rolling up to it still leaves the stop to the normal follow planner. A change
-      applies from the next stop, within about 3 s. Default off.
+    description: 'Lets Stop Assist take three kinds of red-light stops it leaves alone otherwise. One: a car ahead is driving on through
+      the light, too fast to stop there even braking firmly at 0.3 g. Two: the stop needs slightly firmer braking when it starts. Three:
+      openpilot''s stop point moves further out on the way (by up to 66 ft); the car keeps aiming at the first point, so it may stop
+      short of the later one. Behind a car that is waiting at the light or rolling up to it, the car follows and stops as usual. A
+      change applies from the next stop, within about 3 s. Default off.'
     enablement:
     - type: param
       key: StopAssistLights
@@ -195,11 +194,11 @@ sections:
     # HL-FEAT(stop-sign): read every 3 s by the planner, no driving-state gating: it can be switched off while driving
     widget: toggle
     title: 'Stop Sign: Full Stop'
-    description: When the car's own camera shows a stop sign and openpilot is already planning to slow almost to a stop
-      there, the car brakes to a complete stop about 3 ft before the point openpilot aims for and stays stopped until you
-      tap the accelerator. It never sets off by itself. It only acts when both agree, so it will miss some stop signs; a
-      stop-sign icon beside the MAX box shows what it sees (hollow = the camera sees a sign, solid = the car is stopping
-      for it). No solid icon means the stop is yours. Your pedals always override. Highlander only. Default off.
+    description: 'Brakes to a complete stop at a stop sign and stays stopped until you tap the accelerator. It never sets off by itself.
+      It only acts when the car''s own camera shows the sign and openpilot is already planning to slow almost to a stop there, so it
+      will miss some stop signs. Watch the stop-sign icon beside the MAX box: hollow = the camera sees a sign, solid = the car is
+      stopping for it. No solid icon means the stop is yours. The car stops about 3 ft before the point openpilot aims for. Your pedals
+      always override. Highlander only. Default off.'
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param
@@ -211,13 +210,12 @@ sections:
   - key: ToyotaStopSignStopQueue
     widget: toggle
     title: 'Stop Sign: Also After A Car Ahead Leaves'
-    description: When a car ahead has stopped at a stop sign and drives off, with you stopped behind it or still rolling up
-      slowly (under about 8 mph), the car creeps or rolls on to about where that car's front bumper stood, stops and stays
-      stopped until you tap the accelerator. Once the car has stopped at a sign, it takes no second stop for that sign
-      while rolling. A car ahead that rolls through without stopping gives no such point, so that stop is still yours. The stop point is a guess
-      from where the car ahead stood (the camera gives no distance and openpilot's plan is no help at walking speed), so it
-      can be several feet off the line either way. If the car ahead only moved up one place in a queue, the car follows it
-      as usual. Default off.
+    description: 'For when you are second in line at a stop sign. The car ahead has stopped at the sign and drives off, with you stopped
+      behind it or still rolling up slowly (under about 8 mph): the car rolls on to about where that car''s front bumper stood, stops,
+      and stays stopped until you tap the accelerator. The point is a guess from where the car ahead stood, so it can be several feet
+      off the line either way. If the car ahead rolls through without stopping, the stop is still yours. If it only moved up one place
+      in a queue, the car follows it as usual. Once the car has stopped at a sign, it takes no second stop for that sign while rolling.
+      Default off.'
     enablement:
     - type: param
       key: ToyotaStopSignStop
@@ -226,12 +224,11 @@ sections:
     # HL-FEAT(stop-sign): read every 3 s by the planner like the two rows above
     widget: toggle
     title: 'Stop Sign: Keep Stopping With The Signal On'
-    description: With a turn signal on below about 20 mph, openpilot plans the turn and its plan no longer shows the stop,
-      so without this the car lets go of a stop it had started, about 40 ft before the sign. With it on, a stop that
-      had started is finished (full stop, tap the accelerator to go). It aims at the stop point last seen, pulled back
-      by up to 10 ft, so it may stop a little short. It lets go if the car's camera stops showing the sign while more than
-      20 ft remain, or once the car has turned (a driveway or side street short of the sign). It starts no stop of its
-      own, so a sign first seen with the signal already on is usually still yours. Your pedals always override.
+    description: Finishes a stop the car has already started when you put the turn signal on. Without this, openpilot plans the turn
+      below about 20 mph and the car lets go of the stop, about 40 ft before the sign. With it on, the car makes the full stop, and you
+      tap the accelerator to go. It aims at the stop point last seen, pulled back by up to 10 ft, so it may stop a little short. It lets
+      go if the car's camera stops showing the sign while more than 20 ft remain, or once the car has turned into a driveway or side
+      street short of the sign. A sign first seen with the signal already on is usually still yours. Your pedals always override.
       Default off.
     enablement:
     - type: param
@@ -241,11 +238,11 @@ sections:
     # HL-FEAT(sign-line): read every 3 s by the planner like the rows above; the switch also starts the finder's program
     widget: toggle
     title: 'Stop Sign: Stop At The Painted Line'
-    description: When the car is already stopping for a stop sign and the device sees the painted stop line, the car stops
-      just before the line instead of at openpilot's own guess, which has been up to 13 ft off. The line only changes where
-      the car stops, never whether it stops. With no clear line, a worn one, or one that doesn't fit, it stops as it does
-      today. It moves the stop nearer only as far as gentle braking allows, and never aims more than 7 ft past openpilot's
-      own point. At a crosswalk it may stop at the crosswalk's line. Your pedals always override. Default off.
+    description: When the car is already stopping for a stop sign and the device sees the painted stop line, the car stops just before
+      the line instead of at openpilot's own guess, which has been up to 13 ft off. The line only changes where the car stops, never
+      whether it stops. With no clear line, a worn one, or one that does not fit, it stops as without this switch. It moves the stop
+      nearer only as far as gentle braking allows, and never aims more than 7 ft past openpilot's own point. At a crosswalk it may stop
+      at the crosswalk's line. Your pedals always override. Default off.
     enablement:
     - type: param
       key: ToyotaStopSignStop
@@ -267,10 +264,10 @@ sections:
     # HL-FEAT(stop-line): starts and stops the finder program (process_config), also while driving; its output is for the log
     widget: toggle
     title: Stop Line Finder (Log Only)
-    description: While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the painted
-      stop line in the forward camera picture and saves what it finds in the drive log. Nothing in the car acts on it
-      unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. It is there to measure how well the
-      line can be found. A change applies within a few seconds, also while driving. Default off.
+    description: Tests how well the painted stop line can be found. While the car's camera shows a stop sign or openpilot is planning a
+      stop, the device looks for the line in the forward camera picture and saves the result in the drive log. Nothing in the car acts
+      on it unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. Takes effect within a few seconds, even while
+      driving. Default off.
     enablement:
     - type: capability
       field: toyota_tss2
@@ -281,11 +278,11 @@ sections:
     widget: toggle
     needs_onroad_cycle: true
     title: Brake to Hold at Stops
-    description: 'Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake
-      no longer cancels cruise with a double chime: the car keeps holding the stop even after you lift your foot. Press Resume
-      or the accelerator to go and openpilot takes over again ("openpilot resumed"). Works at any stop, behind a car or not.
-      After 2.5 minutes stopped, a repeating alert asks you to press the brake, because the car''s own hold may time out.
-      Needs Disengage on Accelerator off. Takes effect at the next car start.'
+    description: 'Toyota hybrids with openpilot gas and brake control. When openpilot has stopped the car, pressing the brake no longer
+      cancels cruise with a double chime: the car keeps holding the stop, even after you lift your foot. Press Resume or the accelerator
+      to go, and openpilot takes over again ("openpilot resumed"). Works at any stop, behind a car or not. After 2.5 minutes stopped, a
+      repeating alert asks you to press the brake, because the car''s own hold may time out. Needs Disengage on Accelerator off. Takes
+      effect at the next car start. Default off.'
     enablement:
     - $ref: '#/macros/offroad'
     - $ref: '#/macros/longitudinal'
@@ -300,14 +297,16 @@ sections:
       equals: true
   - key: ToyotaSteerTorqueMax
     # HL-FEAT(torque-cap): latched at car start into all three caps (panda, car controller, controlsd), so a change waits for
-    # the next car start or Always Offroad cycle. The description's "Values above N are untested" number must equal
+    # the next car start or Always Offroad cycle. The description's "Values above N are not known to work" number must equal
     # TORQUE_CAP_VALIDATED (opendbc sunnypilot/car/toyota/torque_cap.py); test_torque_cap_settings.py pins it
     widget: option
     needs_onroad_cycle: true
     requires_attestation: true
     title: Steering Torque Limit
-    description: 1500 = today's limit (default). Higher values let openpilot push harder on every road and at every speed
-      when a curve needs it. Values above 1500 are untested. Takes effect at the next car start or Always Offroad cycle.
+    description: 1500 = today's limit (default). Leave it there. It is how hard openpilot may turn the wheel; a higher value lets it
+      push harder on every road and at every speed. Values above 1500 are not known to work. The one time a higher limit was tried on a
+      Highlander (2100), the car's own steering computer faulted in a curve and steering assist was gone for about 2 seconds. Takes
+      effect at the next car start or Always Offroad cycle.
     min: 1500
     max: 3800
     step: 50
@@ -320,11 +319,10 @@ sections:
     # on the road and takes effect at once
     widget: toggle
     title: Slip Pause
-    description: 'When the car''s slip indicator light comes on (water, ice, ABS), openpilot lets go of the steering wheel
-      and shows "Slippery Road": hold the wheel. Steering comes back once the light has been off for 1 second. Wheel spin
-      while pulling away does not pause steering. While openpilot controls speed, a light that stays on for more than 2
-      seconds, or a second light within 10 seconds, cancels cruise. Highlander 2020-23 only. Takes effect at once, also
-      while driving.'
+    description: 'When the car''s slip indicator light comes on (water, ice, ABS), openpilot lets go of the steering wheel and shows
+      "Slippery Road": hold the wheel. Steering comes back once the light has been off for 1 second. Wheel spin while pulling away does
+      not pause steering. While openpilot controls speed, a light that stays on for more than 2 seconds, or a second light within 10
+      seconds, cancels cruise. Highlander 2020-23 only. Takes effect at once, also while driving. Default on.'
     enablement:
     - type: capability
       field: toyota_tss2
@@ -400,17 +398,16 @@ sections:
     # HOLD_S and EASE_ANSWERS; weather_caution/tests/test_weather_settings.py pins them
     widget: toggle
     title: Act on Road Weather
-    description: With Weather Caution and Road Weather both on, the road state the device looks up also makes the car
-      drive more carefully. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and
-      shows a raindrop; nothing else changes. In heavy rain, with a lot of water on the road, and on an icy road (slush,
-      snow, ice or a high chance of ice) it also follows at the Relaxed distance with the distance button locked, turns
-      Acceleration Boost and Passing Acceleration off, and says "Heavy Rain" or "Icy Roads" once; about 13 and 17 seconds
-      to 30 mph. A damp road does nothing. It gets stricter on the first answer that says so, and milder only after two
-      answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never
-      starts a level and never makes one stricter; one already in force is held for up to 10 minutes with its icon
-      dimmed, then the car drives as normal. It never brakes by itself, though opening the gap can ease the speed by a
-      mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly as with Weather Caution alone.
-      A change applies within about 3 s, also while driving. Default off.
+    description: 'With Weather Caution and Road Weather both on, the car also drives more carefully by the road state the device looks
+      up. On a wet road it picks up speed more gently, about 11 seconds to 30 mph instead of 7, and shows a raindrop; nothing else
+      changes. In heavy rain, with a lot of water on the road, and on an icy road (slush, snow, ice or a high chance of ice) it also
+      follows at the Relaxed distance with the distance button locked, turns Acceleration Boost and Passing Acceleration off, and says
+      "Heavy Rain" or "Icy Roads" once; about 13 and 17 seconds to 30 mph. A damp road does nothing. The service can be too strict: it
+      has said heavy rain on a road that was only wet. The car gets stricter on the first answer that says so, and milder only after two
+      answers in a row, without an alert. Without an answer (no signal, no road known there, lookups paused) it never starts a level and
+      never makes one stricter; one already in force is held for up to 10 minutes with its icon dimmed. It never brakes by itself,
+      though opening the gap can ease the speed by a mile or two per hour, and the gas pedal overrides it. Off, the car drives exactly
+      as with Weather Caution alone. A change applies within about 3 s, also while driving. Default off.'
     enablement:
     - $ref: '#/macros/longitudinal'
     - type: param

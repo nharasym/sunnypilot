@@ -48,7 +48,7 @@ EXPECTED_ITEM = {
   "step": TORQUE_CAP_STEP,
   "enablement": ENABLEMENT,
 }
-UNTESTED_RE = re.compile(r"\bValues above (\d+) are untested\.")
+UNTESTED_RE = re.compile(r"\bValues above (\d+) are not known to work\.")
 
 
 def _read(path: str) -> str:

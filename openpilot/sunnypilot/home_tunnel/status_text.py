@@ -26,7 +26,7 @@ from openpilot.sunnypilot.home_tunnel import rules
 
 ROW_TITLE = "home tunnel"
 ROW_DESCRIPTION = " ".join([
-  "All of the device's internet traffic goes through your home gateway whenever it is not on a trusted Wi-Fi network.",
+  "All of the device's internet traffic goes through your home network whenever it is not on a trusted Wi-Fi network.",
   "If the tunnel cannot connect there is no internet until it can: turn this off to go direct.",
   "Needs the tunnel files on the device. Default off.",
 ])

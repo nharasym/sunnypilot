@@ -19,9 +19,10 @@ OPTIONS: tuple[int, ...] = tuple(range(TORQUE_CAP_BASE, TORQUE_CAP_MAX + 1, TORQ
 
 TITLE = "steering\ntorque limit"
 # the sunnylink item's description (vehicle.yaml), with the numbers from the constants; the test pins the two equal
-DESCRIPTION = (f"{TORQUE_CAP_BASE} = today's limit (default). Higher values let openpilot push harder on every road and at every speed " +
-               f"when a curve needs it. Values above {TORQUE_CAP_VALIDATED} are untested. Takes effect at the next car start or Always " +
-               "Offroad cycle.")
+DESCRIPTION = (f"{TORQUE_CAP_BASE} = today's limit (default). Leave it there. It is how hard openpilot may turn the wheel; a higher value lets it " +
+               f"push harder on every road and at every speed. Values above {TORQUE_CAP_VALIDATED} are not known to work. The one time a " +
+               "higher limit was tried on a Highlander (2100), the car's own steering computer faulted in a curve and steering assist was " +
+               "gone for about 2 seconds. Takes effect at the next car start or Always Offroad cycle.")
 
 
 def status_text(value: int | None) -> str:

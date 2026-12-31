@@ -78,18 +78,20 @@ sections:
   - key: LogArchiveEnabled
     widget: toggle
     title: Archive Logs to My Server
-    description: When the car is parked with the engine on (or the device sits on power with no car) and is on one of the Wi-Fi networks
-      allowed on the device, the device copies finished driving logs to the server set on the device, oldest first, and marks them so
-      nothing is sent twice. The screen shows a banner when a transfer starts, its progress and its end. Driving stops a transfer at
-      once. Never over cellular by itself. The device's log archive page has a button, send over cellular, for one run through
-      the home tunnel (logs, then low-res video if it is on, never HD video). On an allowed Wi-Fi away from home, such as a phone's
-      hotspot, it goes through the home tunnel by itself, and HD video waits for home. Default off.
+    description: 'Copies finished drives to your own server, oldest first, and never sends anything twice. It runs while the car is
+      parked and switched on (or the device has power without a car) and is on one of the Wi-Fi networks you allowed on the device. The
+      screen shows when a transfer starts, how far it is and when it ends. Driving off stops it at once; the rest goes the next time. On
+      an allowed Wi-Fi away from home, such as a phone''s hotspot, it also starts by itself and uses the phone''s data; there it goes
+      through the home tunnel, which has to be on, and HD video waits for home. It never uses the device''s own mobile data by itself:
+      for that, the device''s log archive page has the button "send over cellular", for one run (logs, then low-res video if it is on,
+      never HD video). Default off.'
   - key: LogArchiveIncludeQcamera
     widget: toggle
     title: 'Archive: Include Low-Res Dashcam Video'
-    description: Also copy the low-resolution dashcam video (about 110 MB per driving hour) and, with Rear Camera on, the dash cam's rear view (200 to 600 MB per driving hour). It goes after all the logs and before
-      any HD video, which has its own switch below. Segments still on the device whose logs were archived without it get it too. Each
-      segment's low-res video counts as one more item in the progress count. Default on.
+    description: Also copies the low-resolution video (about 110 to 140 MB per driving hour) and, with Record The Dash Cam's Rear View
+      on, that rear view (up to about 900 MB per driving hour). They go after all the logs and before any HD video, which has its own
+      switch below. Drives still on the device whose logs were copied without them get them too. In the progress count each minute's
+      low-res video is one more item. Default on.
     enablement:
     - type: param
       key: LogArchiveEnabled
@@ -98,11 +100,11 @@ sections:
   - key: LogArchiveIncludeVideo
     widget: toggle
     title: 'Archive: Include HD Video'
-    description: Also copy the HD camera video the device records (about 2.3 GB per driving hour for each camera; the forward
-      and the wide camera are recorded together). Logs always go first, then the low-res video if it is on, then the HD video, each the
-      oldest first; what finishes meanwhile keeps that order. With Delete From Device After Archiving on, a segment is deleted only once its
-      video is on the server too. Off, HD video is not copied and its segments stay on the device, to be copied once this is on again.
-      When space runs out the device deletes the oldest drives first. There is nothing to copy unless the device records HD video. Each segment's video counts as one more item in the progress count. Default off.
+    description: Also copies the HD video of the two forward cameras, about 2.3 GB per driving hour for each. Logs always go first, then
+      the low-res video if it is on, then the HD video, each the oldest first. With Delete From Device After Archiving on, a piece of a
+      drive is deleted only once its HD video is on the server too. With this off, HD video stays on the device and is copied once this
+      is on again; when space runs out the device deletes the oldest drives first. Needs Record HD Road Video (Toggles page). In the
+      progress count each minute's HD video is one more item. Default off.
     enablement:
     - type: param
       key: LogArchiveEnabled
@@ -124,13 +126,14 @@ sections:
     widget: info
     blocked: true
     title: 'Archive: Destination'
-    description: The server (user@host:/path), the allowed Wi-Fi networks and the server's trusted key are set on the device only, under
-      Settings > Device > log archive. This row shows the destination as set there.
+    description: Where the drives go. The server (user@host:/path), the allowed Wi-Fi networks and the server's trusted key can only be
+      set on the device, under Settings > Device > log archive.
   - key: LogArchivePublicKey
     widget: info
     blocked: true
     title: 'Archive: Device Public Key'
-    description: The public half of the device's archive key. Add this line to the server's authorized keys for the archive account.
+    description: The device's public key. Add this line to the authorized keys of the archive account on your server, so that the device
+      may log in there.
 - id: language
   title: Language
   items:
@@ -145,9 +148,10 @@ sections:
   - key: HomeTunnel
     widget: toggle
     title: Home Tunnel
-    description: All of the device's internet traffic goes through your home gateway whenever it is not on a trusted Wi-Fi
-      network. If the tunnel cannot connect there is no internet until it can, and this page cannot reach the device then,
-      so the switch is also on the device under Settings > Device. Needs the tunnel files on the device. Default off.
+    description: Sends all of the device's internet traffic through your home network whenever it is not on a trusted Wi-Fi network. On
+      the car's own Wi-Fi router, if one is set up, it goes off by itself while your home answers through that router, and comes back on
+      the road. If the tunnel cannot connect, the device has no internet until it can, and this page cannot reach it then; that is why
+      the switch is also on the device, under Settings > Device. Needs the tunnel files on the device. Default off.
 # HL-FEAT(road-weather): the switch only; the service's key is put on the device by the owner. The numbers in the text
 # (2 to 5 minutes, 12,000, 14,500 of 15,000) are road_weather/rules.py FAST_S, SLOW_S, NOTICE_AT, ALLOWANCE and RESERVE;
 # road_weather/tests/test_wiring.py pins them
@@ -158,12 +162,11 @@ sections:
   - key: RoadWeather
     widget: toggle
     title: Road Weather
-    description: While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road
-      where the car is (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it
-      unless Act on Road Weather (Vehicle page) is on. The car's position is sent to the service. From 12,000 of the
-      month's 15,000 free accesses, a notice at the start of each drive says how many are left, and lookups stop at
-      14,500. Needs the service's key on the device. A change applies within a few seconds, also while driving. Default
-      off.
+    description: While driving, the device asks a road weather service every 2 to 5 minutes for the state of the road where the car is
+      (dry, wet, snow or ice) and saves the answer in the drive log. Nothing in the car acts on it unless Act on Road Weather (Vehicle
+      page) is on. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of
+      each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. Takes effect within a few
+      seconds, even while driving. Default off.
 - id: rear_camera
   title: Rear camera
   items:
@@ -171,14 +174,16 @@ sections:
   - key: RearCamera
     widget: toggle
     title: Record The Dash Cam's Rear View
-    description: While driving, the device joins the dash cam's own Wi-Fi and saves its live rear view with the drive. Everything else stays
-      on mobile data. The video is sent to your own server together with the low-res video, never anywhere else. Join the dash cam's Wi-Fi
-      once by hand first, on the device's Wi-Fi page. Only the rear camera alone is saved, never the front, the cabin or a split view.
-      Out of Park the device sets the dash cam's Live Video Source to Rear Camera whenever it is anything else, and changes nothing else
-      on it. The dash cam shows its live view to one viewer at a time, so its app may show no picture meanwhile. In Park the device leaves
-      that Wi-Fi and the view alone. Nothing in the car acts on it. Default off.
+    description: Saves the dash cam's live rear view with each drive. The video goes to your own server together with the low-res video,
+      never anywhere else. If the dash cam is on the car's own Wi-Fi router, the device reads it there. Otherwise it joins the dash
+      cam's own Wi-Fi while you drive, which you have to join once by hand first, on the device's Wi-Fi page. Everything else stays on
+      mobile data then, and in Park the device leaves that Wi-Fi again. Only the rear camera alone is saved, never the front, the cabin
+      or a split view. Whenever the car is out of Park, the device sets the dash cam's Live Video Source back to Rear Camera if it is
+      anything else, and changes nothing else on it. The dash cam shows its live view to one viewer at a time, so its app may show no
+      picture meanwhile. Recording stops in Park and goes on in Drive, Reverse and Neutral. Recording alone never moves the car; Truck
+      Room uses the view only with its own switch (Steering page). Default off.
   - key: RearCameraStatus
     widget: info
     blocked: true
     title: Rear Camera Now
-    description: What the device is doing about the dash cam at this moment. A wrong view is said here.
+    description: What the device is doing with the dash cam right now, for example recording, or a wrong view that it is setting back.

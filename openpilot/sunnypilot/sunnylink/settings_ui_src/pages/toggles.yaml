@@ -34,9 +34,9 @@ sections:
     widget: toggle
     needs_onroad_cycle: true
     title: Less Strict Eyes-Closed Check
-    description: Driver monitoring sometimes reads open eyes as closed and asks you to pay attention again and again. On makes
-      that one check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's
-      driver monitoring numbers may get the device banned from comma's servers. Takes effect at the next start. Default off.
+    description: Driver monitoring sometimes takes open eyes for closed ones and keeps asking you to pay attention. This makes that one
+      check a little less strict. Sleep detection, looking away and phone use are checked as before. Changing comma's driver monitoring
+      numbers may get the device banned from comma's servers. Takes effect at the next start. Default off.
   - key: IsMetric
     widget: toggle
     title: Use Metric System
@@ -63,6 +63,6 @@ sections:
     widget: toggle
     needs_onroad_cycle: true
     title: Record HD Road Video
-    description: Keep the full-resolution road and wide-road camera recordings (about 9 GB per driving hour) on the device. Off keeps
-      the driving logs and the low-resolution dashcam video but stops the HD files, so the device holds many more hours of logs before
-      it deletes the oldest. Automatic uploads to comma do not change. Takes effect at the next start. Default on.
+    description: Keeps the full-resolution video of the two forward cameras on the device, about 4.5 GB per driving hour for both. With
+      this off, the driving logs and the low-resolution video are still kept, and the device holds many more hours of them before it
+      deletes the oldest. Automatic uploads to comma do not change. Takes effect at the next start. Default on.

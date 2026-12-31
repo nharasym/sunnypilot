@@ -37,8 +37,9 @@ sections:
       widget: toggle
       title: Keep Lateral When ACC Turns Off (Experimental)
       needs_onroad_cycle: true
-      description: 'Experimental: the ACC main on/off button controls longitudinal only. Turning ACC off no longer disables
-        lateral steering — the LFA/LKAS button stays your lateral control. Requires a car restart to take effect.'
+      description: 'Switching cruise off with its main button no longer switches the steering off too: the car keeps steering until you
+        press the steering assist button on the wheel. What else turns steering on or pauses it (switching cruise on, the brake pedal,
+        reverse) stays as set. Experimental. Takes effect at the next car start. Default off.'
       enablement:
       - $ref: '#/macros/offroad'
       - $ref: '#/macros/advanced_only'
@@ -289,12 +290,11 @@ sections:
   - key: BlendfulLowSpeed
     widget: toggle
     title: 'Blendful: Keep Centering Below 11 mph'
-    description: Keeps Blendful's pull toward the lane center working down to about 7 mph. Stock Blendful lets go below 11 mph.
-      Meant for slow traffic queues, where the car tends to ride right of center. There the wheel can visibly turn toward the center,
-      easing in over 1 to 3 seconds, usually by a few degrees, about 25 when the car has drifted well off center, and never more than
-      about 45. Below 11 mph it acts only while both lane lines are clearly visible, and it holds back while the car is going around something; a sharp
-      swerve can still draw a pull back, as stock Blendful does above 11 mph. Below 7 mph it still lets go. Takes effect within a few
-      seconds, even while driving. Default on.
+    description: Blendful normally stops pulling toward the lane center below 11 mph. With this on it keeps working down to about 7 mph.
+      It is meant for slow queues, where the car tends to ride right of center. You may see the wheel turn toward the center over 1 to 3
+      seconds, usually by a few degrees, about 25 when the car is well off center, and never more than about 45. Below 11 mph it needs
+      both lane lines clearly in view and holds back while the car goes around something, but after a sharp swerve it can still pull
+      back toward the center. Takes effect within a few seconds, even while driving. Default on.
     enablement:
     - type: param
       key: Blendful
@@ -303,19 +303,20 @@ sections:
   - key: TruckRoomLog
     widget: toggle
     title: 'Truck Room: Log Only'
-    description: Looks for trucks in the next lanes with the radar and the road camera, and behind the car with the dash cam's rear view when
-      that is being recorded (Device page). The drive log gets every truck found and what Truck Room would have done. This switch never
-      moves the car; the switches below do. Blendful must be on for what Truck Room would have done. Takes effect within a few seconds, even while driving. Default off.
+    description: Looks for trucks without acting on them. The device uses the radar and the road camera for the next lanes, and the dash
+      cam's rear view for behind the car when that is being recorded (Device page). The drive log gets every truck it found and what
+      Truck Room would have done, which needs Blendful on. This switch never moves the car; the switches below do. Takes effect within a
+      few seconds, even while driving. Default off.
   # HL-FEAT(truck-room): in Blendful's section because it moves the spot Blendful aims for. No offroad rule: read every 3 s
   - key: TruckRoom
     widget: toggle
     title: Truck Room
-    description: Beside a semi, keeps the car 6 to 10 inches to the far side of the lane middle instead of pulling it back to the
-      middle. The driving model picks the spot in between. The car eases over in about 2 seconds as you come up on the truck and
-      eases back once you are past it. Works above 45 mph, on either side. It stays in the middle with a turn signal on, with a vehicle on your
-      other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. The truck is found by radar, so box trucks,
-      buses, campers and trucks coming up from behind are often missed. A small truck shows under the Blendful box while the car is kept
-      over. Takes effect within a few seconds, even while driving. Default off.
+    description: 'Gives semis more room. Beside one, the car no longer pulls back to the middle of the lane: it drives 6 to 10 inches
+      off the middle, on the side away from the truck. It eases over in about 2 seconds as you come up on the truck and eases back once
+      you are past it. Works above 45 mph, on either side. The car stays in the middle with a turn signal on, with a vehicle on your
+      other side, in a narrow lane, in a sharp curve, or when a lane line is not clear. By itself this goes by the radar, which often
+      misses box trucks, buses, campers and trucks coming up from behind; the two camera switches below help with those. A small truck
+      shows under the Blendful box while the car is kept over. Takes effect within a few seconds, even while driving. Default off.'
     enablement:
     - type: param
       key: Blendful
@@ -324,11 +325,11 @@ sections:
   - key: TruckRoomCamera
     widget: toggle
     title: 'Truck Room: Use The Camera'
-    description: The road camera tells Truck Room which vehicles in the next lanes are trucks. The radar alone often knows a truck only when the
-      car is nearly beside it. With the camera the car starts to ease over about 80 ft before the truck, and buses, box trucks and
-      motorhomes count too. The camera can be wrong, most often about a white van, and the car is then over by the same 6 to 10 inches for a few
-      seconds. How far it moves, and when it stays in the middle, is the same as without it. With Truck Room off, nothing moves and the
-      camera's answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.
+    description: Lets the road camera tell Truck Room which vehicles in the next lanes are trucks. The radar alone often knows a truck
+      only when the car is nearly beside it. With the camera the car starts to ease over about 80 ft before the truck, and buses, box
+      trucks and motorhomes count too. The camera can be wrong, most often about a van; the car is then over by the same 6 to 10 inches
+      for a few seconds. With Truck Room off, nothing moves and the camera's answers are only saved in the drive log. Takes effect
+      within a few seconds, even while driving. Default off.
     enablement:
     - type: param
       key: Blendful
@@ -337,11 +338,12 @@ sections:
   - key: TruckRoomRear
     widget: toggle
     title: 'Truck Room: Use The Rear Camera'
-    description: Truck Room also makes room for a truck coming up from behind in the next lane, seen in the dash cam's rear view. The car starts
-      to ease over when the truck is about 100 ft behind, by the same 6 to 10 inches, and goes back once the truck has passed or fallen
-      back. Trained on one day of daylight driving, so it is not known to work at night, and it can be wrong, most often about a pickup, an SUV
-      or a white van. Try Log Only first. Needs Record The Dash Cam's Rear View (Device page). With Truck Room off, nothing moves and the
-      answers are only saved in the drive log. Takes effect within a few seconds, even while driving. Default off.
+    description: Lets Truck Room also make room for a truck coming up from behind in the next lane, seen in the dash cam's rear view.
+      The car starts to ease over when the truck is about 100 ft behind, by the same 6 to 10 inches, and goes back once the truck has
+      passed or fallen back. It has learned from two days of driving in daylight, so it is not known to work at night. It can be wrong,
+      most often about a tall van, and it can miss a truck, more so with water drops on the rear window. Try Log Only first. With Truck
+      Room off, nothing moves and the answers are only saved in the drive log. Needs Record The Dash Cam's Rear View (Device page).
+      Takes effect within a few seconds, even while driving. Default off.
     enablement:
     - type: param
       key: Blendful
@@ -363,12 +365,12 @@ sections:
   - key: LaneTurnPauseWhileStopped
     widget: toggle
     title: 'Lane Turn Desire: Pause While Stopped'
-    description: With the turn signal on, pauses the turn hint once the car is stopped (below about 0.7 mph) and brings it back
-      once the car rolls past about 2 mph, so the turn path shows about 1 to 2 seconds after pulling away. While paused the small
-      "Turning Left/Right" notice is hidden. It pauses at every stop, including stopping mid-intersection to yield on a left turn
-      and stop-and-go in a turn lane; openpilot then plans as if going straight until about 2 mph, and the straight path can look
-      clear when the turn path is not, so judge the gap as always. Takes effect within a few seconds, even while driving. Default
-      off.
+    description: 'With the turn signal on, openpilot plans the turn even while the car stands still. With this on it waits: the turn
+      hint pauses once the car is stopped (below about 0.7 mph) and comes back once the car rolls past about 2 mph, so the turn path
+      shows about 1 to 2 seconds after pulling away. Meanwhile the small "Turning Left/Right" notice is hidden. It pauses at every stop,
+      also when you stop mid-intersection to yield on a left turn. Until about 2 mph openpilot then plans as if going straight, and that
+      path can look clear when your turn is not, so judge the gap yourself, as always. Takes effect within a few seconds, even while
+      driving. Default off.'
     visibility:
     - type: param
       key: LaneTurnDesire
