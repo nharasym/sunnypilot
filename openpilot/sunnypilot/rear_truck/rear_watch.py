@@ -11,6 +11,9 @@ along each next lane instead: nine distances from 42 m to 8 m behind the camera,
 the path of a real one in the dash cam's picture; that camera sits at the rear window and its picture is NOT mirrored, so our left lane is
 on the right of it.
 
+The weights have seen two days, one of them wet, and pictures with water drops painted on, on trucks as often as on everything else: a drop
+on the rear window had been taken for a truck. Vans count as "not a truck"; a tall one is still the usual mistake.
+
 A side is only looked at while the driving model sees a lane there. That is what keeps the trucks on the other side of the divider out.
 """
 import math
@@ -19,8 +22,8 @@ from collections import deque
 import numpy as np
 
 LEFT, RIGHT = -1, 1             # as in modeld_v2/long_vehicle.py
-VERSION = 1                     # in every message; raise it with new weights, spots or rules
-CUT = 2.0                       # score of the best spot from which a look says "truck"
+VERSION = 2                     # in every message; raise it with new weights, spots or rules
+CUT = 2.5                       # score of the best spot from which a look says "truck"
 LOOKS, NEEDED = 3, 2            # of the last three looks, about 1.25 s apart
 LOOK_MAX_AGE = 6.0              # s
 # the picture row a truck's wheels stand on tells how far back it is: lane dashes on ten stretches of road gave 656 to 721, 5 cm off a line

@@ -191,3 +191,35 @@ def test_the_real_weights():
   a, b = (model.look(y, camera, W.boxes(side)) for side in (W.LEFT, W.RIGHT))
   assert a.shape == (9,) and np.isfinite(a).all() and (a < W.CUT).all()
   assert np.allclose(a, model.look(y[:, ::-1], camera, W.boxes(W.LEFT)), atol=1e-3) and (b < W.CUT).all()
+
+
+def empty_road():
+  yy, xx = np.mgrid[:360, :640].astype(np.float32)
+  road = np.where(yy < 105, 190 - 0.35 * yy, 70 + 0.12 * (yy - 105))                       # sky, trees on both sides, lane lines
+  road = np.where((yy > 70) & (yy < 112) & ((xx < 250) | (xx > 380)), 45, road)
+  for k in (-3.1, -1.05, 1.05, 3.1):
+    road = np.where((yy > 112) & (np.abs(xx - 309 - k * (yy - 108)) < 1 + 0.02 * (yy - 108)), 170, road)
+  return yy, xx, road
+
+
+def test_the_real_weights_know_a_truck():
+  """a semi drawn with a few boxes: weights that are dead, or in the wrong order, would pass every test that only wants "no truck\""""
+  yy, xx, road = empty_road()
+  model, camera = D.SpotModel(), D.RearTruck(None, None, None)._camera
+  for side in (W.LEFT, W.RIGHT):
+    for spot in (2, 4, 6):
+      (x0, y0, x1, y1), h = W.boxes(side)[spot], W.HEIGHTS[spot]
+      u, v, picture = (xx - (x0 + x1) / 2) / (0.62 * h), ((y0 + y1) / 2 + h / 2 - yy) / h, road.copy()
+      for left, right, low, high, grey in ((-.5, .5, 0, .06, 15), (-.5, .5, .06, 1, 200), (-.44, .44, .06, .78, 90), (-.38, .38, .5, .7, 25),
+                                           (-.2, .2, .14, .45, 40), (-.44, -.26, .16, .26, 235), (.26, .44, .16, .26, 235)):
+        picture[(u >= left) & (u < right) & (v > low) & (v <= high)] = grey
+      assert model.look(picture.astype(np.float32), camera, W.boxes(side)).max() > W.CUT + 0.5, (side, spot)
+
+
+def test_a_water_drop_on_the_rear_window_is_no_truck():
+  yy, xx, road = empty_road()
+  model, camera = D.SpotModel(), D.RearTruck(None, None, None)._camera
+  assert (model.look(road, camera, W.boxes(W.RIGHT)) < W.CUT).all()
+  for x, y, r in ((258, 115, 20), (270, 105, 16), (234, 115, 24), (258, 105, 24), (246, 115, 24)):     # the first weights gave these 2.6 to 2.9
+    m = np.clip((1.15 - np.hypot(xx - x, yy - y) / r) / 0.3, 0, 1) * 0.92
+    assert (model.look((road * (1 - m) + 205 * m).astype(np.float32), camera, W.boxes(W.RIGHT)) < 2.0).all(), (x, y, r)
