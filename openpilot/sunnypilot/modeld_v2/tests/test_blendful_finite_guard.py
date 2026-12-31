@@ -65,16 +65,17 @@ SEGMENTS = (  # sequence(), in order: (frames, what the class does there, frame(
   (20, "the same curve after the lane change: trust builds again", {'center': 0.2, 'k': -0.001, 'stds': (0.3, 0.15)}, 30.0, True, -0.001),
 )
 
-# Recorded on 2026-12-09 from the PRE-GUARD file (blendful.py as in r75 6140953fa7, which is also the r76 pre-guard file) driven through
-# sequence(): the output at the last frame of each segment, two exact sums over all frames (a drift on any one frame moves them) and the end
-# state. The byte-exact proof is the comparison with Unguarded in test_identical_with_and_without_the_guard; these pin the arithmetic itself
-# against that file to 1e-9 relative. Re-record if sunnypilot retunes Blendful.
-PRE_GUARD_LAST = (4.9453775153003034e-08, 0.0006509457561821149, -0.000641197916956273, -3.15381353932058e-07, -2.3254561549503102e-07,
-                  -2.3945205015044914e-05, 1.3379663108842157e-06, 4.461663556580369e-09, 2.5569148374416537e-10, -4.68943771609621e-06,
-                  -6.924334972676527e-07, -1.839045258797006e-08, -2.7336235936818727e-09, -6.544077542954014e-10, 0.00010680486025239062, 0.0,
-                  7.758947468781292e-05)  # one per SEGMENTS row (0.0 exactly once the release has run out on the inactive frames)
-PRE_GUARD_SUMS = (0.06425669098078687, 9.772808484272932)  # sums(outputs)
-PRE_GUARD_END = (7.758947468781292e-05, 0.46722818351072665, 3.6200115052479864)  # curvature, trust, lane_width.x
+# Recorded on 2026-12-30 from sunnypilot's own blendful.py of master 8d2909868f, which has no guard, driven through sequence(): the output at
+# the last frame of each segment, two exact sums over all frames (a drift on any one frame moves them) and the end state. The byte-exact
+# proof is the comparison with Unguarded in test_identical_with_and_without_the_guard; these pin the arithmetic itself against that file to
+# 1e-9 relative. Re-record from sunnypilot's file, not from ours, if they retune Blendful (first recorded 2026-12-09, before #2223).
+PRE_GUARD_LAST = (4.9453775153003034e-08, 0.0006509457561821149, -0.0006468765253514701, -3.181535701985684e-07,
+                  -2.3254581666288906e-07, -5.759210698560741e-06, -1.678376193058662e-06, -6.218420735040425e-08,
+                  -3.56368696143153e-09, -1.401459639856675e-06, -7.693699757396276e-07, -2.2799570865285416e-08,
+                  -3.38901093080959e-09, -8.113022720610048e-10, 0.00010697907287754083, 3.2647422142804204e-09,
+                  7.560364265214633e-05)  # one per SEGMENTS row (as good as nothing once the release has run out on the inactive frames)
+PRE_GUARD_SUMS = (0.06366869815983982, 9.48831791724617)  # sums(outputs)
+PRE_GUARD_END = (7.560364265214633e-05, 0.46722818351072665, 3.6200115052479864)  # curvature, trust, lane_width.x
 
 
 def frame(center=0.0, plan=0.0, k=0.0, probs=(0.9, 0.9), stds=(0.1, 0.1), width=3.6, noise=None):
@@ -381,7 +382,7 @@ class TestBlendfulFiniteGuard(unittest.TestCase):
     self.assertEqual(with_guard, without)  # list equality is float equality: byte for byte, on every frame
     self.assertEqual(state(guarded), state(unguarded))
     # not degenerate, and through the branches a 300-frame sequence missed: going around for a while, zero trust, keep the last fit (exact
-    # zeros only where the dk clip pins a sign flip in a sharp curve and once the release has run out on the inactive frames)
+    # zeros only where the dk clip pins a sign flip in a sharp curve)
     self.assertGreater(len(set(with_guard)), 0.95 * len(seq))
     self.assertTrue(all(math.isfinite(o) for o in with_guard))
     self.assertGreaterEqual(sum(g for g, _, _, _ in seen), 40)
