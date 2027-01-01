@@ -59,15 +59,17 @@ class TestNeverInTheWayOfDriving(unittest.TestCase):
     self.assertEqual(read(SELFDRIVED).count("self.ignored_processes.add('stop_lined')"), 1)
 
   def test_one_feature_reads_its_message_and_only_the_line(self):
-    # the program itself (it sends it), the service table, and HL-FEAT(sign-line): plannerd subscribes, stop_sign.py reads. No
-    # selfdrived, no screen
+    # the program itself (it sends it), the service table, and HL-FEAT(sign-line): plannerd subscribes, stop_sign.py reads, for itself and
+    # for HL-FEAT(light-line), which names it in its text. No selfdrived, no screen
     self.assertEqual(python_files_mentioning("stopLineSP"), ["cereal/services.py", "selfdrive/controls/plannerd.py", STOP_SIGN + "constants.py",
+                                                             STOP_SIGN + "light_line.py",
                                                              STOP_SIGN + "stop_sign.py", "sunnypilot/stop_line/stop_lined.py"])
     self.assertEqual(python_files_mentioning("stop_line.stop_lined"), ["sunnypilot/cell_check/cell_checkd.py", "sunnypilot/rear_truck/rear_truckd.py",
                                                                          "sunnypilot/truck_cam/truck_camd.py",
                                                                          "system/manager/process_config.py"])   # HL-FEAT(truck-cam), HL-FEAT(rear-truck), HL-FEAT(cell-check): its camera and priority code
     src = read(os.path.join(OP, STOP_SIGN, "stop_sign.py"))
     self.assertEqual(src.count("sm['stopLineSP']"), 1)
+    self.assertNotIn("sm['stopLineSP']", read(os.path.join(OP, STOP_SIGN, "light_line.py")))
     self.assertEqual(sorted(set(re.findall(r"\bsl\.(\w+)", src))), ["lineLooks", "lineState", "wouldStopIn"])
     for word in ("faint", "miss", "bands"):                       # logged only: HL-FEAT(faint-line), HL-FEAT(sign-watch)
       self.assertEqual([p for p in python_files_mentioning(word + "State") + python_files_mentioning(word + "Kind")
@@ -137,14 +139,14 @@ class TestTheSwitch(unittest.TestCase):
 
   def test_the_program_runs_only_while_driving_with_the_switch_on(self):
     cond = function_source(PROCESS_CONFIG, "stop_line")
-    self.assertIn('  return started and (params.get_bool("StopLineLog") or (params.get_bool("ToyotaStopSignStop") and '
-                  'params.get_bool("ToyotaStopSignStopLine")))', cond)                                     # HL-FEAT(sign-line)
+    self.assertIn('  return started and (params.get_bool("StopLineLog") or params.get_bool("RedLightStopLine") or (params.get_bool("ToyotaStopSignStop") and '
+                  'params.get_bool("ToyotaStopSignStopLine")))', cond)                                     # HL-FEAT(sign-line), HL-FEAT(light-line)
     space = {}
     exec("def stop_line(started, params, CP):\n" + "\n".join(cond.split("\n")[1:]), space)
-    for log_on, sign, at_line in ((a, b, c) for a in (0, 1) for b in (0, 1) for c in (0, 1)):
-      params = {"StopLineLog": log_on, "ToyotaStopSignStop": sign, "ToyotaStopSignStopLine": at_line}
+    for log_on, sign, at_line, light in ((a, b, c, d) for a in (0, 1) for b in (0, 1) for c in (0, 1) for d in (0, 1)):
+      params = {"StopLineLog": log_on, "ToyotaStopSignStop": sign, "ToyotaStopSignStopLine": at_line, "RedLightStopLine": light}
       p = type("P", (), {"get_bool": staticmethod(lambda k, d=params: bool(d[k]))})
-      self.assertEqual(bool(space["stop_line"](True, p, None)), bool(log_on or (sign and at_line)), params)
+      self.assertEqual(bool(space["stop_line"](True, p, None)), bool(log_on or light or (sign and at_line)), params)
       self.assertFalse(space["stop_line"](False, p, None))
     line = '  PythonProcess("stop_lined", "openpilot.sunnypilot.stop_line.stop_lined", stop_line, enabled=not PC),  # HL-FEAT(stop-line)\n'
     self.assertEqual(read(PROCESS_CONFIG).count(line), 1)

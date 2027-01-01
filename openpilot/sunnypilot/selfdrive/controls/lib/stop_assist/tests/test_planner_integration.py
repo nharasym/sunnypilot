@@ -208,6 +208,7 @@ def new_planner(lights: bool, offset_ft=3, boost=True, curve=True, more=False):
   planner = LP.LongitudinalPlanner(CP, custom.CarParamsSP.new_message())
   planner.stop_assist.params = FakeParams(lights, offset_ft, more)  # before the first update: never the real params
   planner.stop_sign.params = planner.stop_assist.params  # HL-FEAT(stop-sign): the same fake, its switches off
+  planner.light_line.params = planner.stop_assist.params  # HL-FEAT(light-line): and its
   planner.accel_boost_sp.params = planner._curve_params = PlannerSettings(boost, curve)
   planner.pass_accel.params = planner._curve_params  # HL-FEAT(pass-accel): a fake here too, or its first update would read the car's real params
   planner.weather_caution.params = planner._curve_params  # HL-FEAT(weather-caution): likewise
@@ -421,6 +422,20 @@ class TestPlannerIntegration(unittest.TestCase):
         p.publish(sm, pm)
       assert _outputs(off, pm_off) == _outputs(ref, pm_ref)
     assert not seen and int(off.stop_sign.state) == 0 and not off.stop_sign._faulted
+
+  def test_light_line_off_is_bit_identical_to_no_hook(self):
+    # HL-FEAT(light-line): the same for the third hook
+    off, ref = new_planner(lights=False), new_planner(lights=False)
+    ref.light_line.update = lambda sm, candidates: []
+    seen = []
+    off.light_line._read_frame = lambda sm: seen.append(1)
+    pm_off, pm_ref = FakePM(), FakePM()
+    for sm in _random_frames(127, 300):
+      for p, pm in ((off, pm_off), (ref, pm_ref)):
+        p.update(sm)
+        p.publish(sm, pm)
+      assert _outputs(off, pm_off) == _outputs(ref, pm_ref)
+    assert not seen and int(off.light_line.state) == 0 and not off.light_line._faulted
 
   def test_setting_on_brakes_for_the_planned_stop_with_the_e2e_source(self):
     drive = Drive(new_planner(lights=True))

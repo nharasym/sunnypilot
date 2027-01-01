@@ -2861,19 +2861,52 @@
           ]
         },
         {
+          "key": "RedLightStopLine",
+          "widget": "toggle",
+          "title": "Red Light: Stop At The Painted Line",
+          "description": "When openpilot is stopping for a red light with no car ahead and would end up past the painted stop line, the car brakes a little more and stops just before it. It can only make the stop earlier, never later, so a stop that is already short of the line stays as it is. The line never decides whether to stop, and openpilot still goes by itself on green. With no clear line, or one more than 10 ft before openpilot's own stop point, it stops as without this switch. Your pedals always override. Default off.",
+          "enablement": [
+            {
+              "type": "capability",
+              "field": "has_longitudinal_control",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "ToyotaEnforceStockLongitudinal",
+              "equals": false
+            },
+            {
+              "type": "capability",
+              "field": "toyota_tss2",
+              "equals": true
+            }
+          ]
+        },
+        {
           "key": "ToyotaStopSignStopLineFt",
           "widget": "option",
-          "title": "Stop Sign: Distance Before The Line",
-          "description": "How far before the painted line the front bumper stops. Go up if the car stops on or over the line, down if it stops too short. A change applies from the next stop. Default 1 ft.",
+          "title": "Painted Line: Distance Before It",
+          "description": "How far before the painted line the front bumper stops, at stop signs and at red lights. Go up if the car stops on or over the line, down if it stops too short. A change applies from the next stop. Default 1 ft.",
           "min": 0,
           "max": 6,
           "step": 1,
           "unit": "ft",
           "enablement": [
             {
-              "type": "param",
-              "key": "ToyotaStopSignStopLine",
-              "equals": true
+              "type": "any",
+              "conditions": [
+                {
+                  "type": "param",
+                  "key": "ToyotaStopSignStopLine",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "RedLightStopLine",
+                  "equals": true
+                }
+              ]
             }
           ]
         },
@@ -2881,7 +2914,7 @@
           "key": "StopLineLog",
           "widget": "toggle",
           "title": "Stop Line Finder (Log Only)",
-          "description": "Tests how well the painted stop line can be found. While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the line in the forward camera picture and saves the result in the drive log. Nothing in the car acts on it unless Stop Sign, Stop At The Painted Line is on, and nothing shows on screen. Takes effect within a few seconds, even while driving. Default off.",
+          "description": "Tests how well the painted stop line can be found. While the car's camera shows a stop sign or openpilot is planning a stop, the device looks for the line in the forward camera picture and saves the result in the drive log. Nothing in the car acts on it unless one of the two Stop At The Painted Line switches is on, and nothing shows on screen. Takes effect within a few seconds, even while driving. Default off.",
           "enablement": [
             {
               "type": "capability",

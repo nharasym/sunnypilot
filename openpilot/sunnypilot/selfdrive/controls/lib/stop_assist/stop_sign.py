@@ -159,6 +159,24 @@ def line_gap_m_from_ft(raw) -> float:
   return min(max(ft, float(C.SIGN_LINE_FT_MIN)), float(C.SIGN_LINE_FT_MAX)) * C.FT_TO_M
 
 
+def line_remaining(sm, t: int, v: float, gap_m: float) -> float | None:
+  """How far ahead the car's stop point is by the painted line (m), or None: no line the trained model stands behind, an
+  old message, a read error, a number that is not one, or too far out to be measured well. Two readers: HL-FEAT(sign-line) here and
+  HL-FEAT(light-line) in light_line.py."""
+  try:
+    age_ns = t - int(sm.logMonoTime['stopLineSP'])
+    if int(sm.logMonoTime['stopLineSP']) <= 0 or abs(age_ns) > _ns(C.SIGN_LINE_AGE_S):
+      return None
+    sl = sm['stopLineSP']
+    state = sl.lineState
+    if int(getattr(state, 'raw', state)) != LINE_STATE_LINE or int(sl.lineLooks) < C.SIGN_LINE_LOOKS_MIN:
+      return None
+    rem = float(sl.wouldStopIn) + C.SIGN_LINE_GAP_M - gap_m - v * max(age_ns, 0) / 1e9
+    return rem + C.SIGN_LINE_REST_M if math.isfinite(rem) and rem <= C.SIGN_LINE_FAR_M else None
+  except Exception:
+    return None
+
+
 class StopSign(StopAssist):
   def __init__(self, CP, events_sp, params=None):
     super().__init__(CP, events_sp, params)
@@ -312,20 +330,7 @@ class StopSign(StopAssist):
       return False
 
   def _read_line(self, sm, t: int, v: float) -> float | None:
-    """How far ahead the car's stop point is by the painted line (m), or None: no line the trained model stands behind, an
-    old message, a read error, a number that is not one, or too far out to be measured well."""
-    try:
-      age_ns = t - int(sm.logMonoTime['stopLineSP'])
-      if int(sm.logMonoTime['stopLineSP']) <= 0 or abs(age_ns) > _ns(C.SIGN_LINE_AGE_S):
-        return None
-      sl = sm['stopLineSP']
-      state = sl.lineState
-      if int(getattr(state, 'raw', state)) != LINE_STATE_LINE or int(sl.lineLooks) < C.SIGN_LINE_LOOKS_MIN:
-        return None
-      rem = float(sl.wouldStopIn) + C.SIGN_LINE_GAP_M - self._line_gap_m - v * max(age_ns, 0) / 1e9
-      return rem + C.SIGN_LINE_REST_M if math.isfinite(rem) and rem <= C.SIGN_LINE_FAR_M else None
-    except Exception:
-      return None
+    return line_remaining(sm, t, v, self._line_gap_m)
 
   # ---------------------------------------------------------------- planner interface
 

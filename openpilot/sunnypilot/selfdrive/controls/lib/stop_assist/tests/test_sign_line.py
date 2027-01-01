@@ -508,7 +508,8 @@ class TestPins(unittest.TestCase):
     self.assertIn(f"never aims more than {C.SIGN_LINE_FWD_M / C.FT_TO_M:.0f} ft past openpilot's own point", row["description"])
     self.assertTrue(row["description"].endswith("Default off."))
     self.assertEqual((ft["min"], ft["max"], ft["step"], ft["unit"]), (C.SIGN_LINE_FT_MIN, C.SIGN_LINE_FT_MAX, 1, "ft"))
-    self.assertEqual(ft["enablement"], [{"type": "param", "key": "ToyotaStopSignStopLine", "equals": True}])
+    self.assertEqual(ft["enablement"], [{"type": "any", "conditions": [{"type": "param", "key": k, "equals": True}   # HL-FEAT(light-line)
+                                                                       for k in ("ToyotaStopSignStopLine", "RedLightStopLine")]}])
     self.assertTrue(ft["description"].endswith(f"Default {C.SIGN_LINE_FT_DEFAULT} ft."))
 
 

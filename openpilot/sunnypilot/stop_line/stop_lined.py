@@ -1,10 +1,11 @@
 """HL-FEAT(stop-line): the stop line finder as a program of its own.
 
 What it is for: measuring, on the car's own full-resolution camera, how well the painted stop line can be found. It writes
-stopLineSP and controls nothing itself. One reader: the stop sign feature, with its own switch ToyotaStopSignStopLine on, ends a
-stop it has already started at the line (HL-FEAT(sign-line), stop_assist/stop_sign.py). The rest of the message is for the log.
+stopLineSP and controls nothing itself. Two readers, each with its own switch: the stop sign feature (ToyotaStopSignStopLine) ends a
+stop it has already started at the line (HL-FEAT(sign-line), stop_assist/stop_sign.py), and a red-light stop that would go past the line
+ends before it (RedLightStopLine, HL-FEAT(light-line), stop_assist/light_line.py). The rest of the message is for the log.
 
-When it runs: the manager starts it only while driving with the StopLineLog switch or that one on. It then looks at a camera frame only
+When it runs: the manager starts it only while driving with the StopLineLog switch or one of those on. It then looks at a camera frame only
 while there is a reason to: the car's own camera reports a stop sign (carStateSP.stopSignCam), or openpilot's plan shows a
 stop (the same test the stop-sign feature uses), and for HOLD_S after. Otherwise it sends one small message a second, and
 one at once whenever its state changes.

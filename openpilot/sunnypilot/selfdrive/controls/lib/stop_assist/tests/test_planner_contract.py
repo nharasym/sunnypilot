@@ -88,7 +88,9 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_hook_line_follows_the_list_then_min_then_any(self):
     # HL-FEAT(stop-sign): its hook is the second one, right after Stop Assist's and before the selection
-    hook, hook2, go, go_cruise, select, flag = (self.body[self.i + k] for k in range(1, 7))
+    # HL-FEAT(light-line): the third, right after them: it acts only on what the two leave
+    hook, hook2, hook3, go, go_cruise, select, flag = (self.body[self.i + k] for k in range(1, 8))
+    assert isinstance(hook3, ast.AugAssign) and ast.unparse(hook3) == "candidates += self.light_line.update(sm, candidates)", ast.unparse(hook3)
     assert isinstance(go, ast.Assign) and ast.unparse(go) == GO, ast.unparse(go)
     assert isinstance(go_cruise, ast.Assign) and ast.unparse(go_cruise) == GO_CRUISE, ast.unparse(go_cruise)
     assert isinstance(hook, ast.AugAssign) and ast.unparse(hook) == HOOK, ast.unparse(hook)
@@ -113,10 +115,10 @@ class TestStockPlannerContract(unittest.TestCase):
     # braking the min() chose passes through as it is (weather_caution/tests/test_weather_rules.py
     # test_the_limit_never_asks_for_braking, test_a_request_under_the_limit_is_untouched; test_weather_contract.py
     # pins the statement). It never touches output_should_stop.
-    nxt = self.body[self.i + 7]
+    nxt = self.body[self.i + 8]   # HL-FEAT(light-line): one hook more
     limited = "self.output_a_target = self.weather_caution.limit(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX), reset_state)"
     assert ast.unparse(nxt) == limited, ast.unparse(nxt)
-    for stmt in self.body[self.i + 8:]:
+    for stmt in self.body[self.i + 9:]:
       for node in ast.walk(stmt):
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
           targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -159,7 +161,7 @@ class TestStockPlannerContract(unittest.TestCase):
 
   def test_nothing_else_touches_the_list(self):
     touched = [n for n in ast.walk(self.update) if _touches_candidates(n)]
-    assert len(touched) == 4, [ast.unparse(n) for n in touched]  # the list, our hook, HL-FEAT(stop-sign)'s and its go()
+    assert len(touched) == 5, [ast.unparse(n) for n in touched]  # the list, our hook, HL-FEAT(stop-sign)'s and its go(), HL-FEAT(light-line)'s
 
   def test_the_hunk_is_one_marked_line_and_nothing_else(self):
     lines = [ln for ln in self.src.splitlines() if "stop_assist" in ln or "HL-FEAT(stop-assist)" in ln]
@@ -246,6 +248,7 @@ class TestSunnypilotPlannerContract(unittest.TestCase):
   def test_fill_comes_right_before_the_send_and_after_the_events(self):
     pub = _method(self.tree, "LongitudinalPlannerSP", "publish_longitudinal_plan_sp")
     stmts = [ast.unparse(s) for s in pub.body]
-    assert stmts[-3:] == ["self.stop_assist.fill(longitudinalPlanSP.stopAssist)", "self.stop_sign.fill(longitudinalPlanSP.stopSign)",
+    assert stmts[-4:] == ["self.stop_assist.fill(longitudinalPlanSP.stopAssist)", "self.stop_sign.fill(longitudinalPlanSP.stopSign)",
+                          "self.light_line.fill(longitudinalPlanSP.lightLine)",  # HL-FEAT(light-line)
                           "pm.send('longitudinalPlanSP', plan_sp_send)"]
-    assert stmts.index("longitudinalPlanSP.events = self.events_sp.to_msg()") < len(stmts) - 3
+    assert stmts.index("longitudinalPlanSP.events = self.events_sp.to_msg()") < len(stmts) - 4

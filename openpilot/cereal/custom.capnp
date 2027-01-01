@@ -212,6 +212,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   stopSign @9 :StopSign;  # HL-FEAT(stop-sign)
   passAccel @10 :PassAccel;  # HL-FEAT(pass-accel)
   weatherCaution @11 :WeatherCaution;  # HL-FEAT(weather-caution)
+  lightLine @12 :LightLine;  # HL-FEAT(light-line)
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -364,6 +365,24 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       fault @12;
       noModelCandidate @13;
     }
+  }
+
+  # HL-FEAT(light-line): fork-owned telemetry of stop_assist/light_line.py ("Red Light: Stop At The Painted Line"), written every planner
+  # frame (also while off). Append fields only; never renumber.
+  struct LightLine {
+    state @0 :StopAssist.State;
+    enabled @1 :Bool;         # the RedLightStopLine setting
+    active @2 :Bool;          # an entry was returned to the planner this frame
+    acted @3 :Bool;           # this episode has braked for the line; before that it returns nothing and the stop is openpilot's
+    planStopM @4 :Float32;    # this frame's planned stop distance, m (-1 if none)
+    remainingM @5 :Float32;   # the law's point (the line's once it is taken, else the plan's) minus odometer, m
+    lineM @6 :Float32;        # the stop point the painted line gives, m ahead (0 when there is no usable line)
+    lineTaken @7 :Bool;       # the line fits the plan and is this episode's point
+    aCandidate @8 :Float32;   # accel of the returned entry, m/s^2 (0 when none)
+    aNeed @9 :Float32;        # the deceleration the stop at the line needs (positive), m/s^2
+    shouldStop @10 :Bool;     # stop flag of the returned entry
+    holdS @11 :Float32;       # time in HOLD, s
+    reason @12 :StopAssist.Reason;  # why the last episode ended or an arm was refused
   }
 
   # HL-FEAT(stop-sign): fork-owned telemetry of stop_assist/stop_sign.py ("Stop Sign: Full Stop"), written every planner
@@ -639,6 +658,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     lkasArmed @47;
     lkasOff @48;
     weatherCautionHeavyWater @49;  # HL-FEAT(weather-caution): "Heavy Rain", raised like the three at 40 to 42
+    lightLine @50;  # HL-FEAT(light-line)
   }
 }
 
@@ -991,8 +1011,8 @@ struct TruckCamSP @0xa30662f84033036c {
 }
 
 # HL-FEAT(stop-line): what the stop line finder saw in one forward-camera frame (openpilot/sunnypilot/stop_line/), with the
-# StopLineLog or the ToyotaStopSignStopLine switch on. One reader: the stop sign feature, with the second switch on, takes the
-# line's stop point (HL-FEAT(sign-line)). One message for every frame it looked at (at most 20 a second) while
+# StopLineLog, the ToyotaStopSignStopLine or the RedLightStopLine switch on. Two readers, each with its own switch on, take the line's
+# stop point: the stop sign feature (HL-FEAT(sign-line)) and the red light one (HL-FEAT(light-line)). One message for every frame it looked at (at most 20 a second) while
 # the car's camera reports a stop sign or openpilot's plan shows a stop, and one a second otherwise. Distances are metres
 # ahead of the comma's camera along a flat road, at that frame's time. No position and no picture are in here.
 struct StopLineSP @0xc86a3d38d13eb3ef {

@@ -105,6 +105,15 @@ def stop_sign_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster
     Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
 
 
+# HL-FEAT(light-line): plannerd adds lightLine only for 3 s after "Red Light: Stop At The Painted Line" faulted. Silent.
+def light_line_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  return Alert(
+    "Red Light Line Off",
+    "Turned off for this drive",
+    AlertStatus.normal, AlertSize.small,
+    Priority.LOW, VisualAlert.none, AudibleAlert.none, .1)
+
+
 def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   speed_conv = CV.MS_TO_KPH if metric else CV.MS_TO_MPH
   v_cruise_cluster = CS.vCruiseCluster
@@ -420,6 +429,11 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # HL-FEAT(stop-sign): ET.WARNING only, like stopAssist above (and it must exist for the same reason)
   EventNameSP.stopSign: {
     ET.WARNING: stop_sign_alert,
+  },
+
+  # HL-FEAT(light-line): the same
+  EventNameSP.lightLine: {
+    ET.WARNING: light_line_alert,
   },
 
   # HL-FEAT(brake-hold): Toyota standstill hold after the driver's brake press at an openpilot stop

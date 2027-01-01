@@ -73,8 +73,8 @@ def road_weather(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def stop_line(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(stop-line): only while driving, only with the switch on (switched off mid-drive: stopped at once)
-  # HL-FEAT(sign-line): or with the switch that makes the stop sign feature use the line
-  return started and (params.get_bool("StopLineLog") or (params.get_bool("ToyotaStopSignStop") and params.get_bool("ToyotaStopSignStopLine")))
+  # HL-FEAT(sign-line), HL-FEAT(light-line): or with a switch that makes a stop use the line
+  return started and (params.get_bool("StopLineLog") or params.get_bool("RedLightStopLine") or (params.get_bool("ToyotaStopSignStop") and params.get_bool("ToyotaStopSignStopLine")))
 
 def truck_cam(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(truck-cam): only while driving. With Truck Room alone it only logs; with its own switch alone too

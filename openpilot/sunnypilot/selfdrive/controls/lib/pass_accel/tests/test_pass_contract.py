@@ -178,15 +178,16 @@ class TestSunnypilotPlanner(unittest.TestCase):
     init = _method(self.tree, "LongitudinalPlannerSP", "__init__")
     stmts = [ast.unparse(s) for s in init.body]
     i = stmts.index("self.pass_accel = PassAccel(CP)")
-    self.assertEqual(stmts[i - 1], "self.stop_sign = StopSign(CP, self.events_sp)")
+    self.assertEqual(stmts[i - 2:i], ["self.stop_sign = StopSign(CP, self.events_sp)", "self.light_line = LightLine(CP, self.events_sp)"])   # HL-FEAT(light-line): the second
 
   def test_filled_once_in_the_publish_before_stop_assist(self):
     pub = _method(self.tree, "LongitudinalPlannerSP", "publish_longitudinal_plan_sp")
     stmts = [ast.unparse(s) for s in pub.body]
     fill = "self.pass_accel.fill(longitudinalPlanSP, self)"
     self.assertEqual(stmts.count(fill), 1)
-    self.assertEqual(stmts[-4:], [fill, "self.stop_assist.fill(longitudinalPlanSP.stopAssist)",
-                                  "self.stop_sign.fill(longitudinalPlanSP.stopSign)", "pm.send('longitudinalPlanSP', plan_sp_send)"])
+    self.assertEqual(stmts[-5:], [fill, "self.stop_assist.fill(longitudinalPlanSP.stopAssist)",
+                                  "self.stop_sign.fill(longitudinalPlanSP.stopSign)",
+                                  "self.light_line.fill(longitudinalPlanSP.lightLine)", "pm.send('longitudinalPlanSP', plan_sp_send)"])
 
   def test_the_fill_call_reads_nothing_in_the_caller(self):
     # both arguments are plain names: longitudinalPlanSP.passAccel and the planner's a_cruise are read inside fill()'s

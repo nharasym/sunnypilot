@@ -21,6 +21,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_crui
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import StopAssist  # HL-FEAT(stop-assist)
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.light_line import LightLine  # HL-FEAT(light-line)
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import StopSign  # HL-FEAT(stop-sign)
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.controls.lib.weather_caution.weather_caution import WeatherCaution  # HL-FEAT(weather-caution)
@@ -64,6 +65,7 @@ class LongitudinalPlannerSP:
     self.events_sp = EventsSP()
     self.stop_assist = StopAssist(CP, self.events_sp)  # HL-FEAT(stop-assist)
     self.stop_sign = StopSign(CP, self.events_sp)  # HL-FEAT(stop-sign)
+    self.light_line = LightLine(CP, self.events_sp)  # HL-FEAT(light-line)
     self.pass_accel = PassAccel(CP)  # HL-FEAT(pass-accel)
     self.weather_caution = WeatherCaution(CP, self.events_sp)  # HL-FEAT(weather-caution)
     self.resolver = SpeedLimitResolver()
@@ -217,4 +219,5 @@ class LongitudinalPlannerSP:
     self.pass_accel.fill(longitudinalPlanSP, self)  # HL-FEAT(pass-accel): both are read inside fill()'s own try (the passAccel field, the planner)
     self.stop_assist.fill(longitudinalPlanSP.stopAssist)  # HL-FEAT(stop-assist)
     self.stop_sign.fill(longitudinalPlanSP.stopSign)  # HL-FEAT(stop-sign)
+    self.light_line.fill(longitudinalPlanSP.lightLine)  # HL-FEAT(light-line)
     pm.send('longitudinalPlanSP', plan_sp_send)

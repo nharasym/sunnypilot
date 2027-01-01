@@ -318,6 +318,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // sees one, and how far before it (ft). Read every 3 s; the switch also starts the finder's program; default OFF
     {"ToyotaStopSignStopLine", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ToyotaStopSignStopLineFt", {PERSISTENT | BACKUP, INT, "1"}},
+    // HL-FEAT(light-line): a red-light stop that would end past the painted line ends before it (stop_assist/light_line.py), at the distance
+    // above. Read every 3 s; the switch also starts the finder's program; sunnylink Vehicle page; default OFF
+    {"RedLightStopLine", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(pass-accel): passing acceleration on a left turn signal (sunnypilot/selfdrive/controls/lib/pass_accel): the
     // lead-follow and model requests are lifted to a Toyota-shaped pass request under conditions. Read every 3 s by the
     // planner, no restart; sunnylink Vehicle page; default OFF
@@ -391,7 +394,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(mobile-data): off = the device's own SIM is not used
     {"MobileData", {PERSISTENT | BACKUP, BOOL, "1"}},
     // HL-FEAT(stop-line): look for the painted stop line in the forward camera picture and log what is found (stopLineSP).
-    // With this alone nothing acts on it. The program runs only while driving with this (or ToyotaStopSignStopLine) on; sunnylink Vehicle page; default OFF
+    // With this alone nothing acts on it. The program runs only while driving with this (or ToyotaStopSignStopLine or RedLightStopLine) on; sunnylink Vehicle page; default OFF
     {"StopLineLog", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // HL-FIX(audio-retry): soundd is still retrying the speaker past upstream's 30 s budget; selfdrived warns

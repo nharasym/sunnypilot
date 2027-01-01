@@ -1,7 +1,7 @@
 """HL-FEAT(line-model): follows the finder's bands along the road, asks the model about each, and works out where the car would stop.
 
 It writes into the finder's message. The stop sign feature, with its own switch on, brakes to the line's stop point (HL-FEAT(sign-line),
-stop_assist/stop_sign.py); the rest is for the log. It answers one question, where, and never whether: whether to stop stays with the
+stop_assist/stop_sign.py), and so does a red-light stop with its own (HL-FEAT(light-line)); the rest is for the log. It answers one question, where, and never whether: whether to stop stays with the
 car's camera and openpilot's plan.
 
 - A band is tied to a road position (the car's speed is summed up between frames; the picture is PICTURE_AGE_S old when it is

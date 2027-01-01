@@ -174,6 +174,12 @@ SIGN_LINE_FT_MIN = 0        # the setting ToyotaStopSignStopLineFt: how far befo
 SIGN_LINE_FT_MAX = 6
 SIGN_LINE_FT_DEFAULT = 1    # the owner's own stops: about 1 ft before it
 
+# --- the painted line at a red light (RedLightStopLine, HL-FEAT(light-line)): the numbers above, and two of its own ---
+LIGHT_LINE_BACK_M = 3.0     # a line more than this before the plan's own stop point is not used: a turn arrow before the line read as one 2 to
+                            # 4 m short (2 of 38 lights, 2026-12-27). Logged at 10 lights (12-27 to 12-30): the plan's point was 5 m before to
+                            # 1.2 m past the line's, median 1.6 m before, so 3 m leaves room for the stops this is for
+LIGHT_LINE_MARGIN = 0.1     # m/s^2: with openpilot's stop past the line's, it acts once the line needs this much more braking than the planner asks
+
 # --- one stop per sign (HL-FIX(sign-rearm)). In simulation a brake tap while pulling away wiped the memory of the stop, and
 # the same sign, still reported, was taken again. Logged: the report ends 2-10 m past the stop, at most 16.3 ---
 SIGN_SAME_START_M = 1.0     # the same sign: a report that was up before the car had moved this far from where the stop ended (seen on

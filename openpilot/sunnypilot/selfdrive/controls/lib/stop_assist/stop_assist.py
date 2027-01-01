@@ -485,7 +485,7 @@ class StopAssist:
   def _hold(self, f: _Frame) -> list:
     # the go counts only while the plan also drives well past the model's own stop point: the car rests up to the
     # offset short of it, and a request to roll up to that point is no go (the creep-up guard)
-    if hold_go(f.model_stop, f.a_model, f.v, f.x_end, self._offset_m):
+    if hold_go(f.model_stop, f.a_model, f.v, f.x_end, self._hold_offset(f)):
       if self._go_t0 is None:
         self._go_t0 = f.t
     else:
@@ -544,6 +544,10 @@ class StopAssist:
     if drop_s > C.DROP_MAX_S:
       return Reason.STOP_LOST
     return None
+
+  def _hold_offset(self, f: _Frame) -> float:
+    """How far short of the model's own stop point a held car rests (the creep-up guard)."""
+    return self._offset_m
 
   def _law_target(self) -> float:
     """Where the law brakes to: the tracker's target. Every other rule reads the tracker itself."""
