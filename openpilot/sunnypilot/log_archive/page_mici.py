@@ -179,7 +179,8 @@ class _TestButton(BigButton):
 
 class _CellButton(BigButton):
   """HL-FEAT(log-archive-cell): 'send over cellular': writes the request and shows the watcher's answer (why not, or that it
-  starts), then keeps showing what became of it (the same request with a new text). One press = one run; the watcher only runs it on cellular with the home tunnel up, parked, and never sends HD video."""
+  starts), then keeps showing what became of it (the same request with a new text). One press = one run; the watcher only runs it on the car's router
+  away from home, or on cellular with the home tunnel up, parked, and never sends HD video."""
 
   def __init__(self):
     super().__init__("send over cellular", "away from home", _texture("icons_mici/settings/device/update.png", 64, 75),

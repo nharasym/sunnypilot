@@ -90,10 +90,14 @@ class NetworkLayoutMici(NavScroller):
     # ******** Cellular metered toggle ********
     self._cellular_metered_btn = BigParamControl("cellular metered", "GsmMetered", description="Prevent large uploads over the cellular connection.")
 
+    # HL-FEAT(mobile-data): always there, also with prime: the way back when it was turned off and there is no Wi-Fi
+    self._mobile_data_btn = BigParamControl("mobile data", "MobileData", description="Use the device's own SIM. Off: online over Wi-Fi only.")
+
     # Main scroller ----------------------------------
     self._scroller.add_widgets([
       self._wifi_button,
       self._esim_button,
+      self._mobile_data_btn,
       self._network_metered_btn,
       self._tethering_toggle_btn,
       self._tethering_password_btn,
@@ -115,6 +119,7 @@ class NetworkLayoutMici(NavScroller):
 
   def show_event(self):
     super().show_event()
+    self._mobile_data_btn.refresh()  # HL-FEAT(mobile-data): it may have been switched on sunnylink's page meanwhile
     self._wifi_manager.set_active(True)
 
     # Process wifi and esim callbacks while at any point in the nav stack

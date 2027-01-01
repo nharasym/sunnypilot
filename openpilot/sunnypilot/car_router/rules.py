@@ -196,8 +196,9 @@ def reapply_command() -> list[str]:
 
 
 # -- at home? ---------------------------------------------------------------------------------------------------------------------------
-# Runs as root: only root may tie a connection to the Wi-Fi and mark it past the home tunnel. First the router's own word, which has
-# to be "home" and fresh (a fresh "away" ends with SAID_AWAY: that is an answer, not a miss); only then the server: its address is read from the file, and it has to greet as an ssh server does. Nothing is sent to it.
+# Runs as root: only root may tie a connection to the Wi-Fi and mark it past the home tunnel. First the router's own word, which has to be "home"
+# and fresh (a fresh "away" ends with SAID_AWAY: that is an answer, not a miss); only then the server: its address is read from the file, and it
+# has to greet as an ssh server does. Nothing is sent to it.
 _CHECK = """
 import email.utils, ipaddress, socket, sys
 def tied(to):

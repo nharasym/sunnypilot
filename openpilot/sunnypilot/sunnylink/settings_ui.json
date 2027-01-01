@@ -1974,6 +1974,19 @@
           ]
         },
         {
+          "id": "mobile_data",
+          "title": "Mobile data",
+          "description": "The device's own SIM",
+          "items": [
+            {
+              "key": "MobileData",
+              "widget": "toggle",
+              "title": "Mobile Data",
+              "description": "Lets the device go online with its own SIM. Turned off, it is online over Wi-Fi only, for example the car's own router. On the road without such a Wi-Fi it then has no internet, and it cannot be turned on again from this page; that is why the switch is also on the device, under Settings > Network. Driving does not need mobile data. After each start of the device the SIM can still be in use for about a minute. Default on."
+            }
+          ]
+        },
+        {
           "id": "home_tunnel",
           "title": "Home tunnel",
           "description": "Send the device's internet traffic through your home gateway",

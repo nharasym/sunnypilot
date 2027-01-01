@@ -5,14 +5,15 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(car-router): the program that chooses between the car's router and mobile data (rules.py says why and how). Runs always; without the
-owner's file it does nothing at all. It only runs network commands, at low priority; nothing in the driving stack waits for it, and the
-manager starts it again while parked.
+owner's file it does nothing but for the switch Mobile Data (mobile_data.py). It only runs network commands, at low priority; nothing in the
+driving stack waits for it, and the manager starts it again while parked.
 """
 import os
 import time
 from collections.abc import Callable
 
 from openpilot.sunnypilot.car_router import rules
+from openpilot.sunnypilot.car_router.mobile_data import MobileData
 from openpilot.sunnypilot.home_tunnel import rules as tunnel_rules
 from openpilot.sunnypilot.home_tunnel.home_tunneld import plain_runner, sudo_runner
 
@@ -119,11 +120,16 @@ def main() -> None:
   except OSError:
     pass
   daemon = CarRouterDaemon(log=cloudlog.warning)
+  mobile = MobileData(sudo_runner, plain_runner, log=cloudlog.warning)   # HL-FEAT(mobile-data)
   while True:
     try:
       daemon.tick()
     except Exception:
       cloudlog.exception("car_router.tick_failed")
+    try:
+      mobile.tick(time.monotonic())
+    except Exception:
+      cloudlog.exception("mobile_data.tick_failed")
     time.sleep(rules.TICK_S)
 
 
