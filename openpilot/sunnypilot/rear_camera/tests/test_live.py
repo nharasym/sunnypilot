@@ -329,6 +329,98 @@ def test_in_park_the_view_is_left_alone(rig):
   assert r.turned() == 0 and r.cam.view == "0" and "/?custom=1&cmd=3014" in r.cam.web
 
 
+class OnRouter(Link):
+  """the way over the car's router: there or not, nothing to join"""
+  def __init__(self, nm):
+    super().__init__(nm)
+    self.router, self._there, self.looks = True, False, 0
+
+  @property
+  def stays(self):
+    return self._there
+
+  def up(self, now):
+    return self.up_in_park(now)
+
+  def up_in_park(self, now):
+    self.looks += 1
+    self._there = self.router
+    return self._there
+
+  def down(self, now):
+    self._there = False
+    return True
+
+
+def on_router(r, car_on=lambda: True):
+  r.rear._link, r.rear._car_on = OnRouter(r.nm), car_on
+  return r.rear._link
+
+
+@with_rig()
+def test_on_the_cars_router_it_records_in_park_and_goes_on_into_drive(rig):
+  r = rig()
+  on_router(r)
+  t0 = time.monotonic()
+  r.rear._driving = lambda: 0.8 < time.monotonic() - t0 < 1.6         # Park, then Drive
+  r.rear._car_on = lambda: time.monotonic() - t0 < 1.6     # then nothing is heard from the car any more
+  r.rear.step()                                            # stays in here the whole time
+  assert r.states() == [R.RECORDING] and r.file.stat().st_size > 50000
+  assert sum(n == "rear_camera_end" for n, _ in r.said) == 1          # one piece through the change of gear
+  r.rear.step()
+  assert r.states() == [R.RECORDING, R.PARKED] and r.nm.did("up") == 0
+
+
+@with_rig(TURN_S=(0.1,))
+def test_on_the_router_the_view_is_set_back_in_park_too(rig):
+  r = rig(view="0")
+  on_router(r)
+  t0 = time.monotonic()
+  r.rear._driving, r.rear._car_on = lambda: False, lambda: time.monotonic() - t0 < 1.2
+  while time.monotonic() - t0 < 1.2:
+    r.rear.step()
+  assert r.turned() == 1 and r.states()[:2] == [R.NOT_REAR, R.RECORDING] and OTHER_VIEW not in r.file.read_bytes()
+
+
+@with_rig()
+def test_a_dash_cam_that_does_not_answer_in_park_is_no_fault(rig):
+  r = rig(view="")
+  on_router(r)
+  r.rear._driving = lambda: False
+  for _ in range(12):
+    r.rear.step()
+  assert set(r.states()) <= {R.PARKED} and not r.file.exists() and r.turned() == 0
+  assert any(n == "rear_camera_park" for n, _ in r.said)
+
+
+@with_rig()
+def test_in_park_without_the_router_nothing_is_asked_of_the_dash_cam(rig):
+  r = rig(view="0")
+  on_router(r).router = False
+  r.rear._driving = lambda: False
+  for _ in range(30):
+    r.rear.step()
+  assert r.cam.web == [] and r.cam.view == "0" and set(r.states()) == {R.PARKED}
+
+
+@with_rig()
+def test_its_own_network_is_still_left_in_park(rig):
+  """Rig's link is the dash cam's own network; the car stays on"""
+  r = rig()
+  r.rear._car_on = lambda: True
+  r.run(1.0)
+  assert r.states()[-1] == R.PARKED and not r.nm.on
+
+
+def test_the_car_counts_as_on_only_while_it_is_heard():
+  t = [0.0]
+  d = R.Driving(clock=lambda: t[0])
+  assert not d.car_on
+  for t[0], park, want in ((1, True, True), (2.5, None, True), (3.5, None, False), (4, False, True)):
+    d.update(park)
+    assert d.car_on is want, t[0]
+
+
 def test_an_answer_is_never_followed_elsewhere_and_never_waited_for_long():
   import http.server
   import threading

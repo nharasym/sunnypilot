@@ -4,13 +4,17 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-HL-FEAT(rear-camera): records the dash cam's rear view with the drive (process_config: only while driving, only with the switch RearCamera).
+HL-FEAT(rear-camera): records the dash cam's rear view with the drive (process_config: only while the car is on, only with the switch RearCamera).
 
 Joins the dash cam's Wi-Fi once the car is out of Park (link.py), sees to it that its live view is set to the REAR camera, reads it
 (live_view.py) and writes it into the drive's folders (recorder.py), from where the archive sends it with the low-res video. In Park
-it lets go of all of it at once. It controls nothing, nothing waits for it, and selfdrived does not mind when it is not there.
-The dash cam is only read, with ONE exception (the owner's rule): out of Park its live view belongs to the rear camera, and is set back
-whenever it is not. That is REAR_URL, a fixed text: other commands on the same page format its card. In Park nothing is ever set.
+it lets go of all of it at once: the device can be on one Wi-Fi at a time, and the archive needs the one at home.
+HL-FEAT(rear-in-park): by way of the car's router both work at the same time, so there it goes on in Park as long as the car is on (owner,
+2026-12-31). A dash cam that does not answer in Park is no fault on the screen; it is looked for again every PARK_LOOK_S (link.py).
+It controls nothing, nothing waits for it, and selfdrived does not mind when it is not there.
+The dash cam is only read, with ONE exception (the owner's rule): while it is recorded its live view belongs to the rear camera, and is set
+back whenever it is not. That is REAR_URL, a fixed text: other commands on the same page format its card. In Park without the router nothing
+is ever set.
 """
 import http.client
 import os
@@ -122,13 +126,20 @@ class Driving:
       self._since = None
     return self._since is not None and now - self._since >= OUT_OF_PARK_S
 
+  @property
+  def car_on(self) -> bool:
+    """the car is heard, in whatever gear"""
+    return self._heard is not None and self._clock() - self._heard <= CAR_FRESH_S
+
 
 class RearCamera:
   def __init__(self, driving: Callable[[], bool], route: Callable[[], str | None], root: str, link: Link, report: Callable[..., None],
                show: Callable[[str], None] = lambda text: None, tell: Callable[[str, float], None] = lambda state, now: None,
                make_view: Callable[..., LiveView] = LiveView, setting: Callable[[], str | None] = view_setting,
                turn: Callable[[], str | None] = turn_to_rear, hand_on: Callable[[bytes, float], None] = lambda picture, arrived: None,
-               clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+               clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+               car_on: Callable[[], bool] = lambda: False):
+    self._car_on = car_on
     self._driving, self._link, self._report, self._make_view, self._setting = driving, link, report, make_view, setting
     self._clock, self._sleep, self._show, self._turn, self._turns = clock, sleep, show, turn, 0
     self._segment = lambda: newest_segment(root, route())
@@ -146,9 +157,13 @@ class RearCamera:
       self._report("rear_camera", state=state, **more)
       self._show(STATUS_TEXT[state])
 
+  def _wanted(self) -> bool:
+    """out of Park always; in Park only by way of the car's router, where nothing has to be joined or left for it"""
+    return self._driving() or (self._link.stays and self._car_on())
+
   def step(self) -> None:
     """one look at things; while the live view runs it stays in here"""
-    if not self._driving():
+    if not self._driving() and not (self._car_on() and self._link.up_in_park(self._clock())):
       self._link.down(self._clock())
       self._next, self._fails, self._turns = 0.0, 0, 0
       self._say(PARKED)
@@ -171,12 +186,16 @@ class RearCamera:
   def _turn_back(self, view: str) -> None:
     """to the rear camera, every time it is not; the next step() looks whether it took it"""
     self._say(NOT_REAR, view=view)
-    if self._driving():                 # looked at again: in Park the view is the owner's
+    if self._wanted():                  # looked at again: in Park without the router the view is the owner's
       self._report("rear_camera_turn", view=view, answer=self._turn(), tries=self._turns + 1)
     self._next = self._clock() + TURN_S[min(self._turns, len(TURN_S) - 1)]
     self._turns += 1
 
   def _failed(self, why: str) -> None:
+    if not self._driving():             # in Park: no fault, and no other Wi-Fi is tried. The next step() says "parked" and looks again later
+      self._report("rear_camera_park", why=why)
+      self._link.down(self._clock())
+      return
     self._say(NO_ANSWER, why=why)
     self._next = self._clock() + RETRY_S[min(self._fails, len(RETRY_S) - 1)]
     self._fails += 1
@@ -184,7 +203,7 @@ class RearCamera:
       self._link.lost(self._clock())
 
   def _watch(self) -> None:
-    live = self._make_view(stop=lambda: not self._driving())
+    live = self._make_view(stop=lambda: not self._wanted())
     recorder = Recorder(self._segment)
     checked = heard = told = start = self._clock()
     vouched, saving, last = True, None, start              # step() has just heard "rear"
@@ -284,9 +303,13 @@ def run() -> None:
       looked[:] = [now, state.update(str(cs.gearShifter) == "park" if sm.updated["carState"] else None, cs.vEgo)]
     return looked[1]
 
+  def car_on() -> bool:
+    driving()
+    return state.car_on
+
   link = RouterLink(car_router.load)
   rear = RearCamera(driving, lambda: params.get("CurrentRoute"), Paths.log_root(), link, cloudlog.event,
-                    show=lambda text: params.put("RearCameraStatus", text), tell=write, hand_on=put,
+                    show=lambda text: params.put("RearCameraStatus", text), tell=write, hand_on=put, car_on=car_on,
                     make_view=lambda stop: LiveView(at(URL, link.host), link.host, stop=stop),
                     setting=lambda: view_setting(at(STATUS_URL, link.host)), turn=lambda: turn_to_rear(at(REAR_URL, link.host)))
   try:

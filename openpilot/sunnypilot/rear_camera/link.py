@@ -27,6 +27,7 @@ JOIN_S = 20.0                   # from the start of joining to giving up
 RETRY_S = (5.0, 10.0, 20.0, 40.0)
 AGAIN_S = 3.0                   # between two tries to leave
 TIDY_S = 30.0                   # in Park: how often the saved entry and the present network are looked at
+PARK_LOOK_S = 10.0              # in Park: between two looks for the dash cam by way of the car's router
 SETTINGS = (("connection.autoconnect", "no"), ("ipv4.never-default", "yes"), ("ipv4.ignore-auto-dns", "yes"))
 SSID = "802-11-wireless.ssid"
 NOT_ACTIVE = 10                 # nmcli: no such active connection
@@ -64,6 +65,8 @@ def pick(output: str) -> str | None:
 
 
 class Link:
+  stays = False                         # can it be read in Park as well? Not on its own network: that one is left there
+
   def __init__(self, runner: Runner = run):
     self._run = runner
     self._profile: str | None = None
@@ -93,6 +96,10 @@ class Link:
     if now - self._joining > JOIN_S:
       self.leave()
       return self._failed(now)
+    return False
+
+  def up_in_park(self, now: float) -> bool:
+    """HL-FEAT(rear-in-park): is it there without joining anything?"""
     return False
 
   @property
@@ -171,7 +178,8 @@ class Link:
 class RouterLink(Link):
   """HL-FEAT(car-router): the device and the dash cam are both on the car's router (car_router/rules.py), the device all the time: there is
   nothing to join, and the router is never left, in Park neither. Only when the dash cam does not answer there is its own network tried, if
-  that is in sight: then the dash cam is not on the router. Without the owner's file this is Link."""
+  that is in sight: then the dash cam is not on the router. Without the owner's file this is Link.
+  In Park (up_in_park) only the router counts, and nothing is ever joined."""
 
   def __init__(self, router: Callable[[], Router | None], runner: Runner = run):
     super().__init__(runner)
@@ -179,6 +187,7 @@ class RouterLink(Link):
     self._there = False                 # reading by way of the router
     self._own_first = False
     self._looks, self._own_at, self._own_tries = 0, 0.0, 0
+    self._park_at = 0.0
     self.host = HOST                    # where the dash cam is on the way that up() found
 
   def up(self, now: float) -> bool:
@@ -210,6 +219,22 @@ class RouterLink(Link):
     self._own_tries += 1
     self._next = now + self._pause()
     return False
+
+  @property
+  def stays(self) -> bool:
+    return self._there
+
+  def up_in_park(self, now: float) -> bool:
+    if self._there:
+      return True
+    if self._joined or self._joining is not None or self._maybe_on or now < self._park_at:   # first off the dash cam's own network (down)
+      return False
+    self._park_at = now + PARK_LOOK_S
+    router = self._router()
+    if router is None or router.dash_cam is None or self._ssid_now() != router.ssid:
+      return False
+    self.host, self._there = router.dash_cam, True
+    return True
 
   def _pause(self) -> float:
     """the device joins the router by itself: looked for often at first, then less"""
