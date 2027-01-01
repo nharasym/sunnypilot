@@ -384,6 +384,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // HL-FEAT(rear-camera): save the dash cam's live rear view with the drive; sunnylink Device page; default OFF
     {"RearCamera", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"RearCameraStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
+    // HL-FEAT(cell-check): log how well the car's own modem works (cellCheckSP); nothing acts on it. Runs only while driving with this on, and needs
+    // the car's router; sunnylink Device page; default OFF
+    {"CellCheck", {PERSISTENT | BACKUP, BOOL, "0"}},
     // HL-FEAT(stop-line): look for the painted stop line in the forward camera picture and log what is found (stopLineSP).
     // With this alone nothing acts on it. The program runs only while driving with this (or ToyotaStopSignStopLine) on; sunnylink Vehicle page; default OFF
     {"StopLineLog", {PERSISTENT | BACKUP, BOOL, "0"}},

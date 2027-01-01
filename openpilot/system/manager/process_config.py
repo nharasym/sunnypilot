@@ -89,6 +89,10 @@ def rear_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
   # HL-FEAT(rear-camera): only while driving, only with the switch on (switched off mid-drive: stopped at once)
   return started and params.get_bool("RearCamera")
 
+def cell_check(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # HL-FEAT(cell-check): only while driving, only with the switch on (switched off mid-drive: stopped at once)
+  return started and params.get_bool("CellCheck")
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -229,6 +233,7 @@ procs += [
   PythonProcess("truck_camd", "openpilot.sunnypilot.truck_cam.truck_camd", truck_cam, enabled=not PC),  # HL-FEAT(truck-cam)
   PythonProcess("rear_camerad", "openpilot.sunnypilot.rear_camera.rear_camerad", rear_camera, enabled=not PC),  # HL-FEAT(rear-camera)
   PythonProcess("rear_truckd", "openpilot.sunnypilot.rear_truck.rear_truckd", rear_truck, enabled=not PC),  # HL-FEAT(rear-truck)
+  PythonProcess("cell_checkd", "openpilot.sunnypilot.cell_check.cell_checkd", cell_check, enabled=not PC),  # HL-FEAT(cell-check)
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

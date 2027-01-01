@@ -167,6 +167,19 @@ sections:
       page) is on. The car's position is sent to the service. From 12,000 of the month's 15,000 free accesses, a notice at the start of
       each drive says how many are left, and lookups stop at 14,500. Needs the service's key on the device. Takes effect within a few
       seconds, even while driving. Default off.
+- id: cell_check
+  title: Cell service log
+  description: How well the car's own modem works, for the drive log
+  items:
+  # HL-FEAT(cell-check): starts and stops the program (process_config), also while driving
+  - key: CellCheck
+    widget: toggle
+    title: Log Cell Service
+    description: For a car with its own Wi-Fi router and a modem behind it. While the car is on and away from home, the device checks every
+      5 seconds whether the internet answers through the router and how fast, and about every 5 minutes how fast 1 MB goes up (about 12 MB
+      an hour of the modem's data, sent to a public speed test; it is noise, with nothing about the car in it). With the modem's password
+      on the device it also saves the signal, the band and the cell. All of it goes into the drive log; nothing in the car acts on it.
+      Needs the router's and the modem's addresses on the device. Default off.
 - id: rear_camera
   title: Rear camera
   items:

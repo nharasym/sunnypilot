@@ -2669,7 +2669,7 @@ struct Event {
     customReserved12 @138 :Custom.CustomReserved12;
     customReserved13 @139 :Custom.CustomReserved13;
     customReserved14 @140 :Custom.CustomReserved14;
-    customReserved15 @141 :Custom.CustomReserved15;
+    cellCheckSP @141 :Custom.CellCheckSP;  # HL-FEAT(cell-check): the next highest free reserved slot after rearTruckSP
     rearTruckSP @142 :Custom.RearTruckSP;  # HL-FEAT(rear-truck): the next highest free reserved slot after truckCamSP
     truckCamSP @143 :Custom.TruckCamSP;  # HL-FEAT(truck-cam): the next highest free reserved slot after stopLineSP
     stopLineSP @144 :Custom.StopLineSP;  # HL-FEAT(stop-line): the highest free reserved slot, so upstream filling the lower ones does not collide

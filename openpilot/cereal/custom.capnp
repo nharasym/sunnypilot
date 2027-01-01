@@ -887,7 +887,46 @@ struct CustomReserved13 @0xcd96dafb67a082d0 {
 struct CustomReserved14 @0xb057204d7deadf3f {
 }
 
-struct CustomReserved15 @0xbd443b539493bc68 {
+# HL-FEAT(cell-check): how well the mobile data of the car's own modem works, behind the car's Wi-Fi router (openpilot/sunnypilot/cell_check/),
+# while driving with the CellCheck switch on. For the log: nothing reads it. A message for each answer and at least one every 5 s. The cell's
+# number is in here (only with the modem's password on the device), no position.
+struct CellCheckSP @0xbd443b539493bc68 {
+  version @0 :UInt16;         # cell_checkd.VERSION
+  place @1 :Place;
+  way @2 :Way;                # where the router's way out leads; only looked at away from home
+  online @3 :Bool;            # the last connection to a public address worked; only away from home, as the next three
+  delayMs @4 :Float32;        # how long it took, NaN without one
+  checks @5 :UInt32;          # since the program started
+  misses @6 :UInt32;
+  uploads @7 :UInt32;         # since the program started: a new number = a new result in the next two
+  upMbps @8 :Float32;         # 1 MB to a public speed test, 0 = it did not get through
+  upSeconds @9 :Float32;
+  signalKnown @10 :Bool;      # the modem said the rest, at most 30 s ago; a value it did not give is NaN, its texts empty
+  tech @11 :Text;             # the modem's own word, such as LTE or 5G
+  operator @12 :Text;
+  lteBands @13 :List(UInt16); # the main one first
+  nrBands @14 :List(UInt16);
+  bars @15 :Float32;
+  rsrp @16 :Float32;          # dBm, 4G
+  rsrq @17 :Float32;          # dB
+  sinr @18 :Float32;          # dB
+  nrRsrp @19 :Float32;        # the same for 5G
+  nrRsrq @20 :Float32;
+  nrSinr @21 :Float32;
+  temp @22 :Float32;          # the modem's own temperature, C
+  cell @23 :UInt64;           # 0 = not known
+
+  enum Place {
+    noRouter @0;              # not on the car's router: nothing is looked at
+    home @1;                  # home answers through the router: only the modem's signal is looked at
+    away @2;
+  }
+
+  enum Way {
+    unknown @0;
+    modem @1;
+    other @2;                 # a house's Wi-Fi, or no way out at all
+  }
 }
 
 # HL-FEAT(rear-truck): trucks in the two next lanes behind us, by the dash cam's rear view (openpilot/sunnypilot/rear_truck/), while that view is

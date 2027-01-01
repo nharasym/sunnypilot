@@ -2000,6 +2000,19 @@
           ]
         },
         {
+          "id": "cell_check",
+          "title": "Cell service log",
+          "description": "How well the car's own modem works, for the drive log",
+          "items": [
+            {
+              "key": "CellCheck",
+              "widget": "toggle",
+              "title": "Log Cell Service",
+              "description": "For a car with its own Wi-Fi router and a modem behind it. While the car is on and away from home, the device checks every 5 seconds whether the internet answers through the router and how fast, and about every 5 minutes how fast 1 MB goes up (about 12 MB an hour of the modem's data, sent to a public speed test; it is noise, with nothing about the car in it). With the modem's password on the device it also saves the signal, the band and the cell. All of it goes into the drive log; nothing in the car acts on it. Needs the router's and the modem's addresses on the device. Default off."
+            }
+          ]
+        },
+        {
           "id": "rear_camera",
           "title": "Rear camera",
           "items": [
