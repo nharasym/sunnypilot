@@ -180,6 +180,9 @@ LIGHT_LINE_BACK_M = 3.0     # a line more than this before the plan's own stop p
                             # 1.2 m past the line's, median 1.6 m before, so 3 m leaves room for the stops this is for
 LIGHT_LINE_MARGIN = 0.1     # m/s^2: with openpilot's stop past the line's, it acts once the line needs this much more braking than the planner asks
 
+LIGHT_LINE_EASE_S = 0.25    # it does not start while the model is letting go of the brake: its action risen by more than ...
+LIGHT_LINE_EASE = 0.15      # ... this over that time (a green; at the end of a normal stop it rises about 0.5 m/s^3, 0.13 here)
+
 # --- one stop per sign (HL-FIX(sign-rearm)). In simulation a brake tap while pulling away wiped the memory of the stop, and
 # the same sign, still reported, was taken again. Logged: the report ends 2-10 m past the stop, at most 16.3 ---
 SIGN_SAME_START_M = 1.0     # the same sign: a report that was up before the car had moved this far from where the stop ended (seen on

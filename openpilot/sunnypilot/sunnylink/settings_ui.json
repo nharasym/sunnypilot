@@ -2864,7 +2864,7 @@
           "key": "RedLightStopLine",
           "widget": "toggle",
           "title": "Red Light: Stop At The Painted Line",
-          "description": "When openpilot is stopping for a red light with no car ahead and would end up past the painted stop line, the car brakes a little more and stops just before it. It can only make the stop earlier, never later, so a stop that is already short of the line stays as it is. The line never decides whether to stop, and openpilot still goes by itself on green. With no clear line, or one more than 10 ft before openpilot's own stop point, it stops as without this switch. Your pedals always override. Default off.",
+          "description": "When openpilot is stopping for a red light with no car ahead and would end up past the painted stop line, the car brakes a little more and stops just before it. It can only make the stop earlier, never later, so a stop that is already short of the line stays as it is. The line never decides whether to stop, and openpilot still goes by itself on green. With no clear line, or one more than 10 ft before openpilot's own stop point, it stops as without this switch. It also works at a stop sign when openpilot plans a full stop there. Your pedals always override. Default off.",
           "enablement": [
             {
               "type": "capability",

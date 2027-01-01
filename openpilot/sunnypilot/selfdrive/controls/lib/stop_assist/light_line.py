@@ -12,7 +12,7 @@ that says nothing until it is needed: the same planned stop, point tracker, brak
 with the law aimed at the painted line's stop point (stopLineSP, as HL-FEAT(sign-line)) and no offset.
 
 - WHETHER to stop stays with the model: an episode needs its planned full stop, its braking and no car ahead, as in Stop Assist (with the
-  Take More Stops rules). A line alone never brakes.
+  Take More Stops rules for a car ahead and the need, not its looser new-stop distance). A line alone never brakes.
 - It can only stop the car EARLIER than openpilot would: the planner takes the lowest request. A stop short of the line stays short.
 - No line, one not fit to use, or one more than LIGHT_LINE_BACK_M before the plan's own point (a turn arrow or a crosswalk before the
   line reads like one): nothing is returned, the stop is openpilot's.
@@ -20,10 +20,13 @@ with the law aimed at the painted line's stop point (stopLineSP, as HL-FEAT(sign
   braking than the planner asks. More braking needed is not enough by itself: the model brakes late and still stops short. Needing more
   than SIGN_MAX_NEED it does not start: a line first seen that near is too late for a gentle stop, and the stop stays openpilot's (simulation:
   starting anyway ended at the 2.5 m/s^2 cap). Nor below LOW_V_GO, where the plan is only the car's own speed. And only in a frame whose plan shows the stop: a plan that has just lost it is a
-  light turning green. Until then no entry, no stop flag and no hold, so
+  light turning green. Nor while the model is letting go of the brake (LIGHT_LINE_EASE): a green whose plan has not caught up. Until then no entry, no stop flag and no hold, so
   such a stop is exactly the one without this switch. Once acting it runs to its end like a Stop Assist stop: the hold ends at the
-  model's go with a plan that drives well past its own stop point (the car rests before that point, and a request to roll up is no go).
+  model's go with a plan that drives well past its own stop point (the car rests before that point, and a request to roll up is no go), and the
+  same rule holds in the last metres, rolling. A plan that moves its stop more than NEW_STOP_M on (green, with a queue beyond the junction) ends it.
 - Comfort before position: a line seen late moves the point only as far as SIGN_LINE_NEED allows; the rest is openpilot's stop.
+
+It is not told a light from a stop sign: where the model plans a full stop at a sign, and the stop sign feature is off or silent, it works there too.
 
 The distance before the line is the stop sign feature's setting (ToyotaStopSignStopLineFt): it also corrects the assumed camera to
 bumper distance, which is the same car at a light and at a sign. Independent of Stop Assist and of the stop sign feature; with more than
@@ -32,8 +35,8 @@ one on, the planner takes the firmest. Contract as StopAssist: neither update() 
 from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist import constants as C
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import Reason, State, StopAssist, _clip
-from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import onset_stop_distance, required_decel
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_assist import Reason, State, StopAssist, _clip, _ns
+from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_point import hold_go, onset_stop_distance, required_decel
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_assist.stop_sign import line_gap_m_from_ft, line_remaining
 
 
@@ -52,6 +55,7 @@ class LightLine(StopAssist):
     self._line_at: float | None = None # where the law brakes to (road coordinates; None: no line taken in this episode)
     self._aiming = False               # this frame's law belongs to an approach: the point may move
     self._acted = False                # this episode has braked for the line
+    self._model: list[tuple[int, float]] = []   # (time, the model's action) over the last LIGHT_LINE_EASE_S
 
   # ---------------------------------------------------------------- settings, inputs
 
@@ -63,17 +67,20 @@ class LightLine(StopAssist):
       self._gap_set_m = line_gap_m_from_ft(self.params.get("ToyotaStopSignStopLineFt", return_default=True))
 
   def _set_rules(self, more: bool) -> None:
-    """Always the Take More Stops rules: a car driving on through the light does not block, and a plan that settles farther on
-    does not end the episode (the line has to fit the plan's point in every frame anyway)."""
+    """The Take More Stops rules for a car driving on through the light and for the need, but not its new-stop distance: that one keeps
+    the first point while the plan moves up to 20 m on, and on green with a queue beyond the junction the car stopped at the line."""
     super()._set_rules(True)
+    self._new_stop_m = C.NEW_STOP_M
 
   def _off(self) -> list:
     self._line_rem = None
+    self._model = []
     return super()._off()
 
   def _read_frame(self, sm):
     f = super()._read_frame(sm)
     self._line_rem = line_remaining(sm, f.t, f.v, self._gap_m)
+    self._model = [m for m in self._model if 0 <= f.t - m[0] <= _ns(C.LIGHT_LINE_EASE_S)] + [(f.t, f.a_model)]
     return f
 
   # ---------------------------------------------------------------- planner interface
@@ -140,7 +147,8 @@ class LightLine(StopAssist):
     if not self._acted:
       self._a_need = required_decel(f.v, self._law_target() - f.s)
       past = self._tracker.target >= self._line_at - C.SIGN_LINE_REST_M
-      if clamp or not past or not f.v >= C.LOW_V_GO or not -self._stock_min + C.LIGHT_LINE_MARGIN < self._a_need <= C.SIGN_MAX_NEED:
+      easing = f.a_model - min(a for _, a in self._model) > C.LIGHT_LINE_EASE
+      if clamp or easing or not past or not f.v >= C.LOW_V_GO or not -self._stock_min + C.LIGHT_LINE_MARGIN < self._a_need <= C.SIGN_MAX_NEED:
         return []
       self._acted = True
       self._a_cmd = max(self._a_cmd, -self._a_need)
@@ -170,6 +178,10 @@ class LightLine(StopAssist):
     if not self._acted:
       return self._end(State.IDLE, Reason.NONE)   # openpilot stopped the car by itself, and it goes by itself
     return super()._hold(f)
+
+  def _low_go(self, f) -> bool:
+    """As in the hold: a request to roll up to the model's own point, past the line, is no go."""
+    return hold_go(f.model_stop, f.a_model, f.v, f.x_end, self._hold_offset(f))
 
   def _hold_offset(self, f) -> float:
     """How far short of the plan's own stop point the car rests."""

@@ -462,7 +462,7 @@ class StopAssist:
       # pending the command may ease but never brakes harder, and the green ramps out within GO_CONFIRM_S.
       self._drop_a0 = None
       self._t_our_stop = f.t
-      if not model_go(f.model_stop, f.a_model, f.v):
+      if not self._low_go(f):
         self._go_t0 = None
         return self._law(f, clamp=False)
       if self._go_t0 is None:
@@ -544,6 +544,10 @@ class StopAssist:
     if drop_s > C.DROP_MAX_S:
       return Reason.STOP_LOST
     return None
+
+  def _low_go(self, f: _Frame) -> bool:
+    """FINAL's go below LOW_V_GO."""
+    return model_go(f.model_stop, f.a_model, f.v)
 
   def _hold_offset(self, f: _Frame) -> float:
     """How far short of the model's own stop point a held car rests (the creep-up guard)."""
@@ -647,7 +651,7 @@ class StopAssist:
     self._fault_frames = 0
     self._reason = Reason.FAULT
     try:
-      cloudlog.exception(f"stop_assist: {where} raised, Stop Assist is off for this drive")
+      cloudlog.exception(f"stop_assist: {type(self).__name__}.{where} raised, it is off for this drive")
     except Exception:
       pass
 
