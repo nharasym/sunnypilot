@@ -1,0 +1,159 @@
+"""
+HL-FEAT(lane-turn-wait): LaneTurnWaitForStops (default off). A turn hint that is about to start waits while the model's plan, made
+without the hint, slows to a stop; it starts once the plan has shown no stop for half a second and the car rolls past 1 m/s. A hint
+already given is never taken back. Off (or unset) is today's behaviour exactly.
+
+Plain unittest, FakeParams only (see test_lane_turn_pause.py).
+"""
+import os
+import unittest
+
+from openpilot.cereal import custom, log
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LANE_TURN_WAIT_CLEAR_FRAMES, LANE_TURN_WAIT_PARAM, plan_stops
+from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_lane_turn_pause import build as build_pause, carstate, read, OP, PARAMS_KEYS
+
+NONE, LEFT, RIGHT = (getattr(custom.ModelDataV2SP.TurnDirection, n) for n in ("none", "turnLeft", "turnRight"))
+MPH = 0.44704
+STOP = [8.0, 5.0, 2.0, 0.0]        # slows to a stand
+SIGN = [8.0, 3.0, 1.6, 4.5]        # a stop sign: 3.5 mph, then on again
+TURN = [8.0, 6.0, 4.6, 5.0]        # a turn on green, about 10 mph
+GO = [0.0, 1.0, 4.0, 8.0]          # pulling away
+TOO_FAST, FAST = 8.6, 8.4          # m/s, either side of the 19 mph these fake params give
+
+
+def build(on=True):
+  dh, fake = build_pause()
+  fake.values[LANE_TURN_WAIT_PARAM] = on
+  return dh, fake
+
+
+def step(dh, v, plan, left=True, right=False, blind=False):
+  cs = carstate(v, left=left, right=right)
+  cs.leftBlindspot = blind
+  dh.update(cs, True, 0.0, plan_v=plan)
+  return dh.lane_turn_direction
+
+
+class TestPlanStops(unittest.TestCase):
+  def test_plans(self):
+    for plan, v, stops in ((STOP, 8.0, True), (SIGN, 8.0, True), (TURN, 8.0, False), (GO, 0.0, False), ([1.2, 2.0, 5.0], 1.2, False),
+                           ([0.0, 0.0, 0.0], 0.0, True), ([1.5, 1.0, 0.0], 1.5, True), ([5.1 * MPH] * 3, 8.0, False), ([4.9 * MPH] * 3, 8.0, True)):
+      self.assertIs(stops, plan_stops(plan, v), (plan, v))
+
+  def test_no_plan_to_judge_by(self):
+    for plan, v in ((None, 8.0), ([], 8.0), ([float("nan"), 0.0], 8.0), ([0.0, float("nan")], 8.0), ([0.0, float("inf")], 8.0), (STOP, float("nan"))):
+      self.assertIsNone(plan_stops(plan, v))
+
+
+class TestWait(unittest.TestCase):
+  def test_half_a_second(self):
+    self.assertEqual(10, LANE_TURN_WAIT_CLEAR_FRAMES)  # model frames at 20 Hz
+
+  def test_off_or_unset_is_as_before(self):
+    for on in (False, None):
+      dh, _ = build(on)
+      self.assertEqual(LEFT, step(dh, 8.0, STOP))
+      self.assertEqual(LEFT, step(dh, 0.0, STOP))
+
+  def test_red_light_waits_to_the_stand_and_after(self):
+    dh, _ = build()
+    for v in (FAST, 6.0, 3.0, 1.1, 0.5, 0.0):
+      for _ in range(40):
+        self.assertEqual(NONE, step(dh, v, [v, v / 2, 0.0]))
+        self.assertEqual(log.Desire.none, dh.desire)
+    self.assertEqual(0, dh.turn_frames)
+
+  def test_right_signal_and_stop_sign_wait_too(self):
+    dh, _ = build()
+    self.assertEqual(NONE, step(dh, 8.0, STOP, left=False, right=True))
+    dh, _ = build()
+    self.assertEqual(NONE, step(dh, 8.0, SIGN))
+
+  def test_turn_on_green_starts_at_once(self):
+    dh, _ = build()
+    self.assertEqual(NONE, step(dh, TOO_FAST, TURN))  # too fast: no hint yet, as before
+    self.assertEqual(LEFT, step(dh, FAST, TURN))
+
+  def test_light_turns_green_while_rolling(self):
+    dh, _ = build()
+    step(dh, 8.0, STOP)
+    for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES - 1):
+      self.assertEqual(NONE, step(dh, 6.0, TURN))
+    self.assertEqual(LEFT, step(dh, 6.0, TURN))
+    self.assertEqual(log.Desire.turnLeft, dh.desire)
+
+  def test_one_stop_frame_starts_the_half_second_again(self):
+    dh, _ = build()
+    step(dh, 8.0, STOP)
+    for _ in range(5):
+      for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES - 1):
+        self.assertEqual(NONE, step(dh, 6.0, TURN))
+      self.assertEqual(NONE, step(dh, 6.0, STOP))
+
+  def test_never_while_standing_or_creeping(self):
+    dh, _ = build()
+    step(dh, 8.0, STOP)
+    for v in (0.0, 0.5, 1.0):
+      for _ in range(60):
+        self.assertEqual(NONE, step(dh, v, [v + x for x in GO]))
+    self.assertEqual(LEFT, step(dh, 1.01, [1.01 + x for x in GO]))
+
+  def test_signal_put_on_while_standing_at_a_red(self):
+    dh, _ = build()
+    for _ in range(20):
+      step(dh, 0.0, [0.0] * 4, left=False)
+    for _ in range(60):
+      self.assertEqual(NONE, step(dh, 0.0, [0.0] * 4))
+
+  def test_a_hint_given_is_not_taken_back(self):
+    dh, _ = build()
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))
+    for v in (6.0, 2.0, 0.0):
+      self.assertEqual(LEFT, step(dh, v, STOP))
+
+  def test_signal_off_and_on_judges_afresh(self):
+    dh, _ = build()
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))
+    self.assertEqual(NONE, step(dh, 8.0, STOP, left=False))
+    self.assertEqual(NONE, step(dh, 8.0, STOP))
+    self.assertEqual(NONE, step(dh, 8.0, TURN, left=False))
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))  # no half second left over from the wait before
+
+  def test_car_beside_us_then_gone(self):
+    dh, _ = build()
+    self.assertEqual(NONE, step(dh, 8.0, TURN, blind=True))
+    self.assertEqual(NONE, step(dh, 8.0, STOP))
+
+  def test_no_plan_is_as_before(self):
+    for plan in (None, [], [float("nan")] * 3):
+      dh, _ = build()
+      self.assertEqual(LEFT, step(dh, 8.0, plan))
+
+  def test_plan_lost_while_waiting_ends_the_wait(self):
+    dh, _ = build()
+    step(dh, 8.0, STOP)
+    got = [step(dh, 6.0, None) for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES)]
+    self.assertEqual([NONE] * (LANE_TURN_WAIT_CLEAR_FRAMES - 1) + [LEFT], got)
+
+  def test_switch_while_driving(self):
+    dh, fake = build()
+    self.assertEqual(NONE, step(dh, 6.0, STOP))
+    fake.values[LANE_TURN_WAIT_PARAM] = False
+    self.assertIn(LEFT, [step(dh, 6.0, STOP) for _ in range(50)])
+    fake.values[LANE_TURN_WAIT_PARAM] = True
+    self.assertEqual({LEFT}, {step(dh, 6.0, STOP) for _ in range(60)})  # on again in mid-turn: the hint stays
+
+
+class TestWiring(unittest.TestCase):
+  def test_param_default_off(self):
+    self.assertEqual(1, read(PARAMS_KEYS).count(f'{{"{LANE_TURN_WAIT_PARAM}", {{PERSISTENT | BACKUP, BOOL, "0"}}}},'))
+
+  def test_both_runners_hand_the_plan_over(self):
+    for f in (("sunnypilot", "modeld_v2", "modeld.py"), ("selfdrive", "modeld", "modeld.py")):
+      src = read(os.path.join(OP, *f))
+      self.assertRegex(src, r"DH\.update\([^#]*plan_v=modelv2_send\.modelV2\.velocity\.x\)")
+      self.assertLess(src.index("fill_model_msg(", src.index("if model_output is not None:")), src.index("DH.update("))
+
+
+if __name__ == "__main__":
+  unittest.main()
