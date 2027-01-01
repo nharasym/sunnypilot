@@ -83,9 +83,8 @@ sections:
       screen shows when a transfer starts, how far it is and when it ends. Driving off stops it at once; the rest goes the next time. On
       an allowed Wi-Fi away from home, such as a phone''s hotspot, it also starts by itself and uses the phone''s data; there it goes
       through the home tunnel, which has to be on, and HD video waits for home. On the car''s own Wi-Fi router, if one is set up,
-      nothing is sent by itself away from home. It never uses the device''s own mobile data by itself either:
-      for that, the device''s log archive page has the button "send over cellular", for one run (logs, then low-res video if it is on,
-      never HD video). Default off.'
+      it sends only at home; away from home everything waits. It never uses the device''s own mobile data.
+      Default off.'
   - key: LogArchiveIncludeQcamera
     widget: toggle
     title: 'Archive: Include Low-Res Dashcam Video'

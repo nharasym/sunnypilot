@@ -41,10 +41,8 @@ _REASONS = {
   Reason.NOT_WIFI_WIRED: ("waiting", "not on Wi-Fi (wired)"),
   Reason.WIFI_NOT_CHOSEN: ("waiting", "not on a chosen Wi-Fi"),
   Reason.NOTHING_PENDING: ("idle", "nothing to archive"),
-  # HL-FEAT(log-archive-cell): the answers to a "send over cellular" press
   Reason.TUNNEL_DOWN: ("waiting", "home tunnel not up"),
-  Reason.ON_WIFI: ("waiting", "on Wi-Fi: goes by itself"),
-  Reason.ROAD: ("waiting", "away: press to send"),   # HL-FEAT(archive-road)
+  Reason.ROAD: ("waiting", "waits for home"),   # HL-FEAT(archive-road)
   Reason.VIDEO_WAITS: ("waiting", "HD video waits for home Wi-Fi"),   # HL-FEAT(log-archive-away)
 }
 
@@ -73,7 +71,7 @@ _STOPS = {
   Reason.SWITCH_OFF: ("archive switch off", None),
   Reason.CHECK_FAILED: ("check failed", "retries in 10 s"),
   Reason.ROAD: ("away from home", "goes on at home"),   # HL-FEAT(archive-road)
-  Reason.TUNNEL_DOWN: ("home tunnel down", "resumes when it is up"),   # HL-FEAT(log-archive-away); a cellular run says "press again" (stopped_text)
+  Reason.TUNNEL_DOWN: ("home tunnel down", "resumes when it is up"),   # HL-FEAT(log-archive-away)
 }
 
 
@@ -171,30 +169,6 @@ def reason_text(reason, detail=None) -> str:
   return code_text(reason, detail)
 
 
-CELL_SENDING = "sending over cellular"
-CELL_SENT = "sent over cellular"
-CELL_NO_SERVER = "can't reach server"
-
-
-def cell_failed_text(code, detail=None) -> str:
-  """HL-FEAT(log-archive-cell): why a "send over cellular" press came to nothing, on its button: a Code, a stop or a Reason"""
-  if code == Code.UNREACHABLE:
-    return CELL_NO_SERVER
-  return _STOPS[code][0] if code in _STOPS else reason_text(code, detail)
-
-
-def cell_button_text(state, now: float) -> str:
-  """the "send over cellular" button after its press was answered: 'sending 3 of 14' while that run transfers, else the answer"""
-  if state.get("phase") == Phase.TRANSFERRING and state.get("cell") is True:
-    if is_stale(state, now):
-      return NOT_RUNNING
-    transfer = state.get("transfer")
-    total = _int(transfer, "total")
-    if total:
-      return f"sending {min(max(1, _int(transfer, 'n')), total)} of {total}"
-  return str((state.get("request") or {}).get("text") or "")
-
-
 def code_text(code, detail=None) -> str:
   """a probe result as the test button shows it (2.4.8 'Status text' column)"""
   if code == Code.OK:
@@ -234,7 +208,7 @@ def banner_text(state) -> str:
   host = state.get("host") if isinstance(state, dict) else None
   text = f"archiving {plural(total, 'segment')}, {fmt_bytes(size)}"
   text = f"{text} to {host}" if host else text
-  return f"{text} over cellular" if isinstance(state, dict) and state.get("cell") is True else text   # HL-FEAT(log-archive-cell)
+  return text
 
 
 def done_text(state) -> str:
@@ -243,12 +217,9 @@ def done_text(state) -> str:
   return f"archived {plural(_int(last, 'segments'), 'segment')}, {fmt_bytes(_int(last, 'bytes'))}"
 
 
-def stopped_text(reason, transfer=None, cell: bool = False) -> str:
-  """'stopped: car moving, 3 of 14 done; resumes when parked'. HL-FEAT(log-archive-cell): a cellular run (cell) never resumes by
-  itself, whatever stopped it: 'stopped: car moving, 3 of 14 done; press again for the rest'"""
+def stopped_text(reason, transfer=None) -> str:
+  """'stopped: car moving, 3 of 14 done; resumes when parked'"""
   phrase, resume = _STOPS.get(reason, (str(reason), None))
-  if cell:
-    resume = "press again for the rest"
   text = f"stopped: {phrase}"
   if isinstance(transfer, dict) and _int(transfer, "total"):
     text += f", {max(0, _int(transfer, 'n') - 1)} of {_int(transfer, 'total')} done"
@@ -263,7 +234,7 @@ def status_line(state) -> str:
   if phase == Phase.DONE:
     return done_text(state)
   if phase == Phase.STOPPED:
-    return stopped_text(reason, state.get("transfer"), state.get("cell") is True)
+    return stopped_text(reason, state.get("transfer"))
   if phase == Phase.ERROR:
     return failure_text(reason, detail)
   if phase == Phase.PROBING:

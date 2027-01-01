@@ -53,7 +53,7 @@ class TestAwayRules(unittest.TestCase):
     mem = R.on_probe(R.Memory(phase=R.Phase.PROBING), R.Code.OK, 100.0)
     away = R.decide(inputs(away=True, tunnel_up=True), mem).mem
     home = R.decide(inputs(), mem).mem
-    self.assertEqual((away.session_away, away.session_cell, home.session_away), (True, False, False))
+    self.assertEqual((away.session_away, home.session_away), (True, False))
     self.assertIsNone(R.stop_reason(inputs(away=True, tunnel_up=True), away))
     self.assertEqual(R.stop_reason(inputs(away=True), away), R.Reason.TUNNEL_DOWN)
     self.assertEqual(R.stop_reason(inputs(), away), R.Reason.TUNNEL_DOWN)
@@ -144,7 +144,7 @@ class TestAwayDaemon(unittest.TestCase):
       self.assertEqual(self.marked(), ["qcamera.ts", "qlog.zst", "rlog.zst"])
       self.assertEqual((self.bound_to(), set(self.sources)), ({"wg0"}, {"wg0"}))
       state = self.params.d[D.STATE_KEY]
-      self.assertEqual((state["phase"], state["reason"], state["cell"]), ("waiting", R.Reason.VIDEO_WAITS, False))
+      self.assertEqual((state["phase"], state["reason"]), ("waiting", R.Reason.VIDEO_WAITS))
       self.assertEqual((state["pending"]["segments"], state["pending"]["bytes"]), (1, 1000))
       calls = len(self.runner.calls)
       self.tick(dm, 60, tunnel_rules.CONNECTED)

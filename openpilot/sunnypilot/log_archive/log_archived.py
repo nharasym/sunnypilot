@@ -40,13 +40,6 @@ HD video (HL-FEAT(log-archive-video), LogArchiveIncludeVideo, default off; read 
     nothing of it is sent and a segment whose video is not on the server stays (HL-FEAT(hd-keep)) until the switch is on again, or
     until the stock deleter needs the space (oldest first, below 10 % free);
   - a segment's video is one more item in a session's "n of total"; the pending count stays in segments.
-Send over cellular (HL-FEAT(log-archive-cell); the request "sync_cell" from the device page's button):
-  - nothing ever goes over cellular by itself. One press allows ONE session, which must start within rules.CELL_GRANT_S, and only
-    while the default route is cellular, the home tunnel reports connected (its own state param, at most STATE_STALE_S old) and
-    everything else a session needs holds (set up, switched on, parked, not hot, something to send);
-  - the connection is tied to the tunnel's interface (BindInterface), so it cannot leave over the bare cellular link; the session
-    stops within a tick when the tunnel is no longer up, and does not resume by itself;
-  - HD video never goes over cellular: such a session sends logs (and low-res video by its switch) only.
 A chosen Wi-Fi away from home (HL-FEAT(log-archive-away); a phone's hotspot):
   - the home tunnel's own state says whether this Wi-Fi is one it trusts. On one it does not, the server is reached only through the
     tunnel: the archive waits until it is connected and ties its connection to the tunnel's interface, by itself, no press;
@@ -54,11 +47,10 @@ A chosen Wi-Fi away from home (HL-FEAT(log-archive-away); a phone's hotspot):
   - a tunnel that drops stops the session, and it goes on by itself once the tunnel is back;
   - tunnel switched off, not set up, faulty, or its state old or unreadable: the connection is tied to the Wi-Fi, as at home.
 The car's Wi-Fi router away from home (HL-FEAT(archive-road), car_router.on_the_road):
-  - it leads over its modem's mobile data, and home answers there too, through the router's own tunnel. So nothing goes by itself: as on the
-    device's own mobile data one press of "send over cellular" allows one session, never with HD video;
+  - it leads over its modem's mobile data, and home answers there too, through the router's own tunnel. So nothing is sent there, and never
+    over the device's own mobile data either;
   - not known to be at home counts as away: no word from car_routerd, an old one, an unreadable one;
-  - the connection is tied to the Wi-Fi, or to the device's own tunnel while that is switched on;
-  - a session begun at home stops within a tick when the car is no longer there, and the other way round.
+  - a session begun at home stops within a tick when the car is no longer there.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
@@ -83,7 +75,7 @@ VIDEO_KEY = "LogArchiveIncludeVideo"
 # HL-FEAT(log-archive-away): what the home tunnel says while it is wanted, so on any network it does not trust. Not FAULT: it is
 # also said on a trusted Wi-Fi (leftovers of the guard), where the server must stay reachable directly
 TUNNEL_WANTED = (tunnel_rules.TRYING, tunnel_rules.CONNECTED)
-TUNNEL_STATE_KEY = "HomeTunnelState"   # HL-FEAT(log-archive-cell): the home tunnel's own published state
+TUNNEL_STATE_KEY = "HomeTunnelState"   # HL-FEAT(log-archive-away): the home tunnel's own published state
 DELETE_KEY = "LogArchiveDeleteAfterUpload"
 DESTINATION_KEY = "LogArchiveDestination"
 PUBLIC_KEY_KEY = "LogArchivePublicKey"
@@ -242,9 +234,6 @@ class LogArchiveDaemon:
     self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
     self._probe_away = False
-    self._probe_road = False
-    self._cell_failed: str | None = None    # why the press in force has not started a session yet (its last server check)
-    self._cell_until: float | None = None   # HL-FEAT(log-archive-cell): a "send over cellular" press is in force until this (monotonic)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
   # -- small helpers ----------------------------------------------------------------------------------------------------------------
@@ -440,13 +429,6 @@ class LogArchiveDaemon:
       network, iface = None, None
       self._log_limited("network type")
     self._net["network"], self._iface = network, iface
-    # HL-FEAT(log-archive-cell): on cellular, only with a press in force (or the session it started still running) and the tunnel up
-    cell_ok = False
-    if rules.is_cell(network) and (self._cell_press_live() or self.mem.session_cell):
-      cell_ok = self._tunnel_up()
-      if cell_ok:
-        self._iface = tunnel_rules.IFACE   # the connection is tied to the tunnel: it cannot leave over the bare cellular link
-    self._net["cell_ok"] = cell_ok
     # HL-FEAT(log-archive-away): on a Wi-Fi the home tunnel does not trust, the server is behind the tunnel
     tunnel = self._tunnel_state() if network == rules.NET_WIFI else None
     self._net["away"] = tunnel in TUNNEL_WANTED
@@ -462,11 +444,6 @@ class LogArchiveDaemon:
         self._net["ssid"] = None   # a Wi-Fi reset removes the wpa control socket
         self._log_limited("ssid")
     self._net["road"] = network == rules.NET_WIFI and self._on_the_road(self._net.get("ssid"))   # HL-FEAT(archive-road)
-    if self._net["road"] and (self._cell_press_live() or self.mem.session_cell):
-      self._net["cell_ok"] = True
-
-  def _cell_press_live(self) -> bool:
-    return self._cell_until is not None and self.mono() < self._cell_until
 
   def _on_the_road(self, ssid: str | None) -> bool:
     """HL-FEAT(archive-road): on the car's router and not known to be at home. A look that fails counts as that"""
@@ -476,11 +453,6 @@ class LogArchiveDaemon:
     except Exception:
       self._log_limited("car router")
       return True
-
-  def _tunnel_up(self) -> bool:
-    """HL-FEAT(log-archive-cell): the home tunnel's own state says connected, and said so recently. Anything else, an unreadable
-    state included, is down."""
-    return self._tunnel_state() == tunnel_rules.CONNECTED
 
   def _tunnel_state(self) -> str | None:
     """what the home tunnel last said about itself; None when that is old, missing or unreadable"""
@@ -496,8 +468,8 @@ class LogArchiveDaemon:
       return None
 
   def _sendable(self) -> list[archiver.Batch]:
-    """what a session on this tick's network sends: everything, or on a cellular run or away from home everything but HD video"""
-    if self._net.get("cell_ok") or self.mem.session_cell or self._net.get("away") or self.mem.session_away or self._net.get("road"):
+    """what a session on this tick's network sends: everything, or away from home everything but HD video"""
+    if self._net.get("away") or self.mem.session_away or self._net.get("road"):
       return [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
     return list(self._pending)
 
@@ -542,7 +514,7 @@ class LogArchiveDaemon:
       device_fresh=car.get("device_fresh", False), started=car.get("started", False), ignition=car.get("ignition"),
       car_fresh=car.get("car_fresh", False), car_valid=car.get("car_valid", False), gear_park=car.get("gear_park", False),
       standstill=car.get("standstill", False), park_ticks=self.park_ticks,
-      network=net.get("network"), ssid=net.get("ssid"), cell_ok=bool(net.get("cell_ok", False)),
+      network=net.get("network"), ssid=net.get("ssid"),
       away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)), road=bool(net.get("road", False)),
       pending_segments=summary["segments"], pending_bytes=summary["bytes"],
       held_segments=waiting["segments"] - summary["segments"], held_bytes=waiting["bytes"] - summary["bytes"],
@@ -599,47 +571,17 @@ class LogArchiveDaemon:
     self._read_network(with_ssid=True)
     self._read_pending()
     inp = self._inputs()
-    if self._cell_until is not None and (rules.blocker(inp) is not None or not inp.cell_ok):
-      # HL-FEAT(log-archive-cell): a press is good only while everything a session needs keeps holding. The car left Park, the
-      # tunnel dropped, there is nothing left to send, Wi-Fi is back: the press is over, and a later moment needs a new one.
-      inp = self._end_press(rules.blocker(inp))
     d = rules.decide(inp, self.mem)
     self.mem = d.mem
     if d.probe:
       self._maybe_write_state(force=True)   # "checking the server"
       code, detail = self._probe(inp, test=False)
       self.mem = rules.on_probe(self.mem, code, self.mono(), detail)
-      if inp.cell_ok and code != Code.ABORTED:   # aborted = something else stopped holding: the next pass says what
-        self._cell_failed = None if code == Code.OK else status_text.cell_failed_text(code, detail)
-        self._answer_press(code == Code.OK, self._cell_failed or status_text.CELL_SENDING)
       if self.mem.armed:
         d = rules.decide(self._inputs(), self.mem)
         self.mem = d.mem
     if d.start:
       self._run_session()
-
-  def _answer_press(self, ok: bool, text: str) -> None:
-    """HL-FEAT(log-archive-cell): what became of the press the button already got an answer to: the same request (same seq) with
-    the new text, which the button keeps showing. A request made since then is never overwritten."""
-    req = self.request
-    if req is None or req.get("name") != rules.REQUEST_SYNC_CELL or (req.get("ok"), req.get("text")) == (ok, text):
-      return
-    self.request = {**req, "ok": ok, "text": text}
-    self._maybe_write_state(force=True)
-
-  def _end_press(self, blocked: tuple[str, str, str | None] | None) -> rules.Inputs:
-    """the press in force is over without a session: say why. Its time ran out: the last server check's answer; else the first
-    thing that no longer holds. -> the inputs without the press"""
-    lapsed = not self._cell_press_live()
-    failed, self._cell_failed = self._cell_failed, None
-    self._cell_until = None
-    self._net["cell_ok"] = False
-    inp = self._inputs()
-    if not (lapsed and failed):
-      why = rules.cell_request_blocker(inp, inp.tunnel_up or rules.is_cell(inp.network) and self._tunnel_up()) or (blocked[1:] if blocked else None)
-      failed = status_text.cell_failed_text(*why) if why else "not possible now"
-    self._answer_press(False, failed)
-    return inp
 
   # -- the stop check (while a child runs or between two batches) -------------------------------------------------------------------
 
@@ -683,10 +625,7 @@ class LogArchiveDaemon:
     return rules.network_blocker(inp) is not None   # a test runs with the switch off and in any gear: only rule C stops it
 
   def _rules_probe_stop(self, inp: rules.Inputs) -> bool:
-    # HL-FEAT(log-archive-cell): the probe before a cellular run is judged like that run (cellular + tunnel up, or it is aborted)
-    mem = dataclasses.replace(self.mem, session_cell=True) if rules.is_cell(inp.network) and inp.cell_ok else self.mem
-    if self._probe_road:   # HL-FEAT(archive-road): the same on the car's router, and one that began at home is over away from it
-      mem = dataclasses.replace(mem, session_cell=True, session_road=True)
+    mem = self.mem
     if self._probe_away:   # HL-FEAT(log-archive-away): the same for a probe that began through the tunnel on a Wi-Fi
       mem = dataclasses.replace(mem, session_away=True)
     return rules.stop_reason(inp, mem) is not None
@@ -708,7 +647,6 @@ class LogArchiveDaemon:
       return Code.UNREACHABLE, dest.host   # no wlan interface to bind to: never over LTE
     self._probe_stop = self._test_probe_stop if test else self._rules_probe_stop
     self._probe_away = inp.network == rules.NET_WIFI and inp.away
-    self._probe_road = inp.road
     try:
       cfg = self._transport_config(dest)
       src = self.env.iface_ipv4(self._iface)
@@ -768,11 +706,6 @@ class LogArchiveDaemon:
       elif name == rules.REQUEST_KEYGEN:
         self._keygen()
         self._set_request(name, True, "new device key: add it on the server")
-      elif name == rules.REQUEST_SYNC_CELL:
-        if in_session:
-          self._set_request(name, True, "archiving now")
-        else:
-          self._sync_cell(name)
     except Exception:
       self._log_limited(f"request {name}")
       self._set_request(name, False, "request failed")
@@ -783,9 +716,7 @@ class LogArchiveDaemon:
     TCP connect and a keyscan (no ssh that could only fail) and its key is published as pending_trust for the slide."""
     self._read_config()
     self._read_network(with_ssid=True)
-    # HL-FEAT(log-archive-cell): a "send over cellular" press is for one archive session, never for a test: on cellular the test
-    # is refused as it always was (keyscan and ssh only ever run on a chosen Wi-Fi)
-    inp = dataclasses.replace(self._inputs(), cell_ok=False)
+    inp = self._inputs()
     blocked = rules.request_blocker(inp)
     if blocked is not None:
       self._set_request(name, False, status_text.reason_text(*blocked))
@@ -802,28 +733,6 @@ class LogArchiveDaemon:
     elif self.mem.armed:
       self._rules_now = True                        # everything holds and the server answered: start at the next tick
     self._set_request(name, code == Code.OK, status_text.code_text(code, detail))
-
-  def _sync_cell(self, name: str) -> None:
-    """HL-FEAT(log-archive-cell): "send over cellular". One press = at most one session, and only if everything it needs holds
-    right now: set up, switched on, parked, not hot, on cellular, the home tunnel up, logs to send. The answer is why it will not
-    run, or that it starts (this tick's rules pass, right after, probes the server through the tunnel and begins)."""
-    self._cell_until = None                     # a new press never rides on an older one
-    self._cell_failed = None
-    self._read_config()
-    self._read_network(with_ssid=True)          # no press in force: cell_ok is False here, as cell_request_blocker wants
-    self._read_pending()
-    inp = self._inputs()
-    logs = [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
-    inp = dataclasses.replace(inp, pending_segments=archiver.summarize(logs, 0)["segments"])
-    blocked = rules.cell_request_blocker(inp, inp.tunnel_up or rules.is_cell(inp.network) and self._tunnel_up())
-    if blocked is not None:
-      only_video = blocked[0] == Reason.NOTHING_PENDING and bool(self._pending)
-      self._set_request(name, False, "HD video waits for Wi-Fi" if only_video else status_text.reason_text(*blocked))
-      return
-    self._cell_until = self.mono() + rules.CELL_GRANT_S
-    self._rules_now = True
-    self.log.event("log_archive_cell_press")
-    self._set_request(name, True, status_text.CELL_SENDING)
 
   def _first_contact(self, name: str, dest: rules.Destination) -> None:
     if self._iface is None:
@@ -863,12 +772,10 @@ class LogArchiveDaemon:
     child's wait and between chunks); exit 0 = per segment index line then marks, then stats; exit 24 = counted (the chunk's other
     segments are sent again at once); any other failure ends the session in error and marks nothing of that chunk. After the queue
     drained: one index-only push, then done."""
-    batches = self._sendable()   # HL-FEAT(log-archive-cell): a cellular run never takes HD video
+    batches = self._sendable()
     dest = rules.parse_destination(self.inp.destination)
     if dest is None or not batches or self.archiver is None or self._iface is None:   # no wlan iface = no BindInterface: never start
       self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
-      self._cell_until = None
-      self._net["cell_ok"] = False
       self._maybe_write_state(force=True)
       return
     cfg = self._transport_config(dest)
@@ -886,16 +793,10 @@ class LogArchiveDaemon:
       if self.mem.phase == Phase.TRANSFERRING:   # an exception escaped: never leave the phase stuck in transferring
         self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
       self.session = None
-      self._cell_until = None   # HL-FEAT(log-archive-cell): one press, one session, however it ended
-      self._net["cell_ok"] = False   # ... so what is counted as pending from here on is everything again, HD video included
       try:
         self._inputs()   # the pending count from the pruned queue: the done / stopped write must not show the pre-session count
       except Exception:
         self._log_limited("inputs")
-      if self.mem.ended_cell and self.mem.phase == Phase.DONE:   # HL-FEAT(log-archive-cell)
-        self._answer_press(True, status_text.CELL_SENT)
-      elif self.mem.ended_cell and self.mem.phase in (Phase.STOPPED, Phase.ERROR):
-        self._answer_press(False, status_text.cell_failed_text(self.mem.reason, self.mem.detail))
       self.log.event("log_archive_session_end", phase=self.mem.phase, reason=self.mem.reason, segments=s.done, bytes=s.done_bytes)
       self._maybe_write_state(force=True)
 
