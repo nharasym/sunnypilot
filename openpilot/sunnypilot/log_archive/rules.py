@@ -373,16 +373,19 @@ REQUEST_TEST = "test"
 REQUEST_TRUST = "trust"
 REQUEST_FORGET_HOST = "forget_host"
 REQUEST_KEYGEN = "keygen"
+REQUEST_FORCE = "force"          # HL-FEAT(force-upload): the logs and low-res video that wait, whatever the network; again: no more
+FORCE_FAILS = 10                 # so many transfers in a row that came to nothing, and it is over too
+FORCE_GIVE_UP_S = 600.0          # without a transfer for so long it is over: a press forgotten on the road must not use data hours later
 
 
 def parse_request(text) -> tuple[str, str | None] | None:
-  """"test" | "trust:<SHA256:...>" | "forget_host" | "keygen" -> (name, argument); None for anything else"""
+  """"test" | "trust:<SHA256:...>" | "forget_host" | "keygen" | "force" -> (name, argument); None for anything else"""
   if isinstance(text, bytes):
     text = text.decode("utf-8", errors="replace")
   if not isinstance(text, str):
     return None
   text = text.strip()
-  if text in (REQUEST_TEST, REQUEST_FORGET_HOST, REQUEST_KEYGEN):
+  if text in (REQUEST_TEST, REQUEST_FORGET_HOST, REQUEST_KEYGEN, REQUEST_FORCE):
     return text, None
   if text.startswith(REQUEST_TRUST + ":"):
     fp = text[len(REQUEST_TRUST) + 1:]
@@ -430,6 +433,7 @@ class Inputs:
   # HL-FEAT(archive-road): on the car's router and not known to be at home (car_router.on_the_road). Home answers there too, through the router's
   # own tunnel, but over its modem's mobile data: nothing is sent
   road: bool = False
+  force: bool = False                  # HL-FEAT(force-upload): a press is in force: any network that is up will do
   # rule E
   pending_segments: int = 0            # what a session on this network would send
   pending_bytes: int = 0
@@ -549,6 +553,8 @@ def network_blocker(inp: Inputs) -> str | None:
   """rule C: the waiting reason, None when the default route is Wi-Fi and the SSID is allowed. Never over mobile data: not the device's own, and
   not that of the car's router away from home. HL-FEAT(log-archive-away): a chosen Wi-Fi away from home also needs the home tunnel up."""
   net = inp.network
+  if inp.force:                      # HL-FEAT(force-upload)
+    return None if net and net != "none" else Reason.NOT_WIFI
   if net == NET_WIFI:
     if not ssid_allowed(inp):
       return Reason.WIFI_NOT_CHOSEN
@@ -580,6 +586,20 @@ def blocker(inp: Inputs) -> tuple[str, str, str | None] | None:
   return None
 
 
+def force_over(inp: Inputs) -> tuple[str, str | None] | None:
+  """HL-FEAT(force-upload): what ends a forced upload, or keeps a press from starting one: the archive's own setup and switch, not parked, a hot
+  device, nothing left to send. None = it goes on; the network and the server are waited for (FORCE_GIVE_UP_S)."""
+  a = config_blocker(inp)
+  if a is not None:
+    return a
+  if inp.device_fresh and inp.thermal != THERMAL_OK:
+    return Reason.DEVICE_HOT, None
+  b = park_blocker(inp)
+  if b is not None:
+    return b, None
+  return (Reason.NOTHING_PENDING, None) if inp.pending_segments <= 0 else None
+
+
 def request_blocker(inp: Inputs) -> tuple[str, str | None] | None:
   """what keeps a "test" request from probing: setup without the switch and without trust (first contact is how trust is
   made), plus rule C (keyscan and ssh only ever run on a chosen Wi-Fi). None = probe now."""
@@ -606,11 +626,14 @@ def stop_reason(inp: Inputs, mem: Memory) -> str | None:
       return Reason.CAR_MOVING
   elif inp.ignition is not False:
     return Reason.CAR_STARTED
-  if inp.network != NET_WIFI or not ssid_allowed(inp):
+  if inp.force:                      # HL-FEAT(force-upload): the network may even change; a broken connection is tried again
+    if network_blocker(inp) is not None:
+      return Reason.NETWORK_LOST
+  elif inp.network != NET_WIFI or not ssid_allowed(inp):
     return Reason.NETWORK_LOST
-  if inp.road:                       # HL-FEAT(archive-road): begun at home (HD video included) it never goes on over mobile data
+  elif inp.road:                       # HL-FEAT(archive-road): begun at home (HD video included) it never goes on over mobile data
     return Reason.ROAD
-  if mem.session_away and not (inp.away and inp.tunnel_up):
+  elif mem.session_away and not (inp.away and inp.tunnel_up):
     return Reason.TUNNEL_DOWN      # HL-FEAT(log-archive-away): its connection is tied to the tunnel
   elif inp.away and not mem.session_away:
     return Reason.NETWORK_LOST     # it began on a Wi-Fi at home (tied to the Wi-Fi, HD video included): never carried on away
@@ -754,4 +777,5 @@ def build_state(mem: Memory, inp: Inputs, *, ts: float, transfer: dict | None = 
     "networks": {"allowed": len(inp.allowed), "saved": max(0, int(saved_networks))},
     "binaries_ok": bool(inp.binaries_ok),
     "request": request,
+    "force": bool(inp.force),   # HL-FEAT(force-upload)
   }

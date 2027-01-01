@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 CONF_PATH = os.environ.get("CAR_ROUTER_CONF", "/data/car_router/car_router.conf")
 STATE_PATH = os.path.join("/tmp" if sys.platform == "darwin" else "/dev/shm", "car_router_state.json")
+FORCE_PATH = os.path.join("/tmp" if sys.platform == "darwin" else "/dev/shm", "log_archive_force")   # HL-FEAT(force-upload)
 WIFI_IFACE = "wlan0"
 MOBILE_METRIC = 1000          # what mobile data has on this device; Wi-Fi has 600 unless its entry says otherwise
 AWAY_METRIC = 1500
@@ -114,6 +115,28 @@ def home_names(state, now: float) -> frozenset[str]:
   if isinstance(t, bool) or not isinstance(t, (int, float)) or not -STATE_AHEAD_S <= now - t <= STATE_STALE_S or not isinstance(ssid, str) or not ssid:
     return frozenset()
   return frozenset((ssid,))
+
+
+def write_forced(now: float | None, path: str = FORCE_PATH) -> None:
+  """HL-FEAT(force-upload): the log archive says so again every second while a forced upload is on; None: it is over"""
+  try:
+    if now is None:
+      os.unlink(path)
+    else:
+      with open(path + ".tmp", "w") as f:
+        f.write(str(now))
+      os.replace(path + ".tmp", path)
+  except OSError:
+    pass
+
+
+def forced(now: float, path: str = FORCE_PATH) -> bool:
+  """an old word, or one that cannot be read, is none"""
+  try:
+    with open(path) as f:
+      return -STATE_AHEAD_S <= now - float(f.read(64)) <= STATE_STALE_S
+  except (OSError, ValueError):
+    return False
 
 
 def usable(path: str = CONF_PATH) -> Router | None:

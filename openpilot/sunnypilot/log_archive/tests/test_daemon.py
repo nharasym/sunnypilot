@@ -120,6 +120,7 @@ class FakeEnv:
     self.net = ("wifi", "wlan0")
     self.current = "home"
     self.car = (None, None)              # HL-FEAT(archive-road): the owner's file about the car's router, and what car_routerd last said
+    self.told: list[float | None] = []   # HL-FEAT(force-upload)
     self.keyscan_line = HOST_LINE
     self.tcp_ok = True
     self.keygens: list[tuple] = []
@@ -133,6 +134,9 @@ class FakeEnv:
 
   def car_router(self):
     return self.car
+
+  def tell_forced(self, now):
+    self.told.append(now)
 
   def iface_ipv4(self, iface):
     return "192.0.2.31"

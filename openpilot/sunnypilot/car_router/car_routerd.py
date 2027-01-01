@@ -24,7 +24,9 @@ Runner = Callable[[list[str]], tuple[int, str]]
 class CarRouterDaemon:
   def __init__(self, root: Runner = sudo_runner, plain: Runner = plain_runner, load: Callable[[], rules.Router | None] = rules.load,
                tell: Callable[[str | None, bool, float], None] = rules.write, clock: Callable[[], float] = time.monotonic,
-               log: Callable[[str], None] = lambda text: None):
+               log: Callable[[str], None] = lambda text: None,
+               forced: Callable[[float], bool] = rules.forced):
+    self.forced = forced       # HL-FEAT(force-upload)
     self.root, self.plain, self.load, self.tell, self.clock, self.log = root, plain, load, tell, clock, log
     self.home = False
     self._misses, self._blind, self._look_at, self._fix_at = 0, 0, 0.0, 0.0
@@ -47,7 +49,7 @@ class CarRouterDaemon:
       self._decide(now, router if on_it else None, ways or [])
     if router is not None or self.home:
       self.tell(router.ssid if router is not None and (on_it or self.home) else None, self.home, self.clock())
-    if self._release_at is not None and self.clock() >= self._release_at:
+    if self._release_at is not None and self.clock() >= self._release_at and not (on_it and self.forced(self.clock())):
       self._release()
 
   def _decide(self, now: float, router: rules.Router | None, ways: list[rules.WayOut]) -> None:
@@ -66,9 +68,10 @@ class CarRouterDaemon:
       elif now >= self._look_at:
         self._look(now, way.gateway)
       mine = rules.ours(ways)
-      if self.home and (mine is None or mine.gateway != way.gateway) and self.root(rules.prefer_command(way.gateway))[0] != 0:
+      # HL-FEAT(force-upload): only the router leads to the server at home; the device's own mobile data does not
+      if (self.home or self.forced(self.clock())) and (mine is None or mine.gateway != way.gateway) and self.root(rules.prefer_command(way.gateway))[0] != 0:
         self._gone("the way out could not be set")
-    if not self.home and self._release_at is None and rules.ours(ways) is not None:
+    if not self.home and self._release_at is None and rules.ours(ways) is not None and not (router is not None and self.forced(self.clock())):
       self._release_at = now                   # ours, and nobody wants it
 
   def _on(self, router: rules.Router) -> bool | None:

@@ -51,6 +51,11 @@ The car's Wi-Fi router away from home (HL-FEAT(archive-road), car_router.on_the_
     over the device's own mobile data either;
   - not known to be at home counts as away: no word from car_routerd, an old one, an unreadable one;
   - a session begun at home stops within a tick when the car is no longer there.
+Force upload (HL-FEAT(force-upload); the request "force" from the device page's button):
+  - the logs and the low-res video that wait go, never HD video (it waits for home and goes by itself there), over whatever network is up, the device's or the car router's mobile data included; the
+    connection is tied to nothing, and car_routerd makes the car's router the way out meanwhile (car_router.forced);
+  - parked, as always. It is over when nothing is left, when the car leaves Park, at a second press, or after rules.FORCE_GIVE_UP_S without a
+    transfer; a broken connection is tried again until then.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
@@ -134,6 +139,9 @@ class DeviceEnv:
   def car_router(self) -> tuple[car_router.Router | None, dict | None]:
     """HL-FEAT(archive-road): the owner's file about the car's Wi-Fi router, and what car_routerd last said"""
     return car_router.usable(), car_router.read()
+
+  def tell_forced(self, now: float | None) -> None:
+    car_router.write_forced(now)
 
   def iface_ipv4(self, iface: str) -> str | None:
     return transport.iface_ipv4(iface)
@@ -234,6 +242,10 @@ class LogArchiveDaemon:
     self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
     self._probe_away = False
+    self._force_moved: tuple[int, int] = (0, 0)
+    self._force_fails = 0        # transfers in a row that came to nothing
+    self._force_told = True      # one left behind by an earlier run is taken away at the first tick
+    self._force_until: float | None = None  # HL-FEAT(force-upload): in force until then (monotonic); every second of a transfer puts it off
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
 
   # -- small helpers ----------------------------------------------------------------------------------------------------------------
@@ -429,6 +441,10 @@ class LogArchiveDaemon:
       network, iface = None, None
       self._log_limited("network type")
     self._net["network"], self._iface = network, iface
+    if self._force_until is not None:          # HL-FEAT(force-upload): whatever network it is, and the system finds the way
+      self._iface = None
+      self._net.update(away=False, tunnel_up=False, road=False)
+      return
     # HL-FEAT(log-archive-away): on a Wi-Fi the home tunnel does not trust, the server is behind the tunnel
     tunnel = self._tunnel_state() if network == rules.NET_WIFI else None
     self._net["away"] = tunnel in TUNNEL_WANTED
@@ -468,8 +484,8 @@ class LogArchiveDaemon:
       return None
 
   def _sendable(self) -> list[archiver.Batch]:
-    """what a session on this tick's network sends: everything, or away from home everything but HD video"""
-    if self._net.get("away") or self.mem.session_away or self._net.get("road"):
+    """what a session on this tick's network sends: everything, or away from home and after a press of "force upload" everything but HD video"""
+    if self._net.get("away") or self.mem.session_away or self._net.get("road") or self._force_until is not None:
       return [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
     return list(self._pending)
 
@@ -505,7 +521,7 @@ class LogArchiveDaemon:
     c, car, net = self._cfg, self._car, self._net
     summary = archiver.summarize(self._sendable(), 0)
     # HL-FEAT(log-archive-away): what stays behind here is still pending, for the status
-    waiting = archiver.summarize(self._pending, 0) if net.get("away") or net.get("road") else summary
+    waiting = archiver.summarize(self._pending, 0) if net.get("away") or net.get("road") or self._force_until is not None else summary
     self.inp = rules.Inputs(
       now=self.mono(),
       enabled=c.get("enabled", False), destination=c.get("destination"), allowed=c.get("allowed", ()),
@@ -515,7 +531,7 @@ class LogArchiveDaemon:
       car_fresh=car.get("car_fresh", False), car_valid=car.get("car_valid", False), gear_park=car.get("gear_park", False),
       standstill=car.get("standstill", False), park_ticks=self.park_ticks,
       network=net.get("network"), ssid=net.get("ssid"),
-      away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)), road=bool(net.get("road", False)),
+      force=self._force_until is not None, away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)), road=bool(net.get("road", False)),
       pending_segments=summary["segments"], pending_bytes=summary["bytes"],
       held_segments=waiting["segments"] - summary["segments"], held_bytes=waiting["bytes"] - summary["bytes"],
       thermal=car.get("thermal"))
@@ -543,6 +559,7 @@ class LogArchiveDaemon:
 
   def tick(self) -> None:
     """One idle tick (no session running)."""
+    self._tell_force()
     self.tick_no += 1
     self._last_tick = self.mono()
     try:
@@ -570,7 +587,7 @@ class LogArchiveDaemon:
     self._read_config()
     self._read_network(with_ssid=True)
     self._read_pending()
-    inp = self._inputs()
+    inp = self._force_check(self._inputs())
     d = rules.decide(inp, self.mem)
     self.mem = d.mem
     if d.probe:
@@ -582,6 +599,69 @@ class LogArchiveDaemon:
         self.mem = d.mem
     if d.start:
       self._run_session()
+
+  # -- HL-FEAT(force-upload) ---------------------------------------------------------------------------------------------------------
+
+  def _force(self, name: str, in_session: bool) -> None:
+    if self._force_until is not None:
+      self._end_force("stopped")
+      return
+    if in_session:
+      self._set_request(name, True, "uploading already")
+      return
+    self._read_config()
+    self._read_pending()
+    self._force_until, self._force_moved, self._force_fails = self.mono() + rules.FORCE_GIVE_UP_S, (0, 0), 0
+    self._read_network(with_ssid=True)
+    inp = self._inputs()
+    over = rules.force_over(inp)
+    if over is not None:
+      self._end_force(self._force_end_text(over, inp, "nothing to upload", "HD waits for home"), ok=False)
+      return
+    self.mem = dataclasses.replace(self.mem, probe_code=None, probe_detail=None, probe_ts=None, armed=False, hold_until=0.0)   # now, not after a pause
+    self._rules_now = True
+    self._tell_force()
+    self.inp = inp
+    self._set_request(name, True, "trying")
+
+  def _force_check(self, inp: rules.Inputs) -> rules.Inputs:
+    """every rules pass: is it over?"""
+    if self._force_until is None:
+      return inp
+    over = rules.force_over(inp)
+    failing = self._force_fails >= rules.FORCE_FAILS
+    if over is None and self.mono() < self._force_until and not failing:
+      return inp
+    if over is None:
+      self._end_force("gave up: upload fails" if failing else "gave up: no server", ok=False)
+    else:
+      self._end_force(self._force_end_text(over, inp, "all sent", "sent, HD waits for home"), ok=over[0] == Reason.NOTHING_PENDING)
+    self._read_network(with_ssid=True)
+    return self._inputs()
+
+  @staticmethod
+  def _force_end_text(over: tuple[str, str | None], inp: rules.Inputs, nothing: str, only_hd: str) -> str:
+    if over[0] != Reason.NOTHING_PENDING:
+      return status_text.reason_text(*over)
+    return only_hd if inp.held_segments > 0 else nothing
+
+  def _end_force(self, text: str, ok: bool = True) -> None:
+    self._force_until = None
+    self.inp = dataclasses.replace(self.inp, force=False)      # the state written next says so already
+    self._tell_force()
+    self._set_request(rules.REQUEST_FORCE, ok, text)
+    self._rules_now = True
+
+  def _tell_force(self) -> None:
+    try:
+      if self._force_until is not None:
+        self.env.tell_forced(self.mono())
+        self._force_told = True
+      elif self._force_told:
+        self.env.tell_forced(None)
+        self._force_told = False
+    except Exception:
+      self._log_limited("force")
 
   # -- the stop check (while a child runs or between two batches) -------------------------------------------------------------------
 
@@ -595,6 +675,11 @@ class LogArchiveDaemon:
       self._read_car()
       self._read_enabled()
       self._cfg["allowed"] = tuple(self.allowed.get())   # one stat: un-checking this network on the page stops within 1 s
+      self._tell_force()
+      if self._force_until is not None and self.session is not None:
+        moved = (self.session.handled, self.session.done_bytes + self.session.shown_bytes)
+        if moved != self._force_moved:         # something got through
+          self._force_moved, self._force_until = moved, self.mono() + rules.FORCE_GIVE_UP_S
       self._read_network(with_ssid=self.tick_no % rules.RULES_EVERY_TICKS == 0)
       inp = self._inputs()
       if self.mem.phase == Phase.TRANSFERRING:
@@ -643,13 +728,13 @@ class LogArchiveDaemon:
     if dest is None:
       return Code.OTHER, None
     known = rules.host_known(inp.known_hosts, dest.host, dest.port)
-    if self._iface is None:
+    if self._iface is None and not inp.force:
       return Code.UNREACHABLE, dest.host   # no wlan interface to bind to: never over LTE
     self._probe_stop = self._test_probe_stop if test else self._rules_probe_stop
     self._probe_away = inp.network == rules.NET_WIFI and inp.away
     try:
       cfg = self._transport_config(dest)
-      src = self.env.iface_ipv4(self._iface)
+      src = self.env.iface_ipv4(self._iface) if self._iface is not None else "0.0.0.0"   # HL-FEAT(force-upload): from any address
       res = transport.probe(cfg, self.runner, src, should_stop=self._session_tick, connect=self.env.tcp_connect)
     except Exception:
       self._log_limited("probe")
@@ -703,6 +788,8 @@ class LogArchiveDaemon:
         self.pending_trust = None
         self.host_fp = None
         self._set_request(name, True, "server key forgotten")
+      elif name == rules.REQUEST_FORCE:
+        self._force(name, in_session)
       elif name == rules.REQUEST_KEYGEN:
         self._keygen()
         self._set_request(name, True, "new device key: add it on the server")
@@ -774,7 +861,7 @@ class LogArchiveDaemon:
     drained: one index-only push, then done."""
     batches = self._sendable()
     dest = rules.parse_destination(self.inp.destination)
-    if dest is None or not batches or self.archiver is None or self._iface is None:   # no wlan iface = no BindInterface: never start
+    if dest is None or not batches or self.archiver is None or (self._iface is None and not self.inp.force):   # no wlan iface = no BindInterface: never start
       self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
       self._maybe_write_state(force=True)
       return
@@ -792,6 +879,9 @@ class LogArchiveDaemon:
     finally:
       if self.mem.phase == Phase.TRANSFERRING:   # an exception escaped: never leave the phase stuck in transferring
         self.mem = rules.on_stopped(self.mem, Reason.CHECK_FAILED, self.mono())
+      if self._force_until is not None:          # HL-FEAT(force-upload)
+        self._force_moved = (0, 0)
+        self._force_fails = 0 if s.done > 0 else self._force_fails + 1
       self.session = None
       try:
         self._inputs()   # the pending count from the pruned queue: the done / stopped write must not show the pre-session count

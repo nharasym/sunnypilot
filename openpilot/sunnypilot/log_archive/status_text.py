@@ -169,6 +169,22 @@ def reason_text(reason, detail=None) -> str:
   return code_text(reason, detail)
 
 
+FORCE_IDLE = "any network"
+
+
+def force_text(state, now: float) -> str:
+  """HL-FEAT(force-upload): the line on its button"""
+  if is_stale(state, now):
+    return NOT_RUNNING
+  if state.get("force") is not True:
+    req = state.get("request")
+    return str(req.get("text")) if isinstance(req, dict) and req.get("name") == "force" and req.get("text") else FORCE_IDLE
+  transfer = state.get("transfer")
+  if state["phase"] == Phase.TRANSFERRING and _int(transfer, "total"):
+    return f"{min(max(1, _int(transfer, 'n')), _int(transfer, 'total'))} of {_int(transfer, 'total')}, press to stop"
+  return "trying, press to stop"
+
+
 def code_text(code, detail=None) -> str:
   """a probe result as the test button shows it (2.4.8 'Status text' column)"""
   if code == Code.OK:

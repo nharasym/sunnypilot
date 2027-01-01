@@ -73,8 +73,8 @@ class Net:
     return sum(word in c for c in self.calls)
 
 
-def make(net, router=ROUTER):
-  return D.CarRouterDaemon(net, net, lambda: router, lambda *a: net.told.append(a), lambda: net.t)
+def make(net, router=ROUTER, forced=lambda now: False):
+  return D.CarRouterDaemon(net, net, lambda: router, lambda *a: net.told.append(a), lambda: net.t, forced=forced)
 
 
 def run(net, daemon, seconds):
@@ -158,6 +158,58 @@ def test_a_folder_without_a_usable_file_is_an_error_not_no_router():
       f.write(CONF)
     assert rules.usable(path) == ROUTER
   assert rules.usable("/nonexistent/car_router.conf") is None      # nobody has such a router here
+
+
+def test_while_an_upload_is_forced_the_router_is_the_way_out_and_it_is_still_not_home():
+  """HL-FEAT(force-upload)"""
+  net, on = Net(), [False]
+  d = make(net, forced=lambda now: on[0])
+  run(net, d, 60)
+  assert net.first() == "ppp0"
+  on[0] = True
+  run(net, d, 5)
+  assert net.first() == "wlan0" and not net.told[-1][1]
+  run(net, d, 300)
+  assert net.first() == "wlan0" and not any(h for _, h, _ in net.told)
+  on[0] = False
+  run(net, d, 15)
+  assert net.first() == "ppp0" and net.own is None
+  on[0] = True                                             # forced while leaving home: no moment on the other way
+  net.home = True
+  run(net, d, 40)
+  net.home = False
+  for _ in range(12):
+    run(net, d, 5)
+    assert net.first() == "wlan0"
+  net.join("Other")                                        # on another Wi-Fi it is none of its business
+  run(net, d, 30)
+  assert net.own is None
+
+
+def test_a_slow_look_does_not_drop_a_forced_way_out():
+  """the archive writes its word every second; after a look of some seconds it is newer than the start of the tick"""
+  net = Net()
+  with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "f")
+
+    def slow(argv):
+      if "-c" in argv:
+        net.t += 3.5
+        rules.write_forced(net.t, path)
+      return net(argv)
+
+    d = D.CarRouterDaemon(slow, slow, lambda: ROUTER, lambda *a: net.told.append(a), lambda: net.t, forced=lambda now: rules.forced(now, path))
+    for _ in range(60):
+      rules.write_forced(net.t, path)
+      d.tick()
+      assert net.first() == "wlan0"
+      net.t += rules.TICK_S
+
+
+def test_forced_without_such_a_router_touches_nothing():
+  net = Net()
+  run(net, make(net, None, forced=lambda now: True), 60)
+  assert net.did("replace") == net.did("modify") == 0
 
 
 def test_one_missed_look_is_nothing():

@@ -177,6 +177,41 @@ class _TestButton(BigButton):
       self._finish(status_text.NOT_RUNNING if status_text.is_stale(state, _wall()) else "no answer, try again")
 
 
+class _ForceButton(BigButton):
+  """HL-FEAT(force-upload): writes the request; what became of it is the watcher's state, which it shows"""
+
+  def __init__(self):
+    super().__init__("force upload", status_text.FORCE_IDLE, _texture("icons_mici/settings/device/update.png", 64, 75),
+                     description="Sends logs and low-res video now, over any network, mobile data too. HD video waits for home. Parked only. Press again to stop.")
+    self._shown = False
+    self._asked_at: float | None = None
+    self._asked_seq = None
+    self.set_click_callback(self._on_press)
+
+  def _on_press(self):
+    self._shown, self._asked_at, self._asked_seq = True, time.monotonic(), _request_seq(_state())
+    ui_state.params.put(REQUEST_PARAM, rules.REQUEST_FORCE)
+    self.set_value("asking...")
+    self.set_enabled(False)      # a second tap would stop it again
+
+  def poll(self):
+    state, now = _state(), _wall()
+    if self._asked_at is not None:
+      if _request_seq(state) == self._asked_seq and time.monotonic() - self._asked_at < TEST_TIMEOUT_S:
+        return
+      self._asked_at = None
+      self.set_enabled(True)
+    live = isinstance(state, dict) and state.get("force") is True
+    text = status_text.force_text(state, now) if live or self._shown else status_text.FORCE_IDLE
+    if text != self.value:
+      self.set_value(text)
+    self.set_rotate_icon(live and not status_text.is_stale(state, now))
+
+  def forget(self):
+    """the page was opened anew: an old answer is no news"""
+    self._shown = False
+
+
 class LogArchivePage(NavScroller):
   def __init__(self):
     super().__init__()
@@ -197,6 +232,7 @@ class LogArchivePage(NavScroller):
     self._key_btn.set_click_callback(self._on_key)
 
     self._test_btn = _TestButton(self)
+    self._force_btn = _ForceButton()
 
     # shown only while the daemon has a server key waiting to be compared (first contact)
     self._trust_btn = BigButton("trust server", "compare the key", _texture("icons_mici/setup/green_info.png", 64, 64))
@@ -211,6 +247,7 @@ class LogArchivePage(NavScroller):
 
     self._scroller.add_widgets([
       self._status,
+      self._force_btn,
       self._enabled_toggle,
       self._qcamera_toggle,
       self._video_toggle,
@@ -225,6 +262,7 @@ class LogArchivePage(NavScroller):
 
   def show_event(self):
     super().show_event()
+    self._force_btn.forget()
     self._enabled_toggle.refresh()
     self._qcamera_toggle.refresh()
     self._video_toggle.refresh()
@@ -239,6 +277,7 @@ class LogArchivePage(NavScroller):
   def _update_state(self):
     super()._update_state()
     self._test_btn.poll()
+    self._force_btn.poll()
     now = _wall()
     state = _state()
     line1, line2 = status_text.page_lines(state, now)
