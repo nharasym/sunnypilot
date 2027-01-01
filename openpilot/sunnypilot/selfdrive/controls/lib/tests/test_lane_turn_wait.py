@@ -41,8 +41,10 @@ def step(dh, v, plan, left=True, right=False, blind=False):
 
 class TestPlanStops(unittest.TestCase):
   def test_plans(self):
-    for plan, v, stops in ((STOP, 8.0, True), (SIGN, 8.0, True), (TURN, 8.0, False), (GO, 0.0, False), ([1.2, 2.0, 5.0], 1.2, False),
-                           ([0.0, 0.0, 0.0], 0.0, True), ([1.5, 1.0, 0.0], 1.5, True), ([1.2, 1.0, 5.0], 1.2, False), ([5.1 * MPH] * 3, 8.0, False), ([4.9 * MPH] * 3, 8.0, True)):
+    for plan, v, stops in (
+      (STOP, 8.0, True), (SIGN, 8.0, True), (TURN, 8.0, False), (GO, 0.0, False), ([1.2, 2.0, 5.0], 1.2, False), ([0.0, 0.0, 0.0], 0.0, True),
+      ([1.5, 1.0, 0.0], 1.5, True), ([1.2, 1.0, 5.0], 1.2, False), ([5.1 * MPH] * 3, 8.0, False), ([4.9 * MPH] * 3, 8.0, True),
+    ):
       self.assertIs(stops, plan_stops(plan, v), (plan, v))
 
   def test_no_plan_to_judge_by(self):
@@ -137,6 +139,37 @@ class TestWait(unittest.TestCase):
     for v in (TOO_FAST, FAST):
       step(dh, v, STOP)
       self.assertEqual(NONE, step(dh, v, TURN))
+
+  def test_car_beside_us_on_the_way_to_a_red_light(self):
+    # the hint hidden from the start, or shown and then hidden: the plan has been free of it and shows the stop
+    for shown in (0, 1):
+      dh, _ = build()
+      for _ in range(shown):
+        self.assertEqual(LEFT, step(dh, 8.0, TURN))
+      for _ in range(20):
+        self.assertEqual(NONE, step(dh, 8.0, TURN, blind=True))
+      for _ in range(60):
+        self.assertEqual(NONE, step(dh, 7.0, STOP, blind=True))
+      self.assertEqual({NONE}, {step(dh, 5.0, [5.0, 2.0, 0.0]) for _ in range(60)})
+
+  def test_a_hint_the_model_never_got_does_not_count_as_given(self):
+    dh, _ = build()
+    self.assertEqual(NONE, step(dh, 8.0, TURN, blind=True))
+    self.assertEqual(NONE, step(dh, 8.0, STOP, blind=True))
+    self.assertEqual(NONE, step(dh, 8.0, STOP))
+
+  def test_car_beside_us_on_a_turn_on_green(self):
+    dh, _ = build()
+    for _ in range(40):
+      self.assertEqual(NONE, step(dh, 8.0, TURN, blind=True))
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))  # the moment it is gone, as before
+
+  def test_plans_made_under_a_hint_do_not_count(self):
+    dh, _ = build()
+    for _ in range(40):
+      self.assertEqual(LEFT, step(dh, 8.0, TURN))
+    got = [step(dh, 8.0, TURN, left=False, right=True) for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES + 1)]
+    self.assertEqual([NONE] * LANE_TURN_WAIT_CLEAR_FRAMES + [RIGHT], got)
 
   def test_signal_goes_from_left_to_right(self):
     dh, _ = build()

@@ -56,6 +56,7 @@ class LaneTurnController:
     self.hint_given = TurnDirection.none
     self.waiting = False
     self.wait_clear_frames = 0
+    self.wait_hidden_frames = 0
 
   def read_params(self):
     self.enabled = self.params.get_bool("LaneTurnDesire")
@@ -92,20 +93,25 @@ class LaneTurnController:
 
   def _update_wait(self, left_blinker: bool, right_blinker: bool, v_ego: float, plan_v) -> None:
     """HL-FEAT(lane-turn-wait): is the hint for this signal given (self.hint_given) or held back (self.waiting)?"""
-    # counted in every frame, signal or not: a turn on green then gets its hint at once, and one odd frame never starts one
-    self.wait_clear_frames = 0 if plan_stops(plan_v, v_ego) else min(self.wait_clear_frames + 1, LANE_TURN_WAIT_CLEAR_FRAMES)
+    # counted in every frame without a hint, signal or not: a turn on green then gets its hint at once, one odd frame never starts
+    # one, and a plan that is still the last turn's does not count
+    clear = self.hint_given == TurnDirection.none and not plan_stops(plan_v, v_ego)
+    self.wait_clear_frames = min(self.wait_clear_frames + 1, LANE_TURN_WAIT_CLEAR_FRAMES) if clear else 0
     side = TurnDirection.none
     if self.enabled and left_blinker != right_blinker and v_ego < self.lane_turn_value:
       side = TurnDirection.turnLeft if left_blinker else TurnDirection.turnRight
+    hidden = self.turn_direction != side  # by a car in the blind spot
+    self.wait_hidden_frames = self.wait_hidden_frames + 1 if hidden else 0
     if side == TurnDirection.none or not self.wait_for_stops:
       self.hint_given = side  # switched on in mid-turn: the hint stays
       self.waiting = False
       return
-    if v_ego < LANE_TURN_PAUSE_STOPPED_SPEED:  # standing: judged afresh when the car rolls on (a queue before a red light)
+    # standing, or hidden for half a second: judged afresh (a queue before a red light, a car beside us on the way to it)
+    if v_ego < LANE_TURN_PAUSE_STOPPED_SPEED or self.wait_hidden_frames >= LANE_TURN_WAIT_CLEAR_FRAMES:
       self.hint_given = TurnDirection.none
     if self.hint_given != side:
       # never while standing or creeping: a hint at standstill made the car creep at a red light (route 000001a9)
-      starts = self.wait_clear_frames >= LANE_TURN_WAIT_CLEAR_FRAMES and v_ego > LANE_TURN_PAUSE_RESUME_SPEED
+      starts = self.wait_clear_frames >= LANE_TURN_WAIT_CLEAR_FRAMES and v_ego > LANE_TURN_PAUSE_RESUME_SPEED and not hidden
       self.hint_given = side if starts else TurnDirection.none
     self.waiting = self.hint_given == TurnDirection.none
 
