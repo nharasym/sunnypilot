@@ -5,12 +5,14 @@ already given is never taken back. Off (or unset) is today's behaviour exactly.
 
 Plain unittest, FakeParams only (see test_lane_turn_pause.py).
 """
+import json
 import os
 import unittest
 
 from openpilot.cereal import custom, log
+from openpilot.sunnypilot.selfdrive.controls.lib import lane_turn_desire
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LANE_TURN_WAIT_CLEAR_FRAMES, LANE_TURN_WAIT_PARAM, plan_stops
-from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_lane_turn_pause import build as build_pause, carstate, read, OP, PARAMS_KEYS
+from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_lane_turn_pause import build as build_pause, carstate, read, OP, PARAMS_KEYS, SETTINGS_JSON
 
 NONE, LEFT, RIGHT = (getattr(custom.ModelDataV2SP.TurnDirection, n) for n in ("none", "turnLeft", "turnRight"))
 MPH = 0.44704
@@ -153,6 +155,24 @@ class TestWiring(unittest.TestCase):
       src = read(os.path.join(OP, *f))
       self.assertRegex(src, r"DH\.update\([^#]*plan_v=modelv2_send\.modelV2\.velocity\.x\)")
       self.assertLess(src.index("fill_model_msg(", src.index("if model_output is not None:")), src.index("DH.update("))
+
+  def test_both_runners_log_the_wait(self):
+    self.assertIn("laneTurnWaiting", custom.ModelDataV2SP.schema.fields)
+    for f in (("sunnypilot", "modeld_v2", "modeld.py"), ("selfdrive", "modeld", "modeld.py")):
+      self.assertIn("mdv2sp_send.modelDataV2SP.laneTurnWaiting = DH.lane_turn_controller.waiting", read(os.path.join(OP, *f)))
+
+  def test_sunnylink_row(self):
+    panels = json.loads(read(SETTINGS_JSON))["panels"]
+    rows = [(p["id"], s["id"], i) for p in panels for s in p.get("sections", []) for i in s.get("items", []) if i.get("key") == LANE_TURN_WAIT_PARAM]
+    self.assertEqual(1, len(rows))
+    panel, section, item = rows[0]
+    self.assertEqual(("steering", "lane_turn_pause", "toggle"), (panel, section, item["widget"]))
+    self.assertEqual([{"type": "param", "key": "LaneTurnDesire", "equals": True}], item["visibility"])
+    for text in ("Below 20 mph", "half a second", "about 2 mph", "tap the gas to go", "keep your foot ready"):
+      self.assertIn(text, item["description"])
+    self.assertEqual(2, round(lane_turn_desire.LANE_TURN_PAUSE_RESUME_SPEED / MPH))
+    self.assertEqual(5, round(lane_turn_desire.LANE_TURN_WAIT_SPEED / MPH))
+    self.assertTrue(item["description"].endswith("Default off."))
 
 
 if __name__ == "__main__":

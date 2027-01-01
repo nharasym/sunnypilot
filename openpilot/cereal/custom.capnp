@@ -819,6 +819,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLaneWidth @9 :Float32;
   truckRoom @10 :TruckRoom;  # HL-FEAT(truck-room)
   truckRoomLog @11 :TruckRoom;  # HL-FEAT(rear-truck): what Truck Room would do with both cameras, with the TruckRoomLog switch on. Moves nothing
+  laneTurnWaiting @12 :Bool;  # HL-FEAT(lane-turn-wait): the turn hint is held back because the plan slows to a stop
 
   enum TurnDirection {
     none @0;

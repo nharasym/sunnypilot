@@ -375,3 +375,16 @@ sections:
     - type: param
       key: LaneTurnDesire
       equals: true
+  # HL-FEAT(lane-turn-wait)
+  - key: LaneTurnWaitForStops
+    widget: toggle
+    title: 'Lane Turn Desire: Wait For Stops'
+    description: 'Below 20 mph with the turn signal on, openpilot plans the turn and can forget a stop it was about to make. With this
+      on the turn hint waits while openpilot is planning a stop, so it should keep braking for the red light or the stop sign. The hint
+      comes once the plan has shown no stop for half a second and the car rolls faster than about 2 mph. A right turn on red then stops
+      and stays: tap the gas to go. It does not help when openpilot sees the stop only after the hint has started, for example a light
+      that changes late, so keep your foot ready. Takes effect within a few seconds, even while driving. Default off.'
+    visibility:
+    - type: param
+      key: LaneTurnDesire
+      equals: true
