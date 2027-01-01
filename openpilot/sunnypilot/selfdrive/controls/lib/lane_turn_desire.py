@@ -24,8 +24,8 @@ LANE_TURN_PAUSE_STOPPED_SPEED = 0.3
 LANE_TURN_PAUSE_RESUME_SPEED = 1.0
 # HL-FEAT(lane-turn-wait): LaneTurnWaitForStops (default off). The turn hint replaces the model's plan with the turn's: in 17 h of drives a
 # planned stop was gone one second after the hint started in 28 of 73 cases, against 5 of 422 without a hint (red light, left signal, route
-# 00000232). With the switch on a hint that is about to start waits while the plan, made without it, slows to a stop. A hint already given
-# is never taken back.
+# 00000232). With the switch on the hint starts only once the plan, made without it, has shown no stop for half a second and the car rolls.
+# A hint given stays until the signal ends, the car is too fast for it, or it stands: then it is judged afresh.
 LANE_TURN_WAIT_PARAM = "LaneTurnWaitForStops"
 LANE_TURN_WAIT_SPEED = 5.0 * CV.MPH_TO_MS  # a plan that slows below this is a stop: stop signs show 3 to 4 mph, turns on green about 10
 LANE_TURN_WAIT_DIP = 0.5  # m/s, slower than the car is now: a car pulling away is under 5 mph too, but its plan does not slow down
@@ -53,7 +53,7 @@ class LaneTurnController:
     self.pause_while_stopped = self.params.get_bool(LANE_TURN_PAUSE_PARAM)  # HL-FEAT(lane-turn-pause)
     self.stopped_pause = False
     self.wait_for_stops = self.params.get_bool(LANE_TURN_WAIT_PARAM)  # HL-FEAT(lane-turn-wait)
-    self.hint_given = False
+    self.hint_given = TurnDirection.none
     self.waiting = False
     self.wait_clear_frames = 0
 
@@ -78,7 +78,7 @@ class LaneTurnController:
     else:
       self.turn_direction = TurnDirection.none
 
-    self._update_wait(v_ego, plan_v)  # HL-FEAT(lane-turn-wait)
+    self._update_wait(left_blinker, right_blinker, v_ego, plan_v)  # HL-FEAT(lane-turn-wait)
     if self.waiting:
       self.turn_direction = TurnDirection.none
 
@@ -90,24 +90,24 @@ class LaneTurnController:
     if self.stopped_pause:
       self.turn_direction = TurnDirection.none
 
-  def _update_wait(self, v_ego: float, plan_v) -> None:
-    """HL-FEAT(lane-turn-wait): hold back a hint that is about to start while the plan slows to a stop"""
-    if not self.wait_for_stops or self.turn_direction == TurnDirection.none:  # switch off, no signal, too fast, a car beside us
-      self.hint_given = self.turn_direction != TurnDirection.none
+  def _update_wait(self, left_blinker: bool, right_blinker: bool, v_ego: float, plan_v) -> None:
+    """HL-FEAT(lane-turn-wait): is the hint for this signal given (self.hint_given) or held back (self.waiting)?"""
+    # counted in every frame, signal or not: a turn on green then gets its hint at once, and one odd frame never starts one
+    self.wait_clear_frames = 0 if plan_stops(plan_v, v_ego) else min(self.wait_clear_frames + 1, LANE_TURN_WAIT_CLEAR_FRAMES)
+    side = TurnDirection.none
+    if self.enabled and left_blinker != right_blinker and v_ego < self.lane_turn_value:
+      side = TurnDirection.turnLeft if left_blinker else TurnDirection.turnRight
+    if side == TurnDirection.none or not self.wait_for_stops:
+      self.hint_given = side  # switched on in mid-turn: the hint stays
       self.waiting = False
-      self.wait_clear_frames = 0
       return
-    if self.hint_given:
-      return
-    stops = plan_stops(plan_v, v_ego)
-    if not self.waiting:
-      self.waiting = bool(stops)
-      self.wait_clear_frames = 0
-    if self.waiting:
-      self.wait_clear_frames = 0 if stops else self.wait_clear_frames + 1
+    if v_ego < LANE_TURN_PAUSE_STOPPED_SPEED:  # standing: judged afresh when the car rolls on (a queue before a red light)
+      self.hint_given = TurnDirection.none
+    if self.hint_given != side:
       # never while standing or creeping: a hint at standstill made the car creep at a red light (route 000001a9)
-      self.waiting = self.wait_clear_frames < LANE_TURN_WAIT_CLEAR_FRAMES or v_ego <= LANE_TURN_PAUSE_RESUME_SPEED
-    self.hint_given = not self.waiting
+      starts = self.wait_clear_frames >= LANE_TURN_WAIT_CLEAR_FRAMES and v_ego > LANE_TURN_PAUSE_RESUME_SPEED
+      self.hint_given = side if starts else TurnDirection.none
+    self.waiting = self.hint_given == TurnDirection.none
 
   def get_turn_direction(self):
     if not self.enabled:

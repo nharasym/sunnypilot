@@ -1,7 +1,7 @@
 """
-HL-FEAT(lane-turn-wait): LaneTurnWaitForStops (default off). A turn hint that is about to start waits while the model's plan, made
-without the hint, slows to a stop; it starts once the plan has shown no stop for half a second and the car rolls past 1 m/s. A hint
-already given is never taken back. Off (or unset) is today's behaviour exactly.
+HL-FEAT(lane-turn-wait): LaneTurnWaitForStops (default off). The turn hint starts only once the model's plan, made without it, has shown
+no stop for half a second and the car rolls past 1 m/s. A hint given stays until the signal ends, the car is too fast for it, or it
+stands: then it is judged afresh. Off (or unset) is today's behaviour exactly.
 
 Plain unittest, FakeParams only (see test_lane_turn_pause.py).
 """
@@ -26,6 +26,9 @@ TOO_FAST, FAST = 8.6, 8.4          # m/s, either side of the 19 mph these fake p
 def build(on=True):
   dh, fake = build_pause()
   fake.values[LANE_TURN_WAIT_PARAM] = on
+  for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES):  # driving along, nothing planned
+    step(dh, TOO_FAST, [TOO_FAST] * 4, left=False)
+  dh.lane_turn_controller.param_read_counter = 0
   return dh, fake
 
 
@@ -39,7 +42,7 @@ def step(dh, v, plan, left=True, right=False, blind=False):
 class TestPlanStops(unittest.TestCase):
   def test_plans(self):
     for plan, v, stops in ((STOP, 8.0, True), (SIGN, 8.0, True), (TURN, 8.0, False), (GO, 0.0, False), ([1.2, 2.0, 5.0], 1.2, False),
-                           ([0.0, 0.0, 0.0], 0.0, True), ([1.5, 1.0, 0.0], 1.5, True), ([5.1 * MPH] * 3, 8.0, False), ([4.9 * MPH] * 3, 8.0, True)):
+                           ([0.0, 0.0, 0.0], 0.0, True), ([1.5, 1.0, 0.0], 1.5, True), ([1.2, 1.0, 5.0], 1.2, False), ([5.1 * MPH] * 3, 8.0, False), ([4.9 * MPH] * 3, 8.0, True)):
       self.assertIs(stops, plan_stops(plan, v), (plan, v))
 
   def test_no_plan_to_judge_by(self):
@@ -106,12 +109,57 @@ class TestWait(unittest.TestCase):
       step(dh, 0.0, [0.0] * 4, left=False)
     for _ in range(60):
       self.assertEqual(NONE, step(dh, 0.0, [0.0] * 4))
+    for _ in range(60):  # a plan that wants to go does not start it either, standing or creeping
+      self.assertEqual(NONE, step(dh, 0.0, GO))
+    self.assertEqual(NONE, step(dh, 2.0, [2.0, 3.0, 0.0]))
 
-  def test_a_hint_given_is_not_taken_back(self):
+  def test_a_hint_given_stays_while_rolling(self):
     dh, _ = build()
     self.assertEqual(LEFT, step(dh, 8.0, TURN))
-    for v in (6.0, 2.0, 0.0):
+    for v in (6.0, 2.0, 0.31):
       self.assertEqual(LEFT, step(dh, v, STOP))
+
+  def test_queue_before_a_red_light(self):
+    # hint given far back, stand in the queue, roll up to the line: judged afresh, with and without the older pause switch
+    for pause in (False, True):
+      dh, fake = build()
+      fake.values[lane_turn_desire.LANE_TURN_PAUSE_PARAM] = pause
+      self.assertEqual(LEFT, step(dh, 8.0, TURN))
+      for _ in range(40):
+        self.assertEqual(NONE, step(dh, 0.0, [0.0] * 4), pause)
+      for _ in range(40):
+        self.assertEqual(NONE, step(dh, 2.0, [2.0, 3.0, 0.0]), pause)
+      got = [step(dh, 2.0, [2.0, 3.0, 6.0]) for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES)]
+      self.assertEqual([NONE] * (LANE_TURN_WAIT_CLEAR_FRAMES - 1) + [LEFT], got, pause)
+
+  def test_one_clear_frame_never_starts_it(self):
+    dh, _ = build()
+    for v in (TOO_FAST, FAST):
+      step(dh, v, STOP)
+      self.assertEqual(NONE, step(dh, v, TURN))
+
+  def test_signal_goes_from_left_to_right(self):
+    dh, _ = build()
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))
+    self.assertEqual(NONE, step(dh, 8.0, STOP, left=False, right=True))
+
+  def test_faster_than_the_limit_ends_it(self):
+    dh, _ = build()
+    self.assertEqual(LEFT, step(dh, FAST, TURN))
+    step(dh, TOO_FAST, STOP)
+    self.assertFalse(dh.lane_turn_controller.waiting)  # no hint due, so none is held back
+    self.assertEqual(NONE, step(dh, FAST, STOP))
+    self.assertTrue(dh.lane_turn_controller.waiting)
+
+  def test_lane_turn_desire_off_neither_waits_nor_counts_as_given(self):
+    dh, fake = build()
+    fake.values["LaneTurnDesire"] = False
+    for plan in (TURN, STOP):
+      self.assertEqual(NONE, step(dh, 8.0, plan))
+      self.assertFalse(dh.lane_turn_controller.waiting)
+    fake.values["LaneTurnDesire"] = True
+    self.assertEqual({NONE}, {step(dh, 8.0, STOP) for _ in range(60)})
+    self.assertTrue(dh.lane_turn_controller.waiting)
 
   def test_signal_off_and_on_judges_afresh(self):
     dh, _ = build()
@@ -119,12 +167,16 @@ class TestWait(unittest.TestCase):
     self.assertEqual(NONE, step(dh, 8.0, STOP, left=False))
     self.assertEqual(NONE, step(dh, 8.0, STOP))
     self.assertEqual(NONE, step(dh, 8.0, TURN, left=False))
-    self.assertEqual(LEFT, step(dh, 8.0, TURN))  # no half second left over from the wait before
+    self.assertEqual(LEFT, [step(dh, 8.0, TURN) for _ in range(LANE_TURN_WAIT_CLEAR_FRAMES)][-1])
 
   def test_car_beside_us_then_gone(self):
     dh, _ = build()
-    self.assertEqual(NONE, step(dh, 8.0, TURN, blind=True))
+    self.assertEqual(NONE, step(dh, 8.0, STOP, blind=True))
     self.assertEqual(NONE, step(dh, 8.0, STOP))
+    dh, _ = build()
+    self.assertEqual(LEFT, step(dh, 8.0, TURN))
+    self.assertEqual(NONE, step(dh, 8.0, STOP, blind=True))
+    self.assertEqual(LEFT, step(dh, 8.0, STOP))  # a hint given comes back after the blind spot, as before
 
   def test_no_plan_is_as_before(self):
     for plan in (None, [], [float("nan")] * 3):
@@ -168,7 +220,7 @@ class TestWiring(unittest.TestCase):
     panel, section, item = rows[0]
     self.assertEqual(("steering", "lane_turn_pause", "toggle"), (panel, section, item["widget"]))
     self.assertEqual([{"type": "param", "key": "LaneTurnDesire", "equals": True}], item["visibility"])
-    for text in ("Below 20 mph", "half a second", "about 2 mph", "tap the gas to go", "keep your foot ready"):
+    for text in ("Below 20 mph", "half a second", "about 2 mph", "tap the gas to go", "after every stand", "notice is hidden", "keep your foot ready"):
       self.assertIn(text, item["description"])
     self.assertEqual(2, round(lane_turn_desire.LANE_TURN_PAUSE_RESUME_SPEED / MPH))
     self.assertEqual(5, round(lane_turn_desire.LANE_TURN_WAIT_SPEED / MPH))
