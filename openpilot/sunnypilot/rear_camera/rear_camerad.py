@@ -139,7 +139,7 @@ class RearCamera:
                turn: Callable[[], str | None] = turn_to_rear, hand_on: Callable[[bytes, float], None] = lambda picture, arrived: None,
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
                car_on: Callable[[], bool] = lambda: False):
-    self._car_on = car_on
+    self._car_on, self._drove = car_on, False
     self._driving, self._link, self._report, self._make_view, self._setting = driving, link, report, make_view, setting
     self._clock, self._sleep, self._show, self._turn, self._turns = clock, sleep, show, turn, 0
     self._segment = lambda: newest_segment(root, route())
@@ -161,8 +161,17 @@ class RearCamera:
     """out of Park always; in Park only by way of the car's router, where nothing has to be joined or left for it"""
     return self._driving() or (self._link.stays and self._car_on())
 
+  def _shifted(self) -> None:
+    """into Park or out of it: what went wrong before is no fault in Park, and no wait from before holds up the other"""
+    drove, self._drove = self._drove, self._driving()
+    if self._drove != drove:
+      self._next, self._fails, self._turns = 0.0, 0, 0
+      if drove:
+        self._say(PARKED)
+
   def step(self) -> None:
     """one look at things; while the live view runs it stays in here"""
+    self._shifted()
     if not self._driving() and not (self._car_on() and self._link.up_in_park(self._clock())):
       self._link.down(self._clock())
       self._next, self._fails, self._turns = 0.0, 0, 0
@@ -192,8 +201,9 @@ class RearCamera:
     self._turns += 1
 
   def _failed(self, why: str) -> None:
-    if not self._driving():             # in Park: no fault, and no other Wi-Fi is tried. The next step() says "parked" and looks again later
+    if not self._driving():             # in Park: no fault, and no other Wi-Fi is tried. up_in_park() looks again later
       self._report("rear_camera_park", why=why)
+      self._say(PARKED)
       self._link.down(self._clock())
       return
     self._say(NO_ANSWER, why=why)
@@ -220,7 +230,7 @@ class RearCamera:
           recorder.drop()
         if now - last > UNSAVED_S:
           saving = None
-          self._say(NOT_SAVING)
+          self._say(NOT_SAVING if vouched or self._driving() else self.state)     # in Park a dash cam gone silent is no fault
         else:
           self._say(self.state)
         if now - told >= REPORT_S:
@@ -266,6 +276,7 @@ class RearCamera:
     recorder.drop()
     self._report("rear_camera_end", why=why, seconds=round(self._clock() - start, 1), pictures=recorder.pictures, bytes=recorder.bytes,
                  skipped=recorder.skipped, lost=live.depacketizer.lost)
+    self._shifted()                     # perhaps long ago, in the middle of it
     if wrong is not None:
       self._turn_back(wrong)
     elif full:

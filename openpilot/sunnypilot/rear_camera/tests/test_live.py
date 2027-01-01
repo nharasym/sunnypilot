@@ -393,6 +393,39 @@ def test_a_dash_cam_that_does_not_answer_in_park_is_no_fault(rig):
   assert any(n == "rear_camera_park" for n, _ in r.said)
 
 
+@with_rig(RETRY_S=(30.0,))
+def test_a_fault_from_the_drive_is_gone_at_once_in_park_and_back_in_drive(rig):
+  r = rig(view="")
+  on_router(r)
+  for driving, want in ((True, R.NO_ANSWER), (False, R.PARKED), (True, R.NO_ANSWER)):     # the long wait holds up neither
+    r.rear._driving = lambda d=driving: d
+    r.rear.step()
+    assert r.states()[-1] == want
+
+
+@with_rig(TURN_S=(30.0,))
+def test_a_wait_from_park_does_not_hold_up_the_drive(rig):
+  r = rig(view="0")
+  on_router(r)
+  r.rear._turn, asked = lambda: "0", []
+  r.rear._setting = lambda: asked.append(1) or "0"        # it refuses
+  for driving, looks in ((False, 1), (False, 1), (True, 2), (True, 2)):
+    r.rear._driving = lambda d=driving: d
+    r.rear.step()
+    assert len(asked) == looks
+
+
+@with_rig(UNSAVED_S=0.3, VIEW_SILENT_S=0.9)
+def test_a_dash_cam_that_goes_silent_in_the_middle_of_it_is_a_fault_only_out_of_park(rig):
+  for driving in (False, True):
+    r = rig()
+    on_router(r)
+    answers = [R.REAR] * 3
+    r.rear._driving, r.rear._setting = lambda d=driving: d, lambda a=answers: a.pop() if a else None
+    r.rear.step()
+    assert (R.NOT_SAVING in r.states()) == driving and r.states()[-1] == (R.NO_ANSWER if driving else R.PARKED)
+
+
 @with_rig()
 def test_in_park_without_the_router_nothing_is_asked_of_the_dash_cam(rig):
   r = rig(view="0")
