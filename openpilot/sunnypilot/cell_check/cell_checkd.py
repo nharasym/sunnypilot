@@ -15,7 +15,7 @@ What it does, one thing at a time, by probe.py, over the router alone:
   every 5 s   does the internet answer, and how fast              (not at home)
   every 30 s  does the way out lead over the modem                (not at home)
   every 10 s  what the modem says of its signal                   (with the password)
-  every 5 min how fast 1 MB goes up, when it leads over the modem (about 12 MB an hour)
+  every 5 min how fast 1 MB goes up, when it leads over the modem (about 12 MB an hour, however often the car leaves and joins the router)
 Nothing in the car reads `cellCheckSP`; no position is in it, and nothing about the car goes out.
 """
 import json
@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from openpilot.sunnypilot.car_router import rules as car_router
+from openpilot.sunnypilot.cell_check import probe
 from openpilot.sunnypilot.home_tunnel.rules import MARK
 
 SERVICE = "cellCheckSP"
@@ -42,9 +43,12 @@ WAY_OLD_S = 75.0                                    # two looks without an answe
 SIGNAL_OLD_S = 30.0
 LOGIN_AGAIN_S = 300.0                               # after a login: if the owner takes the modem's page, it is his for this long
 SIGNAL_TRIES = 3                                    # refused logins until it is left alone for the drive
-ANSWER_S = 45.0                                     # longer than any alarm in probe.py
+ANSWER_S = 75.0                                     # longer than any alarm in probe.py
 START_AGAIN_S = 30.0
-STARTS = 5
+STARTS = 5                                          # in a row, without an answer in between
+ENDED = "Ended"                                     # the error of a word that probe.py did not live to answer
+NO_SERVICE = {"TimeoutError", "ConnectionResetError", "ConnectionAbortedError", "ConnectionRefusedError", "BrokenPipeError", "OSError", "RemoteDisconnected",
+              "SSLEOFError", "SSLZeroReturnError", "IncompleteRead", ENDED}      # the line's fault. Any other kind says nothing about the line
 
 
 @dataclass
@@ -57,7 +61,9 @@ class Seen:
   checks: int = 0
   misses: int = 0
   uploads: int = 0                                  # a new number = a new result below
-  up_mbps: float = 0.0                              # 0 = it did not get through
+  up_mbps: float = math.nan                         # 0 = it did not get through, NaN = that says nothing about the line
+  up_error: str = ""
+  watching: bool = False                            # probe.py is there to look
   up_s: float = math.nan
   signal: dict = field(default_factory=dict)
 
@@ -72,7 +78,8 @@ class CellCheck:
     self.due = {"line": 0.0, "hop": 0.0, "signal": 0.0, "upload": math.inf}
     self.waiting: str | None = None
     self.asked_at = self.way_at = self.signal_at = -math.inf
-    self.refused = 0
+    self.upload_at = -math.inf
+    self.refused = self.answered = 0
     self._logged_in = False
 
   def tick(self, now: float, place: int) -> bool:
@@ -81,6 +88,7 @@ class CellCheck:
     if new:
       self._moved(place)
     for got in self.answers():
+      self.answered += 1
       new = self._take(now, got) or new
     if self.seen.way != UNKNOWN and now - self.way_at > WAY_OLD_S:
       self._way(now, UNKNOWN)
@@ -93,9 +101,13 @@ class CellCheck:
         self.waiting, self.asked_at = word, now
     return new
 
-  def lost(self) -> None:
-    """probe.py has ended: whatever it was asked will not be answered"""
-    self.waiting = None
+  def lost(self, now: float) -> None:
+    """probe.py has ended. What it was asked counts as not answered, so it is not asked again at once; nothing is known until the next one looks"""
+    if self.waiting is not None:
+      self._take(now, {"word": self.waiting, "error": ENDED})
+    s = self.seen
+    s.way, s.online, s.delay_ms, s.signal = UNKNOWN, False, math.nan, {}
+    self.due.update(line=0.0, hop=0.0)
 
   def stuck(self, now: float) -> bool:
     return self.waiting is not None and now - self.asked_at > ANSWER_S
@@ -116,7 +128,7 @@ class CellCheck:
 
   def _way(self, now: float, way: int) -> None:
     if way == MODEM and self.due["upload"] == math.inf:
-      self.due["upload"] = now + UPLOAD_FIRST
+      self.due["upload"] = max(now + UPLOAD_FIRST, self.upload_at + UPLOAD_EVERY)
     self.seen.way = way
 
   def _take(self, now: float, got: dict) -> bool:
@@ -134,6 +146,8 @@ class CellCheck:
         self._logged_in = True
         s.signal, self.signal_at, self.refused = got, now, 0
       return error is None
+    if word == "upload" and error != probe.NOT_MODEM:
+      self.upload_at = now
     if word in ("line", "hop", "upload") and s.place != AWAY:
       return False                                  # asked before the car came home or left the router
     if word == "line":
@@ -148,9 +162,16 @@ class CellCheck:
         self.way_at = now
         self._way(now, MODEM if got["hop"] == self.modem else OTHER)
     elif word == "upload":
+      if error == probe.NOT_MODEM:                  # the way out has changed since the last look: look again first
+        self.due.update(upload=math.inf, hop=0.0)
+        self._way(now, UNKNOWN)
+        return True
       self.due[word] = now + UPLOAD_EVERY
-      s.uploads += 1
-      s.up_mbps, s.up_s = (got["bytes"] * 8e-6 / max(got["s"], 1e-3), float(got["s"])) if error is None else (0.0, math.nan)
+      s.uploads, s.up_error = s.uploads + 1, error or ""
+      if error is None:
+        s.up_mbps, s.up_s = got["bytes"] * 8e-6 / max(got["s"], 1e-3), float(got["s"])
+      else:
+        s.up_mbps, s.up_s = 0.0 if error in NO_SERVICE else math.nan, math.nan
     else:
       return False
     return True
@@ -169,7 +190,7 @@ def place_of(state, now: float) -> int:
 def fill(m, s: Seen) -> None:
   m.version, m.place, m.way = VERSION, s.place, s.way
   m.online, m.delayMs, m.checks, m.misses = s.online, s.delay_ms, s.checks, s.misses
-  m.uploads, m.upMbps, m.upSeconds = s.uploads, s.up_mbps, s.up_s
+  m.uploads, m.upMbps, m.upSeconds, m.upError, m.watching = s.uploads, s.up_mbps, s.up_s, s.up_error[:40], s.watching
   g = s.signal
   m.signalKnown = bool(g)
   m.tech, m.operator = g.get("tech") or "", g.get("operator") or ""
@@ -225,20 +246,24 @@ class Child:
 
 
 def child_command(conf_path: str = CONF_PATH) -> list[str]:
-  import os
+  import os.path
   import sys
-  probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe.py")
-  return ["sudo", "-n", sys.executable, "-I", "-S", probe, car_router.WIFI_IFACE, str(MARK), conf_path]
+  return ["sudo", "-n", sys.executable, "-I", "-S", os.path.abspath(probe.__file__), car_router.WIFI_IFACE, str(MARK), conf_path]
 
 
-def owner(conf_path: str = CONF_PATH) -> tuple[str | None, bool]:
-  """(the modem's address, is there a password). Without a readable file neither: then only the line is looked at"""
-  from openpilot.sunnypilot.cell_check.probe import conf
+def owner(conf_path: str = CONF_PATH, log: Callable[[str], None] = lambda text: None) -> tuple[str | None, bool]:
+  """(the modem's address, is there a password). Without a file neither: then only the line is looked at. A file that is no use is said"""
   try:
-    got = conf(conf_path)
-  except (OSError, ValueError):
+    got = probe.conf(conf_path)
+  except FileNotFoundError:
     return None, False
-  return car_router.private_v4(got.get("modem", "")), bool(got.get("password"))
+  except (OSError, ValueError) as e:
+    log(f"cell_check: the owner's file could not be read: {type(e).__name__}")
+    return None, False
+  modem = car_router.private_v4(got.get("modem", ""))
+  if modem is None:
+    log("cell_check: the owner's file names no modem address")
+  return modem, bool(got.get("password"))
 
 
 class Runner:
@@ -257,11 +282,17 @@ class Runner:
     if self.child is not None and (self.child.ended() or self.check.stuck(now)):
       self.child.close()
       self.child, self.start_at = None, now + START_AGAIN_S
-      self.check.lost()
+      self.check.lost(now)
+      self.send_at = now
     if self.child is None and place != NO_ROUTER and self.starts < STARTS and now >= self.start_at:
       self.starts, self.start_at = self.starts + 1, now + START_AGAIN_S
       self.child = self.start()
-    if self.check.tick(now, place) or now >= self.send_at:
+    self.check.seen.watching = self.child is not None
+    answered = self.check.answered
+    new = self.check.tick(now, place)
+    if self.check.answered != answered:
+      self.starts = 0
+    if new or now >= self.send_at:
       self.send_at = now + SEND_S
       self.send(self.check.seen)
 
@@ -283,7 +314,7 @@ def run() -> None:
     fill(getattr(msg, SERVICE), seen)
     pm.send(SERVICE, msg)
 
-  modem, password = owner()
+  modem, password = owner(log=cloudlog.warning)
   runner = Runner(lambda: Child(child_command()), send, car_router.read, modem, password, cloudlog.warning)
   try:
     while True:

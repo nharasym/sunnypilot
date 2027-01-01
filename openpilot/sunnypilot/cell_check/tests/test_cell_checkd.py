@@ -68,6 +68,14 @@ class TestWhatIsAsked(unittest.TestCase):
     self.assertEqual(w.times("signal"), [])
     self.assertTrue(w.c.seen.online)
 
+  def test_twelve_an_hour_however_often_the_router_comes_and_goes(self):
+    w = World()
+    for _ in range(60):
+      w.run(5, D.NO_ROUTER)
+      w.run(55)
+    self.assertLessEqual(len(w.times("upload")), 12)
+    self.assertGreaterEqual(len(w.times("upload")), 10)
+
   def test_one_thing_at_a_time(self):
     w = World()
     w.c.answers = list                                              # no answer ever comes
@@ -105,6 +113,21 @@ class TestWhatIsKept(unittest.TestCase):
     w = World(upload={"error": "TimeoutError"})
     w.run(60)
     self.assertEqual((w.c.seen.uploads, w.c.seen.up_mbps), (1, 0.0))
+
+  def test_an_error_that_is_not_the_lines_is_not_called_no_service(self):
+    for error, zero in (("status 429", False), ("SSLCertVerificationError", False), ("PermissionError", False), ("TimeoutError", True), ("OSError", True)):
+      w = World(upload={"error": error})
+      w.run(60)
+      s = w.c.seen
+      self.assertEqual((s.uploads, s.up_error, s.up_mbps == 0.0, math.isnan(s.up_mbps)), (1, error, zero, not zero))
+
+  def test_the_way_out_changed_just_before_an_upload(self):
+    w = World(upload={"error": D.probe.NOT_MODEM}, hop={"hop": MODEM})
+    w.run(40)
+    self.assertEqual(w.c.seen.uploads, 0)
+    first = w.times("upload")[0]
+    self.assertLess(min(t for t in w.times("hop") if t > first) - first, 2)
+    self.assertEqual(len(w.times("upload")), 1)
 
   def test_what_is_old_goes(self):
     w = World()
@@ -144,11 +167,14 @@ class TestWhatIsKept(unittest.TestCase):
 
 
 class FakeChild:
-  def __init__(self, dead=False, dumb=False):
-    self.dead, self.dumb, self.closed, self.back = dead, dumb, False, []
+  def __init__(self, dead=False, dumb=False, dies_of=None):
+    self.dead, self.dumb, self.dies_of, self.closed, self.back, self.asked = dead, dumb, dies_of, False, [], []
 
   def ask(self, word):
-    if not self.dumb:
+    self.asked.append(word)
+    if word == self.dies_of:
+      self.dead = True
+    elif not self.dumb:
       self.back.append({"word": word, **GOOD[word]})
     return True
 
@@ -189,6 +215,36 @@ class TestRunner(unittest.TestCase):
       self.assertEqual(len(born), D.STARTS)
       self.assertTrue(all(c.closed for c in born))
       self.assertIsNone(r.child)
+
+  def test_an_upload_that_ends_the_child_does_not_end_the_check(self):
+    r, born, _ = self._run(3600, dies_of="upload")
+    self.assertGreaterEqual(len(born), 10)                          # one each 5 minutes, and a new one each time
+    self.assertLessEqual(sum(c.asked.count("upload") for c in born), 12)
+    self.assertGreater(len(born[-1].asked), 10)
+    self.assertEqual((r.check.seen.up_error, r.check.seen.up_mbps), (D.ENDED, 0.0))
+
+  def test_without_a_child_nothing_old_is_said(self):
+    r, born, _ = self._run(60)
+    s = r.check.seen
+    self.assertEqual((s.watching, s.online, s.way, bool(s.signal)), (True, True, D.MODEM, True))
+    born[0].dead, r.state = True, lambda: {"ssid": "x", "home": False, "t": 60.0}
+    r.tick(60.0)
+    self.assertEqual((s.watching, s.online, s.way, s.signal), (False, False, D.UNKNOWN, {}))
+    self.assertTrue(math.isnan(s.delay_ms))
+
+  def test_the_owners_file(self):
+    import os
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+      path, said = os.path.join(d, "conf"), []
+      for text, want, lines in (("modem = 192.168.9.9\npassword = x", ("192.168.9.9", True), 0), ("modem = 8.8.8.8", (None, False), 1), ("", (None, False), 1)):
+        said.clear()
+        with open(path, "w") as f:
+          f.write(text)
+        self.assertEqual((D.owner(path, said.append), len(said)), (want, lines))
+      said.clear()
+      self.assertEqual((D.owner(d, said.append), len(said)), ((None, False), 1))             # there, and not readable
+      self.assertNotIn(d, said[0])
 
   def test_a_real_child(self):
     """started, asked, and gone when its input is closed"""

@@ -899,7 +899,7 @@ struct CellCheckSP @0xbd443b539493bc68 {
   checks @5 :UInt32;          # since the program started
   misses @6 :UInt32;
   uploads @7 :UInt32;         # since the program started: a new number = a new result in the next two
-  upMbps @8 :Float32;         # 1 MB to a public speed test, 0 = it did not get through
+  upMbps @8 :Float32;         # 1 MB to a public speed test, 0 = it did not get through, NaN = none yet, or upError is no fault of the line
   upSeconds @9 :Float32;
   signalKnown @10 :Bool;      # the modem said the rest, at most 30 s ago; a value it did not give is NaN, its texts empty
   tech @11 :Text;             # the modem's own word, such as LTE or 5G
@@ -915,6 +915,8 @@ struct CellCheckSP @0xbd443b539493bc68 {
   nrSinr @21 :Float32;
   temp @22 :Float32;          # the modem's own temperature, C
   cell @23 :UInt64;           # 0 = not known
+  upError @24 :Text;          # the kind of error of the last upload, empty = it got through
+  watching @25 :Bool;         # false: the part that looks is not running, so online, way and delayMs say nothing
 
   enum Place {
     noRouter @0;              # not on the car's router: nothing is looked at

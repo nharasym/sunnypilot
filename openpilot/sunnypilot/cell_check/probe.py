@@ -12,11 +12,12 @@ by the alarm, and the program with it.
   line    how long a connection to a public address takes
   hop     the second router on the way out: the modem's address, or another one
   signal  what the modem says of its signal (Netgear Nighthawk M6 family; needs its admin password in the owner's file)
-  upload  how long BYTES of noise take to a public speed test
+  upload  how long BYTES of noise take to a public speed test, if the way out leads over the modem before and after it
 
 What goes out: nothing about the car, the owner or the place. What comes back from the modem is cut down here to signal, band and cell; its
 serial numbers, phone number and address never leave this file, and no error text does either, only the kind of error.
 """
+import base64
 import http.client
 import json
 import os
@@ -29,12 +30,17 @@ import sys
 import time
 import urllib.parse
 
-ADDR = "1.1.1.1"              # answers the connection, the hop and the name question
+ADDR = "1.1.1.1"              # answers the connection, the hop and, over https, the name question: the home tunnel refuses port 53 to everybody
+CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 SPEED_HOST = "speed.cloudflare.com"
 SPEED_PATH = "/__up"
 BYTES = 1_000_000
-LINE_S, HOP_S, MODEM_S, UPLOAD_S = 3, 2, 4, 20
-ALARM_S = {"line": 6, "hop": 6, "signal": 25, "upload": 35}
+LINE_S, HOP_S, MODEM_S = 3, 2, 4
+MODEM_ALL_S = 15              # all the modem's pages for one look together
+UPLOAD_S = 20                 # the noise and its answer together
+ALARM_S = {"line": 6, "hop": 6, "signal": 30, "upload": 60}
+CHUNK = 16384
+NOT_MODEM = "NotModem"
 NO_VALUE = -32768             # the modem's word for "none"
 REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -70,14 +76,6 @@ class Net:
       s.close()
       raise
     return s
-
-  def ask(self, host: str, port: int, question: bytes, timeout: float) -> bytes:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-      s.settimeout(timeout)
-      self._tie(s)
-      s.connect((host, port))
-      s.send(question)
-      return s.recv(2048)
 
 
 # -- line, hop -------------------------------------------------------------------------------------------------------------------------
@@ -134,33 +132,73 @@ def name_answer(d: bytes, number: int) -> str:
   raise ValueError
 
 
-def upload(net, size: int = BYTES, wrap=None) -> dict:
-  """from the first byte of the noise until the test has answered for all of it. The time to connect is not in it"""
-  number = int.from_bytes(os.urandom(2), "big")
-  address = name_answer(net.ask(ADDR, 53, name_question(SPEED_HOST, number), LINE_S), number)
-  noise = os.urandom(size)
+def context() -> ssl.SSLContext:
+  c = ssl.create_default_context()
+  if not c.cert_store_stats()["x509_ca"] and os.path.exists(CA_FILE):
+    c.load_verify_locations(CA_FILE)
+  return c
+
+
+def _https(net, address: str, name: str, wrap) -> http.client.HTTPConnection:
+  """a connection whose every step ends after LINE_S; it checks that the other side is `name`"""
   raw = net.connect(address, 443, LINE_S)
-  c = http.client.HTTPConnection(SPEED_HOST, timeout=UPLOAD_S)
   try:
-    c.sock = (wrap or ssl.create_default_context().wrap_socket)(raw, server_hostname=SPEED_HOST)
-    c.sock.settimeout(UPLOAD_S)
+    c = http.client.HTTPConnection(name, timeout=LINE_S)
+    c.sock = wrap(raw, server_hostname=name)
+    c.sock.settimeout(LINE_S)
+  except BaseException:
+    raw.close()
+    raise
+  return c
+
+
+def address_of(net, host: str, wrap) -> str:
+  number = int.from_bytes(os.urandom(2), "big")
+  question = base64.urlsafe_b64encode(name_question(host, number)).decode().rstrip("=")
+  c = _https(net, ADDR, ADDR, wrap)
+  try:
+    c.request("GET", f"/dns-query?dns={question}", headers={"Accept": "application/dns-message"})
+    return name_answer(c.getresponse().read(4096), number)
+  finally:
+    c.close()
+
+
+def upload(net, modem: str, size: int = BYTES, wrap=None, look=hop) -> dict:
+  """from the first byte of the noise until the test has answered for all of it. The time to connect is not in it"""
+  if not modem or look(net)["hop"] != modem:
+    return {"error": NOT_MODEM}
+  wrap = wrap or context().wrap_socket
+  noise = os.urandom(size)
+  c = _https(net, address_of(net, SPEED_HOST, wrap), SPEED_HOST, wrap)
+
+  def left() -> float:
+    s = UPLOAD_S - (time.monotonic() - t)
+    if s <= 0:
+      raise TimeoutError
+    return s
+
+  try:
+    t = time.monotonic()
     c.putrequest("POST", SPEED_PATH)
     c.putheader("Content-Type", "application/octet-stream")
     c.putheader("Content-Length", str(size))
     c.endheaders()
-    t = time.monotonic()
-    c.send(noise)
+    for i in range(0, size, CHUNK):
+      c.sock.settimeout(left())
+      c.sock.sendall(noise[i:i + CHUNK])
+    c.sock.settimeout(left())
     status = c.getresponse().status
     s = time.monotonic() - t
   finally:
     c.close()
-    raw.close()
+  if look(net)["hop"] != modem:
+    return {"error": NOT_MODEM}                  # the router changed its way out meanwhile
   return {"bytes": size, "s": s} if status == 200 else {"error": f"status {status}"}
 
 
 # -- signal ----------------------------------------------------------------------------------------------------------------------------
 class Refused(Exception):
-  """the modem does not take the password"""
+  """the modem does not take the password, or takes it and lets nobody in"""
 
 
 class Modem:
@@ -170,10 +208,17 @@ class Modem:
   def __init__(self, net, host: str, password: str):
     self.net, self.host, self.password = net, host, password
     self.cookies: dict[str, str] = {}
+    self.until = float("inf")
+
+  def _wait(self) -> float:
+    left = self.until - time.monotonic()
+    if left <= 0:
+      raise TimeoutError
+    return min(MODEM_S, left)
 
   def _ask(self, method: str, path: str, form: dict | None = None) -> tuple[int, str, bytes]:
     c = http.client.HTTPConnection(self.host, timeout=MODEM_S)
-    c.sock = self.net.connect(self.host, 80, MODEM_S)
+    c.sock = self.net.connect(self.host, 80, self._wait())
     try:
       head = {"Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items())} if self.cookies else {}
       body = None
@@ -211,6 +256,7 @@ class Modem:
     return model["session"].get("userRole") == "Admin"
 
   def read(self) -> dict:
+    self.until = time.monotonic() + MODEM_ALL_S
     model, logged_in = self._model(), False
     if not self._admin(model):
       _, where, _ = self._ask("POST", "/Forms/config", {"ok_redirect": "/index.html", "err_redirect": "/index.html?loginFailed",
@@ -219,7 +265,7 @@ class Modem:
         raise Refused
       model, logged_in = self._model(), True
       if not self._admin(model):
-        raise ValueError
+        raise Refused                            # locked, or somebody else is its admin: the password is not sent again and again
     return {**signal_of(model), "login": logged_in}
 
 
@@ -256,12 +302,14 @@ def signal_of(model: dict) -> dict:
 
 
 # -- the loop --------------------------------------------------------------------------------------------------------------------------
-def answer(word: str, net, modem) -> dict:
+def answer(word: str, net, modem, address: str = "") -> dict:
   try:
     if word == "signal":
       got = modem.read() if modem is not None else {"error": "no password"}
+    elif word == "upload":
+      got = upload(net, address)
     else:
-      got = {"line": line, "hop": hop, "upload": upload}[word](net)
+      got = {"line": line, "hop": hop}[word](net)
   except Exception as e:
     got = {"error": type(e).__name__}            # the kind alone: a text could carry an address
   return {"word": word, **got}
@@ -272,14 +320,15 @@ def main(argv: list[str]) -> None:
   net = Net(iface, int(mark))
   try:
     got = conf(path)
-    modem = Modem(net, got["modem"], got["password"]) if got.get("modem") and got.get("password") else None
   except (OSError, ValueError):
-    modem = None
+    got = {}
+  address = got.get("modem", "")
+  modem = Modem(net, address, got["password"]) if address and got.get("password") else None
   for row in sys.stdin:
     word = row.strip()
     if word in ALARM_S:
       signal.alarm(ALARM_S[word])
-      got = answer(word, net, modem)
+      got = answer(word, net, modem, address)
       signal.alarm(0)
       print(json.dumps(got), flush=True)
 

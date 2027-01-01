@@ -1,4 +1,5 @@
 """HL-FEAT(cell-check): the network part, against servers on this machine. Nothing leaves it."""
+import base64
 import http.server
 import io
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.parse
@@ -68,14 +70,26 @@ class FakeModem(http.server.BaseHTTPRequestHandler):
 
 
 class FakeSpeed(http.server.BaseHTTPRequestHandler):
-  status, got = 200, []
+  status, got, answer, slow = 200, [], b"", False
 
   def log_message(self, *a):
     pass
 
+  def do_GET(self):
+    """the name question over https"""
+    question = base64.urlsafe_b64decode(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["dns"][0] + "==")
+    body = question[:2] + b"\x81\x80" + b"\0\1\0\2\0\0\0\0" + question[12:] + self.answer
+    self.send_response(200)
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers()
+    self.wfile.write(body)
+
   def do_POST(self):
     body = self.rfile.read(int(self.headers["Content-Length"]))
     self.got.append((self.path, len(body), {k.lower(): v for k, v in self.headers.items()}))
+    if self.slow:                       # took it all and never says so
+      time.sleep(3)
+      return
     self.send_response(self.status)
     self.send_header("Content-Length", "0")
     self.end_headers()
@@ -93,16 +107,12 @@ class HereNet:
   """every connection goes to a server of the test"""
   iface, mark = "wlan0", 51820
 
-  def __init__(self, port, answer=b""):
-    self.port, self.answer, self.asked = port, answer, []
+  def __init__(self, port):
+    self.port, self.asked = port, []
 
   def connect(self, host, port, timeout):
     self.asked.append((host, port))
     return socket.create_connection(("127.0.0.1", self.port), timeout)
-
-  def ask(self, host, port, question, timeout):
-    self.asked.append((host, port))
-    return question[:2] + b"\x81\x80" + b"\0\1\0\2\0\0\0\0" + question[12:] + self.answer
 
 
 CNAME = b"\xc0\x0c" + struct.pack(">2HIH", 5, 1, 60, 4) + b"\1a\xc0\x0c"
@@ -130,6 +140,15 @@ class TestModem(unittest.TestCase):
     m = P.Modem(self.net, "192.0.2.1", "nope")
     self.assertRaises(P.Refused, m.read)
     self.assertEqual(P.answer("signal", self.net, m), {"word": "signal", "error": "Refused"})
+
+  def test_a_login_that_lets_nobody_in_counts_as_refused(self):
+    self.handler.admin = type("Nobody", (set,), {"add": lambda self, x: None})()
+    self.assertRaises(P.Refused, P.Modem(self.net, "192.0.2.1", PASSWORD).read)
+    self.assertEqual(len(self.handler.logins), 1)
+
+  def test_all_its_pages_together_end_in_time(self):
+    with mock.patch.object(P, "MODEM_ALL_S", 0):
+      self.assertRaises(TimeoutError, P.Modem(self.net, "192.0.2.1", PASSWORD).read)
 
   def test_it_never_follows_to_another_host_or_forever(self):
     for away in ("http://198.51.100.9/model.json", "/model.json?internalapi=1"):
@@ -171,25 +190,53 @@ class TestLine(unittest.TestCase):
 
 class TestUpload(unittest.TestCase):
   def setUp(self):
-    self.handler = type("S", (FakeSpeed,), {"status": 200, "got": []})
-    self.net = HereNet(serve(self, self.handler), CNAME + A)
+    self.handler = type("S", (FakeSpeed,), {"status": 200, "got": [], "answer": CNAME + A, "slow": False})
+    self.net = HereNet(serve(self, self.handler))
+    self.hops = []
+
+  def _upload(self, size=1000, hops=("192.0.2.1", "192.0.2.1")):
+    self.hops = list(hops)
+    return P.upload(self.net, "192.0.2.1", size, wrap=lambda s, server_hostname: s, look=lambda net: {"hop": self.hops.pop(0)})
 
   def test_noise_and_nothing_else(self):
-    got = P.upload(self.net, 50_000, wrap=lambda s, server_hostname: s)
+    got = self._upload(50_000)
     self.assertEqual(got["bytes"], 50_000)
     self.assertGreater(got["s"], 0)
-    self.assertEqual(self.net.asked, [("1.1.1.1", 53), ("192.0.2.7", 443)])
+    self.assertEqual(self.net.asked, [("1.1.1.1", 443), ("192.0.2.7", 443)])
     [(path, size, head)] = self.handler.got
     self.assertEqual((path, size), ("/__up", 50_000))
     self.assertEqual(set(head), {"host", "accept-encoding", "content-type", "content-length"})
 
   def test_it_says_no(self):
     self.handler.status = 429
-    self.assertEqual(P.upload(self.net, 1000, wrap=lambda s, server_hostname: s), {"error": "status 429"})
+    self.assertEqual(self._upload(), {"error": "status 429"})
 
-  def test_the_real_one_checks_who_it_talks_to(self):
-    self.assertIn("error", P.answer("upload", self.net, None))           # no TLS here
-    self.assertEqual(self.handler.got, [])
+  def test_over_the_modem_or_not_at_all(self):
+    for hops in (("198.51.100.1",), ("",)):
+      self.assertEqual(self._upload(hops=hops), {"error": P.NOT_MODEM})
+      self.assertEqual((self.handler.got, self.net.asked), ([], []))
+    self.assertEqual(P.upload(self.net, ""), {"error": P.NOT_MODEM})
+    self.assertEqual(self._upload(hops=("192.0.2.1", "198.51.100.1")), {"error": P.NOT_MODEM})     # changed while it ran: no result
+
+  def test_sending_and_waiting_for_the_answer_end_together(self):
+    self.handler.slow = True
+    with mock.patch.object(P, "UPLOAD_S", 0.5):
+      t = time.monotonic()
+      self.assertRaises(TimeoutError, self._upload)
+    self.assertLess(time.monotonic() - t, 1.5)
+
+  def test_nothing_goes_where_the_home_tunnel_refuses_it(self):
+    """its guard is in place on the road, which is when this runs; it does not spare marked packets there"""
+    from openpilot.sunnypilot.home_tunnel import rules
+    refused = {int(r[r.index("--dport") + 1]) for r in rules._firewall_rules() if "--dport" in r and r[-1] == "REJECT"}
+    self.assertIn(53, refused)
+    self._upload()
+    P.line(self.net)
+    self.assertFalse({port for _, port in self.net.asked} & refused)
+
+  def test_it_wants_to_know_who_it_talks_to(self):
+    c = P.context()
+    self.assertEqual((c.check_hostname, c.verify_mode), (True, P.ssl.CERT_REQUIRED))
 
 
 class TestProgram(unittest.TestCase):
@@ -216,6 +263,8 @@ class TestProgram(unittest.TestCase):
     from openpilot.sunnypilot.cell_check import cell_checkd as D
     self.assertLess(P.LINE_S, P.ALARM_S["line"])
     self.assertLess(P.HOP_S + 2, P.ALARM_S["hop"])
+    self.assertLess(P.MODEM_ALL_S + 3 * P.MODEM_S, P.ALARM_S["signal"])                          # the last page may still take its own time
+    self.assertLess(2 * (P.HOP_S + 2) + 5 * P.LINE_S + P.UPLOAD_S, P.ALARM_S["upload"])          # hop, name (3), connect (2), noise, hop
     self.assertLess(max(P.ALARM_S.values()), D.ANSWER_S)
 
 
