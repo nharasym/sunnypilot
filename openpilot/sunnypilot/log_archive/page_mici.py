@@ -182,8 +182,8 @@ class _CellButton(BigButton):
   starts), then keeps showing what became of it (the same request with a new text). One press = one run; the watcher only runs it on cellular with the home tunnel up, parked, and never sends HD video."""
 
   def __init__(self):
-    super().__init__("send over cellular", "needs the home tunnel", _texture("icons_mici/settings/device/update.png", 64, 75),
-                     description="One archive run over cellular, through the home tunnel. Drive logs, then low-res video; never HD video. Parked only.")
+    super().__init__("send over cellular", "away from home", _texture("icons_mici/settings/device/update.png", 64, 75),
+                     description="One archive run over the car router's mobile data, or through the home tunnel. Drive logs, then low-res video; never HD video. Parked only.")
     self._waiting_since: float | None = None
     self._sent_seq = None
     self._answered_seq = None   # the press whose fate is shown
@@ -228,7 +228,7 @@ class LogArchivePage(NavScroller):
     super().__init__()
     self._status = _SmallGreyCard(status_text.NOT_RUNNING, "", title_font=STATUS_TITLE_FONT)
     self._enabled_toggle = BigParamControl("archive logs", "LogArchiveEnabled",
-                                           description="Copy finished driving logs to your server while parked on a chosen Wi-Fi. Away from home it needs the home tunnel, and HD video waits.")
+                                           description="Copy finished driving logs to your server while parked on a chosen Wi-Fi. Away from home HD video waits, and on the car's router all of it: use send over cellular.")
     self._qcamera_toggle = BigParamControl("include low-res video", "LogArchiveIncludeQcamera", description=QCAMERA_DESCRIPTION)
     self._video_toggle = BigParamControl("include HD video", "LogArchiveIncludeVideo", description=VIDEO_DESCRIPTION)
     self._delete_toggle = BigParamControl("delete after archiving", "LogArchiveDeleteAfterUpload", description=DELETE_DESCRIPTION)

@@ -823,7 +823,7 @@ class TestWiring(unittest.TestCase):
 
   def test_the_device_page_has_the_button_and_it_only_writes_the_request(self):
     page = self.read("sunnypilot", "log_archive", "page_mici.py")
-    self.assertEqual(page.count('super().__init__("send over cellular", "needs the home tunnel",'), 1)
+    self.assertEqual(page.count('super().__init__("send over cellular", "away from home",'), 1)
     self.assertEqual(page.count("ui_state.params.put(REQUEST_PARAM, rules.REQUEST_SYNC_CELL)"), 1)
     self.assertIn("self._test_btn,\n      self._cell_btn,\n", page)
     self.assertIn("self._cell_btn.poll()", page)

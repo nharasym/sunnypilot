@@ -53,6 +53,12 @@ A chosen Wi-Fi away from home (HL-FEAT(log-archive-away); a phone's hotspot):
   - logs and low-res video (by its switch) only: HD video stays for a trusted Wi-Fi, still counted as pending;
   - a tunnel that drops stops the session, and it goes on by itself once the tunnel is back;
   - tunnel switched off, not set up, faulty, or its state old or unreadable: the connection is tied to the Wi-Fi, as at home.
+The car's Wi-Fi router away from home (HL-FEAT(archive-road), car_router.on_the_road):
+  - it leads over its modem's mobile data, and home answers there too, through the router's own tunnel. So nothing goes by itself: as on the
+    device's own mobile data one press of "send over cellular" allows one session, never with HD video;
+  - not known to be at home counts as away: no word from car_routerd, an old one, an unreadable one;
+  - the connection is tied to the Wi-Fi, or to the device's own tunnel while that is switched on;
+  - a session begun at home stops within a tick when the car is no longer there, and the other way round.
 The decisions themselves are rules.py (pure); the realdata scan, marks and the index are archiver.py; argv, child process, keys
 and netinfo are transport.py.
 """
@@ -63,6 +69,7 @@ import sys
 import time
 from collections.abc import Callable
 
+from openpilot.sunnypilot.car_router import rules as car_router
 from openpilot.sunnypilot.home_tunnel import rules as tunnel_rules
 from openpilot.sunnypilot.log_archive import archiver, rules, status_text, transport
 from openpilot.sunnypilot.log_archive.rules import Code, Phase, Reason
@@ -131,6 +138,10 @@ class DeviceEnv:
 
   def ssid(self) -> str | None:
     return rules.normalize_ssid(transport.current_wifi_ssid())
+
+  def car_router(self) -> tuple[car_router.Router | None, dict | None]:
+    """HL-FEAT(archive-road): the owner's file about the car's Wi-Fi router, and what car_routerd last said"""
+    return car_router.usable(), car_router.read()
 
   def iface_ipv4(self, iface: str) -> str | None:
     return transport.iface_ipv4(iface)
@@ -231,6 +242,7 @@ class LogArchiveDaemon:
     self._video = True           # LogArchiveIncludeVideo as last read (True = the stricter delete check); the delete paths re-read it
     self._sent_cache: tuple | None = None   # ((index size, mtime_ns, destination identity), {segment: {file: sizes}} sent to it)
     self._probe_away = False
+    self._probe_road = False
     self._cell_failed: str | None = None    # why the press in force has not started a session yet (its last server check)
     self._cell_until: float | None = None   # HL-FEAT(log-archive-cell): a "send over cellular" press is in force until this (monotonic)
     self._probe_stop: Callable[[rules.Inputs], bool] | None = None   # the stop rule of a running probe (None = no probe)
@@ -449,9 +461,21 @@ class LogArchiveDaemon:
       except Exception:
         self._net["ssid"] = None   # a Wi-Fi reset removes the wpa control socket
         self._log_limited("ssid")
+    self._net["road"] = network == rules.NET_WIFI and self._on_the_road(self._net.get("ssid"))   # HL-FEAT(archive-road)
+    if self._net["road"] and (self._cell_press_live() or self.mem.session_cell):
+      self._net["cell_ok"] = True
 
   def _cell_press_live(self) -> bool:
     return self._cell_until is not None and self.mono() < self._cell_until
+
+  def _on_the_road(self, ssid: str | None) -> bool:
+    """HL-FEAT(archive-road): on the car's router and not known to be at home. A look that fails counts as that"""
+    try:
+      router, state = self.env.car_router()
+      return car_router.on_the_road(ssid, router, state, self.mono())
+    except Exception:
+      self._log_limited("car router")
+      return True
 
   def _tunnel_up(self) -> bool:
     """HL-FEAT(log-archive-cell): the home tunnel's own state says connected, and said so recently. Anything else, an unreadable
@@ -473,7 +497,7 @@ class LogArchiveDaemon:
 
   def _sendable(self) -> list[archiver.Batch]:
     """what a session on this tick's network sends: everything, or on a cellular run or away from home everything but HD video"""
-    if self._net.get("cell_ok") or self.mem.session_cell or self._net.get("away") or self.mem.session_away:
+    if self._net.get("cell_ok") or self.mem.session_cell or self._net.get("away") or self.mem.session_away or self._net.get("road"):
       return [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
     return list(self._pending)
 
@@ -509,7 +533,7 @@ class LogArchiveDaemon:
     c, car, net = self._cfg, self._car, self._net
     summary = archiver.summarize(self._sendable(), 0)
     # HL-FEAT(log-archive-away): what stays behind here is still pending, for the status
-    waiting = archiver.summarize(self._pending, 0) if net.get("away") else summary
+    waiting = archiver.summarize(self._pending, 0) if net.get("away") or net.get("road") else summary
     self.inp = rules.Inputs(
       now=self.mono(),
       enabled=c.get("enabled", False), destination=c.get("destination"), allowed=c.get("allowed", ()),
@@ -519,7 +543,7 @@ class LogArchiveDaemon:
       car_fresh=car.get("car_fresh", False), car_valid=car.get("car_valid", False), gear_park=car.get("gear_park", False),
       standstill=car.get("standstill", False), park_ticks=self.park_ticks,
       network=net.get("network"), ssid=net.get("ssid"), cell_ok=bool(net.get("cell_ok", False)),
-      away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)),
+      away=bool(net.get("away", False)), tunnel_up=bool(net.get("tunnel_up", False)), road=bool(net.get("road", False)),
       pending_segments=summary["segments"], pending_bytes=summary["bytes"],
       held_segments=waiting["segments"] - summary["segments"], held_bytes=waiting["bytes"] - summary["bytes"],
       thermal=car.get("thermal"))
@@ -612,7 +636,7 @@ class LogArchiveDaemon:
     self._net["cell_ok"] = False
     inp = self._inputs()
     if not (lapsed and failed):
-      why = rules.cell_request_blocker(inp, rules.is_cell(inp.network) and self._tunnel_up()) or (blocked[1:] if blocked else None)
+      why = rules.cell_request_blocker(inp, inp.tunnel_up or rules.is_cell(inp.network) and self._tunnel_up()) or (blocked[1:] if blocked else None)
       failed = status_text.cell_failed_text(*why) if why else "not possible now"
     self._answer_press(False, failed)
     return inp
@@ -661,6 +685,8 @@ class LogArchiveDaemon:
   def _rules_probe_stop(self, inp: rules.Inputs) -> bool:
     # HL-FEAT(log-archive-cell): the probe before a cellular run is judged like that run (cellular + tunnel up, or it is aborted)
     mem = dataclasses.replace(self.mem, session_cell=True) if rules.is_cell(inp.network) and inp.cell_ok else self.mem
+    if self._probe_road:   # HL-FEAT(archive-road): the same on the car's router, and one that began at home is over away from it
+      mem = dataclasses.replace(mem, session_cell=True, session_road=True)
     if self._probe_away:   # HL-FEAT(log-archive-away): the same for a probe that began through the tunnel on a Wi-Fi
       mem = dataclasses.replace(mem, session_away=True)
     return rules.stop_reason(inp, mem) is not None
@@ -682,6 +708,7 @@ class LogArchiveDaemon:
       return Code.UNREACHABLE, dest.host   # no wlan interface to bind to: never over LTE
     self._probe_stop = self._test_probe_stop if test else self._rules_probe_stop
     self._probe_away = inp.network == rules.NET_WIFI and inp.away
+    self._probe_road = inp.road
     try:
       cfg = self._transport_config(dest)
       src = self.env.iface_ipv4(self._iface)
@@ -788,7 +815,7 @@ class LogArchiveDaemon:
     inp = self._inputs()
     logs = [b for b in self._pending if b.kind != archiver.KIND_VIDEO]
     inp = dataclasses.replace(inp, pending_segments=archiver.summarize(logs, 0)["segments"])
-    blocked = rules.cell_request_blocker(inp, rules.is_cell(inp.network) and self._tunnel_up())
+    blocked = rules.cell_request_blocker(inp, inp.tunnel_up or rules.is_cell(inp.network) and self._tunnel_up())
     if blocked is not None:
       only_video = blocked[0] == Reason.NOTHING_PENDING and bool(self._pending)
       self._set_request(name, False, "HD video waits for Wi-Fi" if only_video else status_text.reason_text(*blocked))

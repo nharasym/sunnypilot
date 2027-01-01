@@ -18,8 +18,8 @@ import os
 import shutil
 import tempfile
 import unittest
-from unittest import mock
 from types import SimpleNamespace
+from unittest import mock
 
 from openpilot.sunnypilot.log_archive import archiver as A
 from openpilot.sunnypilot.log_archive import log_archived as D
@@ -119,6 +119,7 @@ class FakeEnv:
     self.files = files
     self.net = ("wifi", "wlan0")
     self.current = "home"
+    self.car = (None, None)              # HL-FEAT(archive-road): the owner's file about the car's router, and what car_routerd last said
     self.keyscan_line = HOST_LINE
     self.tcp_ok = True
     self.keygens: list[tuple] = []
@@ -129,6 +130,9 @@ class FakeEnv:
 
   def ssid(self):
     return self.current
+
+  def car_router(self):
+    return self.car
 
   def iface_ipv4(self, iface):
     return "192.0.2.31"

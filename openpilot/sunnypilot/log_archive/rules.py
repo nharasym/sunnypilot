@@ -115,6 +115,7 @@ class Reason:
   # HL-FEAT(log-archive-cell): a cellular run (one per button press) needs the home tunnel up, from the press to its last byte
   TUNNEL_DOWN = "tunnel_down"
   ON_WIFI = "on_wifi"             # the answer to a press on Wi-Fi: nothing to force
+  ROAD = "road"                   # HL-FEAT(archive-road): on the car's router away from home: mobile data, so only after a press of the button
   # HL-FEAT(log-archive-away): on a chosen Wi-Fi away from home everything but HD video went; HD waits for a Wi-Fi the home tunnel trusts
   VIDEO_WAITS = "video_waits"
   # DEVICE_HOT and SWITCH_OFF are reused as stop reasons
@@ -122,7 +123,7 @@ class Reason:
 
 # reasons whose detail could only ever be network related: detail is forced to None for them (no SSID in the state, 2.2)
 _NO_DETAIL_REASONS = (Reason.NOT_WIFI, Reason.NOT_WIFI_CELL, Reason.NOT_WIFI_WIRED, Reason.WIFI_NOT_CHOSEN, Reason.NO_NETWORK,
-                      Reason.NETWORK_LOST, Reason.TUNNEL_DOWN, Reason.ON_WIFI)
+                      Reason.NETWORK_LOST, Reason.TUNNEL_DOWN, Reason.ON_WIFI, Reason.ROAD)
 
 
 # --- destination ---
@@ -430,6 +431,9 @@ class Inputs:
   # HL-FEAT(log-archive-away): a chosen Wi-Fi the home tunnel does not trust (a phone's hotspot): the server is reached through it only
   away: bool = False                   # on Wi-Fi, and the home tunnel says it is wanted here (connected or not)
   tunnel_up: bool = False              # ... and it is connected now
+  # HL-FEAT(archive-road): on the car's router and not known to be at home (car_router.on_the_road). Home answers there too, through the router's
+  # own tunnel, but over its modem's mobile data. cell_ok is then the press alone
+  road: bool = False
   # rule E
   pending_segments: int = 0            # what a session on this network would send
   pending_bytes: int = 0
@@ -453,6 +457,7 @@ class Memory:
   armed: bool = False                  # a probe passed: the next decide() starts the session
   session_started: bool | None = None  # deviceState.started when the running session began
   session_cell: bool = False           # HL-FEAT(log-archive-cell): the running session began on cellular (it needs the tunnel to its end)
+  session_road: bool = False           # HL-FEAT(archive-road): ... on the car's router away from home
   session_away: bool = False           # HL-FEAT(log-archive-away): the running session goes through the home tunnel on a Wi-Fi (it needs both to its end)
   ended_cell: bool = False             # ... and the session that just ended was such a run (for the status text only: it will not resume)
 
@@ -555,6 +560,8 @@ def network_blocker(inp: Inputs) -> str | None:
   if net == NET_WIFI:
     if not ssid_allowed(inp):
       return Reason.WIFI_NOT_CHOSEN
+    if inp.road and not inp.cell_ok:   # HL-FEAT(archive-road)
+      return Reason.ROAD
     return Reason.TUNNEL_DOWN if inp.away and not inp.tunnel_up else None
   if is_cell(net):
     return None if inp.cell_ok else Reason.NOT_WIFI_CELL
@@ -607,11 +614,12 @@ def cell_request_blocker(inp: Inputs, tunnel_up: bool) -> tuple[str, str | None]
   b = park_blocker(inp)
   if b is not None:
     return b, None
-  if inp.network == NET_WIFI:
+  road = inp.network == NET_WIFI and ssid_allowed(inp) and inp.road   # HL-FEAT(archive-road)
+  if inp.network == NET_WIFI and not road:
     return (Reason.ON_WIFI if ssid_allowed(inp) else Reason.WIFI_NOT_CHOSEN), None
-  if not is_cell(inp.network):
+  if not road and not is_cell(inp.network):
     return network_blocker(inp), None
-  if not tunnel_up:
+  if not tunnel_up and (inp.away or not road):   # on the car's router only while the device's own tunnel is switched on
     return Reason.TUNNEL_DOWN, None
   if inp.pending_segments <= 0:
     return Reason.NOTHING_PENDING, None
@@ -632,7 +640,11 @@ def stop_reason(inp: Inputs, mem: Memory) -> str | None:
       return Reason.CAR_MOVING
   elif inp.ignition is not False:
     return Reason.CAR_STARTED
-  if mem.session_cell:
+  if inp.network == NET_WIFI and ssid_allowed(inp) and inp.road != mem.session_road:
+    # HL-FEAT(archive-road): begun at home (HD video included) it never goes on over mobile data; begun away by a press it ends at home, where
+    # the next one starts by itself and takes everything
+    return Reason.ROAD if inp.road else Reason.NETWORK_LOST
+  if mem.session_cell and not mem.session_road:
     # HL-FEAT(log-archive-cell): a session that began on cellular goes on only on cellular with the tunnel up. On any other network
     # its connection (tied to the tunnel) is gone anyway, and the next rules pass starts a normal one if a chosen Wi-Fi is there.
     if not is_cell(inp.network):
@@ -688,7 +700,8 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
     why = stop_reason(inp, mem)
     if why is None:
       return _decision(mem, mem)
-    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False, session_away=False,
+    new = dataclasses.replace(enter(mem, Phase.STOPPED, now, why), armed=False, session_started=None, session_cell=False, session_road=False,
+                              session_away=False,
                               ended_cell=mem.session_cell)
     return _decision(mem, new, stop=True)
   if mem.phase in HOLD_PHASES and now < mem.hold_until:
@@ -701,7 +714,8 @@ def decide(inp: Inputs, mem: Memory) -> Decision:
   host = dest.host if dest is not None else None
   if mem.armed:
     new = dataclasses.replace(enter(mem, Phase.TRANSFERRING, now, None, host), armed=False, session_started=inp.started,
-                              session_cell=is_cell(inp.network), session_away=inp.network == NET_WIFI and inp.away, ended_cell=False)
+                              session_cell=is_cell(inp.network) or inp.road, session_road=inp.road,
+                              session_away=inp.network == NET_WIFI and inp.away, ended_cell=False)
     return _decision(mem, new, start=True)
   if probe_due(mem, now):
     return _decision(mem, enter(mem, Phase.PROBING, now, None, host), probe=True)
@@ -722,20 +736,23 @@ def on_failure(mem: Memory, code: str, now: float, detail: str | None = None) ->
   moved mem to stopped; anything else ends the session in error (held HOLD_S, one failure line) and sets the retry tier."""
   if code in (Code.SOURCE_VANISHED, Code.ABORTED, Code.OK):
     return mem
-  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False, session_away=False,
+  mem = dataclasses.replace(mem, probe_code=code, probe_detail=detail, probe_ts=now, armed=False, session_started=None, session_cell=False, session_road=False,
+                              session_away=False,
                             ended_cell=mem.session_cell)
   return enter(mem, Phase.ERROR, now, code, detail)
 
 
 def on_done(mem: Memory, now: float) -> Memory:
   """the queue is empty and the final index push ran: done, held HOLD_S"""
-  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False, session_away=False,
+  return dataclasses.replace(enter(mem, Phase.DONE, now, None, mem.detail), armed=False, session_started=None, session_cell=False, session_road=False,
+                              session_away=False,
                              ended_cell=mem.session_cell)
 
 
 def on_stopped(mem: Memory, reason: str, now: float) -> Memory:
   """the daemon stopped a session on its own (for example the stop check raised: Reason.CHECK_FAILED)"""
-  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False, session_away=False,
+  return dataclasses.replace(enter(mem, Phase.STOPPED, now, reason), armed=False, session_started=None, session_cell=False, session_road=False,
+                              session_away=False,
                              ended_cell=mem.session_cell)
 
 

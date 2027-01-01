@@ -6,12 +6,14 @@ See the LICENSE.md file in the root directory for more details.
 
 HL-FEAT(car-router): decisions, texts and commands for a small Wi-Fi router that lives in the car. No I/O but load(), read() and write().
 
-The device and the dash cam are both on the router's Wi-Fi, all the time. The router has no mobile data: it leads to the internet only at
-home, where it joins the home Wi-Fi. The device cannot tell by itself, and prefers any Wi-Fi to its own mobile data, so on the road it would
-be without internet. Here the router's way out counts as the LAST choice (AWAY_METRIC), until a server at home answers through it: then a
-second, preferred way out over the router goes in (HOME_METRIC), and comes out again when home no longer answers.
-Whatever else follows the device's way out follows by itself: the network type, the archive, the home tunnel (which stays off while home
-answers through the router, as on a trusted Wi-Fi, and only then: the router's name alone is never trusted).
+The device and the dash cam are both on the router's Wi-Fi, all the time. The device cannot tell by itself where the router leads, and prefers
+any Wi-Fi to its own mobile data. Here the router's way out counts as the LAST choice (AWAY_METRIC; the only one when the device has no mobile
+data), until the device is at home: then a second, preferred way out over the router goes in (HOME_METRIC), and comes out again afterwards.
+At home = the router says that it is on the home Wi-Fi (PLACE_PORT, PLACE_PATH) AND a server at home answers through it. The server alone does
+not say so: the router has a tunnel home, through which it answers from everywhere, over the modem's mobile data. No word from the router, an
+old one or any other word: not at home.
+What follows from it: the network type, the archive, which by itself sends only at home (on_the_road), and the device's own home tunnel, if it
+is switched on (it stays down at home, as on a trusted Wi-Fi, and only then: the router's name alone is never trusted).
 
 The network's name and the addresses are the owner's and are in no source file: CONF_PATH on the device, one "name = value" a line:
   ssid = the router's Wi-Fi name
@@ -32,6 +34,9 @@ MOBILE_METRIC = 1000          # what mobile data has on this device; Wi-Fi has 6
 AWAY_METRIC = 1500
 HOME_METRIC = 500
 MARK = 51820                  # the home tunnel's mark (home_tunnel/rules.py): only marked packets may go past the tunnel
+PLACE_PORT, PLACE_PATH = 8077, "/place"   # the router writes "home" or "away" there every 5 s (its own small program)
+SAID_AWAY = 3
+PLACE_OLD_S = 30              # by the router's own clock: then that program no longer runs
 TICK_S = 5.0
 CHECK_S = 10.0                # between two looks for home
 CHECK_SLOW_S = 30.0           # after SLOW_AFTER looks without an answer: on the road
@@ -111,6 +116,22 @@ def home_names(state, now: float) -> frozenset[str]:
   return frozenset((ssid,))
 
 
+def usable(path: str = CONF_PATH) -> Router | None:
+  """as load(), but a folder without a file that names the router is an error: the owner has such a router, and it cannot be told which Wi-Fi it is"""
+  router = load(path)
+  if router is None and os.path.isdir(os.path.dirname(path)):
+    raise ValueError("the car router's file is missing or names no Wi-Fi")
+  return router
+
+
+def on_the_road(ssid: str | None, router: Router | None, state, now: float) -> bool:
+  """on the car's router (by the owner's file, or by what its program wrote last, should the file be unreadable) and not known to be at home"""
+  if not ssid:
+    return False
+  names = {router.ssid if router is not None else None, state.get("ssid") if isinstance(state, dict) else None}
+  return ssid in names and ssid not in home_names(state, now)
+
+
 # -- ways out --------------------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class WayOut:
@@ -174,22 +195,36 @@ def reapply_command() -> list[str]:
   return ["nmcli", "device", "reapply", WIFI_IFACE]
 
 
-# -- does home answer? ------------------------------------------------------------------------------------------------------------------
-# Runs as root: only root may tie a connection to the Wi-Fi and mark it past the home tunnel. It reads the address from the file, connects,
-# and wants an ssh server's greeting. Nothing is sent.
+# -- at home? ---------------------------------------------------------------------------------------------------------------------------
+# Runs as root: only root may tie a connection to the Wi-Fi and mark it past the home tunnel. First the router's own word, which has
+# to be "home" and fresh (a fresh "away" ends with SAID_AWAY: that is an answer, not a miss); only then the server: its address is read from the file, and it has to greet as an ssh server does. Nothing is sent to it.
 _CHECK = """
-import ipaddress, socket, sys
+import email.utils, ipaddress, socket, sys
+def tied(to):
+  s = socket.socket()
+  s.settimeout(3)
+  s.setsockopt(socket.SOL_SOCKET, 25, sys.argv[2].encode() + b"\\0")
+  s.setsockopt(socket.SOL_SOCKET, 36, int(sys.argv[3]))
+  s.connect(to)
+  return s
+s, page = tied((sys.argv[4], int(sys.argv[5]))), b""
+s.sendall(f"GET {sys.argv[6]} HTTP/1.0\\r\\nHost: {sys.argv[4]}\\r\\n\\r\\n".encode())
+while len(page) < 4096 and (more := s.recv(4096)):
+  page += more
+head, _, word = page.decode("ascii").partition("\\r\\n\\r\\n")
+first, *rest = head.split("\\r\\n")
+said = dict((a.strip().lower(), b.strip()) for a, _, b in (x.partition(":") for x in rest))
+when = [email.utils.parsedate_to_datetime(said[x]) for x in ("date", "last-modified")]
+if first.split()[1] != "200" or abs((when[0] - when[1]).total_seconds()) > int(sys.argv[7]):
+  sys.exit(1)
+if word.strip() != "home":
+  sys.exit(AWAY if word.strip() == "away" else 1)
 got = dict((a.strip(), b.strip()) for a, s, b in (x.partition("=") for x in open(sys.argv[1], encoding="utf-8").read(4096).splitlines()) if s)
 host, _, port = got["home"].partition(":")
 assert ipaddress.IPv4Address(host.strip()).is_private
-s = socket.socket()
-s.settimeout(3)
-s.setsockopt(socket.SOL_SOCKET, 25, sys.argv[2].encode() + b"\\0")
-s.setsockopt(socket.SOL_SOCKET, 36, int(sys.argv[3]))
-s.connect((host.strip(), int(port.strip() or 22)))
-sys.exit(0 if s.recv(4) == b"SSH-" else 1)
-"""
+sys.exit(0 if tied((host.strip(), int(port.strip() or 22))).recv(4) == b"SSH-" else 1)
+""".replace("AWAY", str(SAID_AWAY))
 
 
-def check_command(conf_path: str = CONF_PATH, python: str = sys.executable) -> list[str]:
-  return [python, "-I", "-S", "-c", _CHECK, conf_path, WIFI_IFACE, str(MARK)]
+def check_command(gateway: str, conf_path: str = CONF_PATH, python: str = sys.executable) -> list[str]:
+  return [python, "-I", "-S", "-c", _CHECK, conf_path, WIFI_IFACE, str(MARK), gateway, str(PLACE_PORT), PLACE_PATH, str(PLACE_OLD_S)]

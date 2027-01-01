@@ -63,7 +63,7 @@ class CarRouterDaemon:
       if router.home is None:
         self._gone("no server at home is named")
       elif now >= self._look_at:
-        self._look(now)
+        self._look(now, way.gateway)
       mine = rules.ours(ways)
       if self.home and (mine is None or mine.gateway != way.gateway) and self.root(rules.prefer_command(way.gateway))[0] != 0:
         self._gone("the way out could not be set")
@@ -81,22 +81,23 @@ class CarRouterDaemon:
     rc, out = self.plain(rules.show_command())
     return rules.ways_out(out) if rc == 0 else None
 
-  def _look(self, now: float) -> None:
-    if self.root(rules.check_command())[0] == 0:
+  def _look(self, now: float, gateway: str) -> None:
+    rc = self.root(rules.check_command(gateway))[0]
+    if rc == 0:
       self._misses, self._release_at = 0, None
       if not self.home:
         self.home = True
-        self.log("car_router: home answers through the car's router")
+        self.log("car_router: at home")
     else:
-      self._misses += 1
+      self._misses += rules.LOST_AFTER if rc == rules.SAID_AWAY else 1     # the router's own word counts at once
       if self._misses >= rules.LOST_AFTER:
-        self._gone("home does not answer")
+        self._gone("the router is not at home, or home does not answer")
     self._look_at = now + (rules.CHECK_SLOW_S if self._misses >= rules.SLOW_AFTER else rules.CHECK_S)
 
   def _gone(self, why: str) -> None:
     if self.home:
       self.home, self._release_at = False, self.clock() + rules.RELEASE_S
-      self.log(f"car_router: mobile data again: {why}")
+      self.log(f"car_router: not at home: {why}")
 
   def _release(self) -> None:
     ways = self._ways()

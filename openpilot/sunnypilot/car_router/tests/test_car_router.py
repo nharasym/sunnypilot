@@ -1,6 +1,7 @@
 """HL-FEAT(car-router): no network, no real commands."""
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 from unittest import mock
@@ -22,6 +23,7 @@ OP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 class Net:
   """the device's ways out, NetworkManager and the home server, pretended"""
   def __init__(self):
+    self.says = 1                                          # what the check ends with while not at home
     self.t, self.wifi, self.saved, self.sim, self.home = 100.0, NAME, 600, True, False
     self.now_metric, self.own, self.fail, self.calls, self.told = 600, None, set(), [], []
 
@@ -50,7 +52,7 @@ class Net:
     if word == "list":
       return 0, f"no:Other\nyes:{self.wifi.replace(':', chr(92) + ':')}\n" if self.wifi else "no:Other\n"
     if word == "--active":
-      return 0, "aaaa-1:wg0\nbbbb-2:wlan0\n"
+      return 0, "aaaa-1:eth0\nbbbb-2:wlan0\n"
     if word == "modify":
       assert argv[3:5] == ["uuid", "bbbb-2"]
       self.saved = int(argv[-1])
@@ -63,7 +65,8 @@ class Net:
     if word == "del":
       self.own = None
     if word == "-c":
-      return (0 if self.home and self.wifi == NAME else 1), ""
+      assert GATE in argv                                  # asked the router it is on
+      return (0 if self.home and self.wifi == NAME else self.says), ""
     return 0, ""
 
   def did(self, word):
@@ -112,7 +115,7 @@ def test_on_the_road_mobile_data_is_used_and_from_then_on_from_the_first_moment(
   assert net.first() == "ppp0"
 
 
-def test_at_home_the_router_is_used_and_given_up_again_after_the_tunnel_had_time():
+def test_at_home_the_router_is_used_and_given_up_again_after_the_archive_had_time():
   net = Net()
   d = make(net)
   run(net, d, 60)
@@ -127,6 +130,34 @@ def test_at_home_the_router_is_used_and_given_up_again_after_the_tunnel_had_time
   while net.first() == "wlan0":
     run(net, d, 5)
   assert rules.RELEASE_S - 5 <= net.t - said <= 20 and net.told[-1][:2] == (NAME, False)
+
+
+def test_the_routers_own_away_counts_at_once():
+  net = Net()
+  net.home = True
+  d = make(net)
+  run(net, d, 30)
+  net.home, net.says = False, rules.SAID_AWAY
+  run(net, d, rules.CHECK_S + 5)
+  assert net.told[-1][:2] == (NAME, False)
+
+
+def test_a_folder_without_a_usable_file_is_an_error_not_no_router():
+  with tempfile.TemporaryDirectory() as folder:
+    path = os.path.join(folder, "car_router.conf")
+    for text in (None, "", "home = 10.1.1.2\n"):
+      if text is not None:
+        with open(path, "w") as f:
+          f.write(text)
+      try:
+        rules.usable(path)
+        raise AssertionError(f"{text!r} was taken")
+      except ValueError:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+      f.write(CONF)
+    assert rules.usable(path) == ROUTER
+  assert rules.usable("/nonexistent/car_router.conf") is None      # nobody has such a router here
 
 
 def test_one_missed_look_is_nothing():
@@ -147,7 +178,7 @@ def test_home_again_before_the_way_out_went_keeps_it():
   d = make(net)
   run(net, d, 10)
   d._gone("test")
-  d._look(net.t)
+  d._look(net.t, GATE)
   run(net, d, 60)
   assert d.home and net.first() == "wlan0"
 
@@ -270,35 +301,56 @@ def test_the_state_file():
     assert rules.home_names(rules.read(path), 6.0) == {NAME}
 
 
+NOW = "Fri, 01 Jan 2027 20:00:30 GMT"
+
+
+def page(word="home\n", at="Fri, 01 Jan 2027 20:00:28 GMT", status="200 OK"):
+  return f"HTTP/1.0 {status}\r\nDate: {NOW}\r\nLast-Modified: {at}\r\nContent-Type: text/plain\r\n\r\n{word}".encode()
+
+
 class Greeter:
-  """stands in for the socket of the root check"""
-  def __init__(self, words):
-    self.words, self.options, self.to, self.sent = words, [], None, False
+  """stands in for the sockets of the root check: the router's page on one, the server at home on the other"""
+  def __init__(self, said, words):
+    self.said, self.words, self.to, self.sent = said, words, [], b""
 
   def __call__(self):
-    return self
+    outer = self
 
-  def settimeout(self, s):
-    assert 0 < s <= 5
+    class One:
+      def __init__(self):
+        self.options, self.left = [], b""
 
-  def setsockopt(self, level, name, value):
-    self.options.append((level, name, value))
+      def settimeout(self, s):
+        assert 0 < s <= 5
 
-  def connect(self, to):
-    assert len(self.options) == 2, "connected before it was tied to the Wi-Fi"
-    self.to = to
+      def setsockopt(self, level, name, value):
+        self.options.append((level, name, value))
 
-  def recv(self, n):
-    return self.words[:n]
+      def connect(self, to):
+        assert self.options == [(socket.SOL_SOCKET, 25, b"wlan0\0"), (socket.SOL_SOCKET, 36, tunnel_rules.MARK)], "connected before it was tied to the Wi-Fi"
+        outer.to.append(to)
+        self.left = outer.said if to == (GATE, rules.PLACE_PORT) else outer.words
+        if self.left is None:
+          raise ConnectionRefusedError
+
+      def sendall(self, data):
+        assert outer.to[-1] == (GATE, rules.PLACE_PORT)
+        outer.sent += data
+
+      def recv(self, n):
+        out, self.left = self.left[:min(n, 50)], self.left[min(n, 50):]     # in pieces, as a network does
+        return out
+
+    return One()
 
 
-def look(words, text=CONF):
-  g = Greeter(words)
+def look(said, words=b"SSH-2.0-x", text=CONF):
+  g = Greeter(said, words)
   with tempfile.TemporaryDirectory() as folder:
     conf = os.path.join(folder, "c.conf")
     with open(conf, "w", encoding="utf-8") as f:
       f.write(text)
-    argv = rules.check_command(conf)
+    argv = rules.check_command(GATE, conf)
     with mock.patch.object(socket, "socket", g), mock.patch.object(sys, "argv", ["-c", *argv[argv.index("-c") + 2:]]):
       try:
         exec(argv[argv.index("-c") + 1], {})
@@ -309,14 +361,36 @@ def look(words, text=CONF):
   return "no answer", g
 
 
-def test_the_look_for_home():
-  code, g = look(b"SSH-2.0-x")
-  assert code == 0 and g.to == ("10.1.1.2", 2222)
-  assert g.options == [(socket.SOL_SOCKET, 25, b"wlan0\0"), (socket.SOL_SOCKET, 36, tunnel_rules.MARK)] and rules.MARK == tunnel_rules.MARK
-  assert look(b"HTTP/1.1")[0] == 1 and look(b"")[0] == 1
-  code, g = look(b"SSH-", "ssid=a\nhome=8.8.8.8:22\n")
-  assert code == "failed" and g.to is None
-  assert not any("10.1.1.2" in word for word in rules.check_command())     # root command lines are logged
+def test_at_home_only_when_the_router_says_so_and_the_server_answers():
+  code, g = look(page())
+  assert code == 0 and g.to == [(GATE, rules.PLACE_PORT), ("10.1.1.2", 2222)]
+  assert g.sent == f"GET {rules.PLACE_PATH} HTTP/1.0\r\nHost: {GATE}\r\n\r\n".encode()
+  for words in (b"HTTP/1.1", b"", None):
+    assert look(page(), words)[0] in (1, "failed"), words
+
+
+def test_the_server_answering_through_the_routers_tunnel_is_not_home():
+  """the trap of 2027-01-01. The server is not even asked then"""
+  assert look(page("away\n"))[0] == rules.SAID_AWAY and look(page("away\n", at="Fri, 01 Jan 2027 19:59:00 GMT"))[0] == 1
+  for said in (page("away\n"), page(""), page("homeless\n"), page(at="Fri, 01 Jan 2027 19:59:00 GMT"), page(status="404 No"), page(status="307 Redirect"),
+               b"HTTP/1.0 200 OK\r\n\r\nhome\n", b"", b"\xff\xfe", None):
+    code, g = look(said)
+    assert code in (1, rules.SAID_AWAY, "failed") and g.to == [(GATE, rules.PLACE_PORT)], said
+
+
+def test_the_check_names_nothing_at_home_and_only_private_servers():
+  assert not any("10.1.1.2" in word for word in rules.check_command(GATE))     # root command lines are logged
+  code, g = look(page(), text="ssid=a\nhome=8.8.8.8:22\n")
+  assert code == "failed" and len(g.to) == 1
+
+
+def test_the_check_runs_in_a_python_of_its_own():
+  """as on the device (-I -S): what it imports is there, and nobody to ask is a failure, not a crash of the caller"""
+  argv = rules.check_command("127.0.0.1", "/nonexistent")
+  assert argv[1:4] == ["-I", "-S", "-c"]
+  compile(argv[4], "check", "exec")
+  p = subprocess.run([*argv[:4], argv[4].split("def tied", 1)[0] + "print('ok')"], capture_output=True, text=True)
+  assert p.stdout == "ok\n", p.stderr
 
 
 def test_uploads_at_home_go_past_the_tunnel_and_on_the_road_the_tunnel_is_back():
